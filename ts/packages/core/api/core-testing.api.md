@@ -135,6 +135,7 @@ export interface Platform {
     env(): Readonly<Record<string, string | undefined>>;
     readonly gate?: RecordingGate;
     hmacSha256?(key: Uint8Array, data: Uint8Array): Uint8Array;
+    readonly isolatedFlushes?: boolean;
     readonly name: string;
     randomUUID(): string;
     sha1(data: Uint8Array): Promise<Uint8Array>;

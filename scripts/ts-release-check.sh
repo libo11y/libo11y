@@ -2,9 +2,9 @@
 # ts-release-check.sh: build and pack the @libo11y/* packages the way a
 # release would, then install the tarballs into a throwaway consumer
 # outside the repository, import the server packages under Node and under
-# Bun, bundle the browser packages for the browser with
-# scripts/ts-browser-bundle-check.sh and the React Native packages with
-# scripts/ts-rn-bundle-check.sh.
+# Bun, bundle the browser packages for the browser and the Workers
+# packages for workerd with scripts/ts-browser-bundle-check.sh, and the
+# React Native packages with scripts/ts-rn-bundle-check.sh.
 #
 # Usage: ts-release-check.sh [VERSION]   (default v0.7.0; `make
 # release-check` passes TS_RELEASE_VERSION). Every package must already
@@ -118,6 +118,16 @@ printf '{ "name": "libo11y-consumer", "private": true, "type": "module" }\n' >"$
 	[[ "$(bun -e "$serve_smoke")" == up ]] || fail "bun could not run instrumentServe and instrumentFetch"
 	echo "ts-release-check: instrumentServe and instrumentFetch ok under node and bun"
 
+	workers_smoke='import { createTelemetry, scheduleFlush } from "@libo11y/workers"; const t = await createTelemetry({ serviceName: "smoke", environment: "test", hermetic: true, console: false }); const r = await scheduleFlush({ waitUntil() {} }, t); console.log(t.resource.attributes["cloud.provider"], r.ok); await t.shutdown();'
+	[[ "$(node --input-type=module -e "$workers_smoke")" == "cloudflare true" ]] || fail "node could not import @libo11y/workers"
+	[[ "$(bun -e "$workers_smoke")" == "cloudflare true" ]] || fail "bun could not import @libo11y/workers"
+	echo "ts-release-check: import @libo11y/workers ok under node and bun"
+
+	effect_smoke='import { flush, layer } from "@libo11y/effect"; import { createRecorder } from "@libo11y/test"; import { Effect } from "effect"; const r = await createRecorder(); const report = await Effect.runPromise(Effect.log("effect").pipe(Effect.withSpan("s"), Effect.andThen(flush), Effect.provide(layer(r.telemetry)))); console.log(r.logs()[0]?.body, report.ok, r.spans()[0]?.name, r.logs()[0]?.traceId === r.spans()[0]?.spanContext().traceId); await r.shutdown();'
+	[[ "$(node --input-type=module -e "$effect_smoke")" == "effect true s true" ]] || fail "node could not run @libo11y/effect"
+	[[ "$(bun -e "$effect_smoke")" == "effect true s true" ]] || fail "bun could not run @libo11y/effect"
+	echo "ts-release-check: @libo11y/effect ok under node and bun"
+
 	sourcemaps_smoke='import { findSourceMaps, UploadError, VERSION } from "@libo11y/sourcemaps"; console.log(typeof findSourceMaps, new UploadError("x", 401, "a.js").status, VERSION);'
 	want_sourcemaps="function 401 $plain"
 	[[ "$(node --input-type=module -e "$sourcemaps_smoke")" == "$want_sourcemaps" ]] || fail "node could not import @libo11y/sourcemaps"
@@ -132,6 +142,13 @@ printf '{ "name": "libo11y-consumer", "private": true, "type": "module" }\n' >"$
 		@libo11y/rum-react=RumErrorBoundary @libo11y/rum-tanstack-router=instrumentTanStackRouter \
 		@libo11y/rum-connect=connectRequestNaming @libo11y/rum-replay=replay,VERSION
 	echo "ts-release-check: @libo11y/web, @libo11y/webext, @libo11y/rum, the RUM adapters and @libo11y/rum-replay bundle for the browser"
+
+	# The Workers packages run in workerd, which provides node:async_hooks
+	# under nodejs_compat and no other builtin they may reach. They must
+	# bundle as wrangler resolves them, from every entry point.
+	"$repo_root/scripts/ts-browser-bundle-check.sh" --conditions workerd,worker,browser --allow node:async_hooks \
+		"$consumer" @libo11y/workers=setup,instrument,scheduleFlush @libo11y/effect=layer,layerScoped,flush
+	echo "ts-release-check: @libo11y/workers and @libo11y/effect bundle for workerd with node:async_hooks alone"
 
 	# The React Native packages run on Hermes, which has no Node builtins.
 	# They must bundle with the react-native condition, React Native and
@@ -161,6 +178,8 @@ import {
   type ShutdownOnSignalsOptions,
   shutdownOnSignals,
 } from "@libo11y/server";
+import { instrument, scheduleFlush, setup as setupWorker, type WaitUntil, type WorkersOptions } from "@libo11y/workers";
+import { flush, type LayerOptions, layer, layerScoped } from "@libo11y/effect";
 
 const reg: AppRegistry = parseAppRegistry("schema: x\nnamespace: lor\n");
 const result = validateAppRegistry(reg);
@@ -196,6 +215,16 @@ const uploadOptions: UploadOptions = {
 };
 const uploadedKey = (u: UploadedMap): string => u.key;
 const failedStatus: number = new UploadError("x", 401, "a.js").status;
+const workerOptions: WorkersOptions = {
+  serviceName: "svc",
+  environment: "production",
+  env: { OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318" },
+  exporter: { fetch: (req: Request) => fetch(req), compression: "gzip" },
+  metricsFlushIntervalMillis: 15000,
+};
+const waitUntil: WaitUntil = { waitUntil: () => {} };
+const worker = instrument({ fetch: async (_req: Request) => new Response("ok") }, { options: () => workerOptions });
+const layerOptions: LayerOptions = { logger: "merge", metrics: true };
 export const checked: readonly unknown[] = [
   result.ok,
   kind,
@@ -221,6 +250,14 @@ export const checked: readonly unknown[] = [
   failedStatus,
   findSourceMaps,
   uploadSourceMaps,
+  setupWorker,
+  scheduleFlush,
+  waitUntil,
+  worker,
+  layer,
+  layerScoped,
+  flush,
+  layerOptions,
 ];
 TS
 	# A server consumer has its runtime's types, which declare fetch, Request, Response and URL.

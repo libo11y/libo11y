@@ -48,6 +48,9 @@ fixture @fx/deep '{ "name": "@fx/deep", "type": "module", "exports": { ".": "./i
 	'index.js=export const setup = () => 1;' \
 	'worker.js=import { helper } from "./helper.js"; export const work = helper;' \
 	'helper.js=import { AsyncLocalStorage } from "node:async_hooks"; export const helper = AsyncLocalStorage;'
+fixture @fx/conditional '{ "name": "@fx/conditional", "type": "module", "exports": { ".": { "workerd": "./worker.js", "default": "./node.js" } } }' \
+	'worker.js=export const setup = () => globalThis.fetch;' \
+	'node.js=import { readFileSync } from "node:fs"; export const setup = readFileSync;'
 fixture @fx/patterns '{ "name": "@fx/patterns", "type": "module", "exports": { ".": "./index.js", "./locale/*": "./locale/*.js" } }' \
 	'index.js=export const setup = () => 1;'
 
@@ -93,6 +96,12 @@ expect_pass "bundles a string exports field" "$project" @fx/string=setup
 expect_pass "bundles a package with no exports field" "$project" @fx/main=main
 expect_pass "skips export patterns" "$project" @fx/patterns
 expect_pass "bundles several packages" "$project" @fx/clean=setup @fx/string
+expect_pass "passes an allowed builtin" --allow node:async_hooks "$project" @fx/deep=setup
+expect_pass "resolves the given export conditions" --conditions workerd,worker,browser "$project" @fx/conditional=setup
+expect_failure "fails the default condition without them" 1 "node:fs" "$project" @fx/conditional=setup
+expect_failure "fails a builtin that is not allowed" 1 "node:fs" --allow node:async_hooks "$project" @fx/deep @fx/stub
+expect_failure "refuses --allow without a module" 2 "usage" --allow
+expect_failure "refuses an unknown flag" 2 "usage" --strict "$project" @fx/clean
 expect_failure "fails a node: import Bun stubs out" 1 "node:fs" "$project" @fx/stub
 expect_failure "fails a builtin Bun polyfills" 1 "node:path" "$project" @fx/polyfill
 expect_failure "fails a builtin reached from a subpath export" 1 "node:async_hooks" "$project" @fx/deep=setup

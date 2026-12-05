@@ -1,0 +1,61 @@
+/**
+ * The Workers Platform: OTEL_* from the Worker's env bindings and never from a process environment,
+ * the AsyncLocalStorage context, the Workers resource, OTLP/HTTP export over fetch, console lines
+ * through console.log and console.warn (Workers Logs), crypto.subtle for SHA-1 and
+ * crypto.randomUUID. No runtime metrics: an isolate has no process to measure. Flushes are
+ * isolated: a flush waits only for what it exports itself, never for another invocation's exports.
+ */
+import type { Platform } from "@libo11y/core";
+import { createContextManager } from "./context.ts";
+import { otelEnv } from "./env.ts";
+import { buildExporters, type WorkersExporterOptions } from "./exporters.ts";
+import { detectWorkersResource } from "./resource.ts";
+
+/** The default of WorkersPlatformOptions.metricsFlushIntervalMillis: 15 s. */
+export const DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS = 15000;
+
+/** Options for workersPlatform. */
+export interface WorkersPlatformOptions {
+  /**
+   * The Worker's env bindings. Its string-valued OTEL_* keys are the standard variables; every
+   * other key is ignored. Never read in hermetic mode.
+   */
+  readonly env?: Readonly<Record<string, unknown>>;
+  /** Where and how to export. Each field beats its OTEL_EXPORTER_OTLP_* variable. */
+  readonly exporter?: WorkersExporterOptions;
+  /**
+   * The least time between two metric exports of one isolate, in milliseconds. Traces and logs
+   * export on every flush; metrics only when this much time has passed since the last export.
+   * Default 15000. 0 exports metrics on every flush.
+   */
+  readonly metricsFlushIntervalMillis?: number;
+}
+
+/** A new Workers Platform for createTelemetryWith and setupWith. */
+export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
+  const env = otelEnv(opts.env);
+  const interval = opts.metricsFlushIntervalMillis;
+  const metricsFlushIntervalMillis =
+    typeof interval === "number" && Number.isFinite(interval) && interval >= 0
+      ? interval
+      : DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS;
+  // Bound now, before captureConsole patches the console, so a sink line never re-enters capture.
+  const log = console.log.bind(console);
+  const warn = console.warn.bind(console);
+  return {
+    name: "workers",
+    env: () => env,
+    detectResource: (hermetic) => detectWorkersResource(hermetic, env),
+    contextManager: createContextManager,
+    buildExporters: (req) =>
+      buildExporters(req, { env, exporter: opts.exporter, metricsFlushIntervalMillis }),
+    writeConsoleLine: (line) => log(line),
+    writeDiagnosticLine: (line) => warn(line),
+    sha1: async (data) =>
+      new Uint8Array(await crypto.subtle.digest("SHA-1", data as Uint8Array<ArrayBuffer>)),
+    randomUUID: () => crypto.randomUUID(),
+    console: globalThis.console,
+    // Each flush belongs to one invocation: workerd ties a promise to the invocation that made it.
+    isolatedFlushes: true,
+  };
+}

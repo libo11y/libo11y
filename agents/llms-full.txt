@@ -26,7 +26,7 @@ browsers, Manifest V3 extensions and React Native apps.
 | Language | Status | Location |
 |----------|--------|----------|
 | Go | Implemented | [`go/`](go/) |
-| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0` | [`ts/`](ts/) |
+| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) are unreleased | [`ts/`](ts/) |
 | Zig | Implemented for Zig 0.17.1 (`zig/v0.2.0`) | [`zig/`](zig/) |
 | Python | Implemented for Python 3.12, 3.13, and 3.14 (`python/v0.1.0`) | [`python/`](python/) |
 | C | Implemented for C11 (`c/v0.2.0`, pure C11 ABI backed by `zig/`) | [`c/`](c/) |
@@ -302,9 +302,11 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
+npm install @libo11y/workers         # Cloudflare Workers and Durable Objects (unreleased)
+npm install @libo11y/effect          # Effect 4 over any of the platforms above (unreleased)
 ```
 
-The fifteen packages release together at one version, and they are built on
+The packages release together at one version, and they are built on
 OpenTelemetry JS 3.x. `@libo11y/server` and `@libo11y/test` run on Bun
 1.3.13 and Node 24, and so does `@libo11y/sourcemaps`, a build tool.
 `@libo11y/web`, `@libo11y/webext` and `@libo11y/rum` run in browsers, and
@@ -317,7 +319,10 @@ is a preview whose API can change in a minor release. `@libo11y/rum-react-native
 RUM for React Native apps over `@libo11y/react-native`, and
 `@libo11y/rum-expo-router`, the Expo Router adapter for it, are previews
 that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
-All fifteen packages are published on npm at `0.7.0` and attached as
+`@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
+and `@libo11y/effect`, which reports Effect 4 programs through any of the
+platform packages, are not released yet.
+The fifteen released packages are published on npm at `0.7.0` and attached as
 tarballs to the
 [`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0).
 
@@ -3850,7 +3855,10 @@ on Linux and macOS.
   then bundles every entry point of `@libo11y/web`, `@libo11y/webext`
   and `@libo11y/rum` with `bun build --target=browser` through
   `scripts/ts-browser-bundle-check.sh`, which fails when the module graph
-  holds a Node builtin or a Bun polyfill for one. Like `RELEASE_VERSION`,
+  holds a Node builtin or a Bun polyfill for one. It bundles
+  `@libo11y/workers` and `@libo11y/effect` the same way with the `workerd`,
+  `worker` and `browser` conditions (`--conditions`), allowing
+  `node:async_hooks` alone (`--allow`), which workerd provides. Like `RELEASE_VERSION`,
   `TS_RELEASE_VERSION` moves only in a release commit, together with the
   package versions.
 - To release TypeScript version X.Y.Z:
@@ -4708,6 +4716,13 @@ differs.
 | Unclassified record body | gap | the policy classifies attributes by key, never a log record's body. Go has the same gap |
 | No environment-resource shadowing | idiom | the JS providers do not merge the environment resource themselves, so a key the policy drops from `OTEL_RESOURCE_ATTRIBUTES` cannot return. Go shadows such keys with empty values because its SDK reads the environment again. A test proves a PII key from the environment is absent from exported spans |
 | Kubernetes identity through `OTEL_RESOURCE_ATTRIBUTES` | idiom | the server platform has no Downward API detector. A detector would need environment variable names of its own, and libo11y reads only `OTEL_*`. Go has no detector either. The server README has the manifest snippet |
+| Cloudflare Workers and Durable Objects | idiom | `@libo11y/workers` (unreleased) is the platform for workerd. A Worker has no process environment, so the standard `OTEL_*` variables come from the string-valued keys of the env bindings object passed as `env`, never from `process.env`. `setup` is memoized per isolate and called inside a handler, because workerd lets no timer or I/O start in a module's global scope. Exports are OTLP/HTTP over `fetch`, or over a service or Workers VPC binding's `fetch`, with no retries. `scheduleFlush` hands a flush to `waitUntil` after each invocation. The only Node builtin is `node:async_hooks`, for the `AsyncLocalStorage` context, which needs the `nodejs_compat` or `nodejs_als` flag. A smoke test runs it under a real workerd. Go has no counterpart |
+| Metrics exported on flush in workerd | idiom | a timer runs only while an invocation is alive, so `@libo11y/workers` has no periodic metric reader. Its reader exports CUMULATIVE metrics when the telemetry flushes, at most once per `metricsFlushIntervalMillis` (15 s), and at shutdown. Traces and logs export on every flush |
+| Flushes isolated per invocation | idiom | workerd ties a promise to the invocation that made it, so a flush that waits on another invocation's export can be cut off when that invocation ends. The workers platform sets core's `Platform.isolatedFlushes`, and a flush then waits only for the exports it starts itself |
+| workerd clock | gap | `Date.now()` and `performance.now()` advance only across I/O in workerd, so a span that does only CPU work has a duration of 0 |
+| Cumulative series per isolate | gap | every isolate has its own `service.instance.id` and cumulative series, so a metrics backend sees a new series per isolate, and an evicted isolate's measurements since its last metric export are lost |
+| Effect 4 | idiom | `@libo11y/effect` (unreleased) wraps setup: `layer(telemetry)` installs `@effect/opentelemetry`'s Effect Tracer over the telemetry's tracer provider, an Effect Logger over the libo11y logger (annotations as attributes, log spans as `effect.log_span.*`, causes as `exception.*`, correlated and classified), and Effect metrics on the policy-wrapping meter provider, with exemplars. It runs over `@libo11y/server`, `@libo11y/workers` and `@libo11y/web`. Go has no counterpart |
+| Effect metrics registered by callback | gap | the bridge wraps each Effect metric series' update hook as Effect registers it, so a series registered with `Metric.registerUnsafe`, which reports only through its read hook, is exported only when it is a gauge |
 | React Native tap names from React's internal instance handle | idiom | `@libo11y/rum-react-native`'s `RumTouchBoundary` sees a touch only as the touched host element. The element's `o11yName`, `aria-label` and `accessibilityLabel`, and its parents', are reachable only through React's internal instance handle (`__internalInstanceHandle` on Fabric's `EventTarget` dispatch, `_targetInst` on the legacy dispatch). RUM reads them without changing anything; a React Native release without the handle leaves taps unnamed. React Native runs `onPress` before touch events bubble, so the requests a tap's handler starts are not its children, though the tap waits for them before it settles |
 | React Native render errors without a boundary | gap | React Native hands a render error to an error boundary, or crashes the app through its exceptions manager, and never through the global handler `errors()` wraps. An app reports render errors through `@libo11y/rum-react`'s `RumErrorBoundary` or `rum.addError` with source `boundary` in its own boundary. A render error no boundary catches is lost until the native module reports crashes |
 
@@ -10240,9 +10255,11 @@ matrix.
 
 # libo11y for TypeScript
 
-The TypeScript implementation of libo11y, as a Bun workspace of fifteen
+The TypeScript implementation of libo11y, as a Bun workspace of seventeen
 `@libo11y/*` packages. `@libo11y/server`, `@libo11y/test` and
-`@libo11y/sourcemaps` run on Bun 1.3.13 and Node 24. `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`, `@libo11y/rum-replay` and the
+`@libo11y/sourcemaps` run on Bun 1.3.13 and Node 24. `@libo11y/workers` runs
+on Cloudflare Workers and Durable Objects (workerd), and `@libo11y/effect`
+bridges Effect 4 programs to any of the platforms. `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`, `@libo11y/rum-replay` and the
 RUM adapters run in browsers and Manifest V3 extensions. `@libo11y/react-native`,
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` run in React Native apps on Hermes. `@libo11y/spec` and `@libo11y/core` run in
 all of them. The packages are built on
@@ -10252,23 +10269,25 @@ libo11y's own HTTP transport). They release together at one
 version from a `ts/vX.Y.Z` tag, and [CHANGELOG.md](CHANGELOG.md) lists
 each release.
 
-| Package                                                        | What it holds                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`@libo11y/spec`](packages/spec)                               | the spec constants and tables generated from `spec/registry`, the application registry validator, and the `libo11y` bin. It also runs in browsers                                                                                                                                                                                                                       |
-| [`@libo11y/core`](packages/core)                               | the platform-neutral core: configuration, identity, the sensitivity policy, the logger, events, exemplars and the signal pipelines                                                                                                                                                                                                                                      |
-| [`@libo11y/server`](packages/server)                           | the Bun and Node platform: `setup`, the `AsyncLocalStorage` context manager, resource detection, OTLP exporters, runtime metrics, `instrumentServe` and `instrumentFetch`                                                                                                                                                                                               |
-| [`@libo11y/test`](packages/test)                               | the hermetic recorder, its assertions, and an in-process OTLP/HTTP sink                                                                                                                                                                                                                                                                                                 |
-| [`@libo11y/web`](packages/web)                                 | the browser platform: `setup` with a pluggable context manager, the browser resource, the OTLP/HTTP JSON transport with an IndexedDB retry queue, the consent gate, and `fetch`, XHR and document-load spans                                                                                                                                                            |
-| [`@libo11y/webext`](packages/webext)                           | the Manifest V3 extension platform: `setupWorker` for the service worker, `setupContentScript` for content scripts and extension pages, and traced runtime messaging                                                                                                                                                                                                    |
-| [`@libo11y/rum`](packages/rum)                                 | browser RUM over `@libo11y/web`: `setupRum`, sessions shared across tabs, session sampling with a retention buffer, and per-view summaries                                                                                                                                                                                                                              |
-| [`@libo11y/sourcemaps`](packages/sourcemaps)                   | the `libo11y-sourcemaps` command and `uploadSourceMaps`, which upload source maps to the RUM gateway (`go/o11yrum`) for symbolication                                                                                                                                                                                                                                   |
-| [`@libo11y/rum-react`](packages/rum-react)                     | the React adapter for `@libo11y/rum`: `RumProvider`, `useRum` and `RumErrorBoundary`, which records render errors with the component stack                                                                                                                                                                                                                              |
-| [`@libo11y/rum-tanstack-router`](packages/rum-tanstack-router) | the TanStack Router adapter for `@libo11y/rum`: `instrumentTanStackRouter` names views by route template and times soft navigations                                                                                                                                                                                                                                     |
-| [`@libo11y/rum-connect`](packages/rum-connect)                 | the Connect adapter for `@libo11y/rum`: `connectRequestNaming` names the fetch spans of Connect RPCs by service and method                                                                                                                                                                                                                                              |
-| [`@libo11y/rum-replay`](packages/rum-replay)                   | privacy-first session replay for `@libo11y/rum`. `replay()` records with rrweb behind libo11y's scrubber, masks text by default, never records input values and loads rrweb only to record                                                                                                                                                                              |
-| [`@libo11y/react-native`](packages/react-native)               | the React Native platform: `setupReactNative`, the mobile resource, a retry queue that saves each batch on device storage before sending, AppState flushing, consent, and `fetch` and XHR spans. `./expo` adds `setupExpo`. A preview                                                                                                                                   |
-| [`@libo11y/rum-react-native`](packages/rum-react-native)       | RUM for React Native over `@libo11y/react-native`: `setupRumReactNative`, sessions that survive a relaunch, screens, the `app_load` span, per-screen summaries, JavaScript errors, and taps with rage and error signals through `RumTouchBoundary`, with the `Rum` handle `@libo11y/rum-react` and `@libo11y/rum-connect` take. `./expo` adds `setupRumExpo`. A preview |
-| [`@libo11y/rum-expo-router`](packages/rum-expo-router)         | the Expo Router adapter for `@libo11y/rum-react-native`: `useExpoRouterRum` names screens by route template, starts a view on each new screen and marks it rendered. A preview                                                                                                                                                                                          |
+| Package                                                        | What it holds                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@libo11y/spec`](packages/spec)                               | the spec constants and tables generated from `spec/registry`, the application registry validator, and the `libo11y` bin. It also runs in browsers                                                                                                                                                                                                                           |
+| [`@libo11y/core`](packages/core)                               | the platform-neutral core: configuration, identity, the sensitivity policy, the logger, events, exemplars and the signal pipelines                                                                                                                                                                                                                                          |
+| [`@libo11y/server`](packages/server)                           | the Bun and Node platform: `setup`, the `AsyncLocalStorage` context manager, resource detection, OTLP exporters, runtime metrics, `instrumentServe` and `instrumentFetch`                                                                                                                                                                                                   |
+| [`@libo11y/test`](packages/test)                               | the hermetic recorder, its assertions, and an in-process OTLP/HTTP sink                                                                                                                                                                                                                                                                                                     |
+| [`@libo11y/web`](packages/web)                                 | the browser platform: `setup` with a pluggable context manager, the browser resource, the OTLP/HTTP JSON transport with an IndexedDB retry queue, the consent gate, and `fetch`, XHR and document-load spans                                                                                                                                                                |
+| [`@libo11y/webext`](packages/webext)                           | the Manifest V3 extension platform: `setupWorker` for the service worker, `setupContentScript` for content scripts and extension pages, and traced runtime messaging                                                                                                                                                                                                        |
+| [`@libo11y/rum`](packages/rum)                                 | browser RUM over `@libo11y/web`: `setupRum`, sessions shared across tabs, session sampling with a retention buffer, and per-view summaries                                                                                                                                                                                                                                  |
+| [`@libo11y/sourcemaps`](packages/sourcemaps)                   | the `libo11y-sourcemaps` command and `uploadSourceMaps`, which upload source maps to the RUM gateway (`go/o11yrum`) for symbolication                                                                                                                                                                                                                                       |
+| [`@libo11y/rum-react`](packages/rum-react)                     | the React adapter for `@libo11y/rum`: `RumProvider`, `useRum` and `RumErrorBoundary`, which records render errors with the component stack                                                                                                                                                                                                                                  |
+| [`@libo11y/rum-tanstack-router`](packages/rum-tanstack-router) | the TanStack Router adapter for `@libo11y/rum`: `instrumentTanStackRouter` names views by route template and times soft navigations                                                                                                                                                                                                                                         |
+| [`@libo11y/rum-connect`](packages/rum-connect)                 | the Connect adapter for `@libo11y/rum`: `connectRequestNaming` names the fetch spans of Connect RPCs by service and method                                                                                                                                                                                                                                                  |
+| [`@libo11y/rum-replay`](packages/rum-replay)                   | privacy-first session replay for `@libo11y/rum`. `replay()` records with rrweb behind libo11y's scrubber, masks text by default, never records input values and loads rrweb only to record                                                                                                                                                                                  |
+| [`@libo11y/react-native`](packages/react-native)               | the React Native platform: `setupReactNative`, the mobile resource, a retry queue that saves each batch on device storage before sending, AppState flushing, consent, and `fetch` and XHR spans. `./expo` adds `setupExpo`. A preview                                                                                                                                       |
+| [`@libo11y/rum-react-native`](packages/rum-react-native)       | RUM for React Native over `@libo11y/react-native`: `setupRumReactNative`, sessions that survive a relaunch, screens, the `app_load` span, per-screen summaries, JavaScript errors, and taps with rage and error signals through `RumTouchBoundary`, with the `Rum` handle `@libo11y/rum-react` and `@libo11y/rum-connect` take. `./expo` adds `setupRumExpo`. A preview     |
+| [`@libo11y/workers`](packages/workers)                         | the Cloudflare Workers and Durable Objects platform: `setup` memoized per isolate, OTLP/HTTP export over `fetch` or a service or VPC binding's `fetch`, the `AsyncLocalStorage` context from `node:async_hooks`, cumulative metrics exported on flush, `scheduleFlush` through `waitUntil`, and `instrument`, which adds spans to `fetch`, `queue` and `scheduled` handlers |
+| [`@libo11y/effect`](packages/effect)                           | the Effect 4 bridge: `layer` installs an Effect Tracer over the telemetry's tracer provider, an Effect Logger over the libo11y logger and Effect metrics on its meter provider; `layerScoped` owns the telemetry; `flush` flushes it. It runs over `@libo11y/server`, `@libo11y/workers` and `@libo11y/web`                                                                 |
+| [`@libo11y/rum-expo-router`](packages/rum-expo-router)         | the Expo Router adapter for `@libo11y/rum-react-native`: `useExpoRouterRum` names screens by route template, starts a view on each new screen and marks it rendered. A preview                                                                                                                                                                                              |
 
 `@libo11y/web` and `@libo11y/webext` first ship in `ts/v0.2.1`.
 `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
@@ -10276,7 +10295,7 @@ each release.
 `ts/v0.3.0`. `@libo11y/rum-replay` and `@libo11y/react-native` first ship
 in `ts/v0.4.0`, and `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` first ship in `ts/v0.6.0` (`ts/v0.5.0` was
-never published). `@libo11y/react-native`, `@libo11y/rum-react-native` and
+never published). `@libo11y/workers` and `@libo11y/effect` are unreleased. `@libo11y/react-native`, `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` are previews: their
 APIs can change in a minor release. All fifteen packages are published on
 npm at `0.7.0` and attached as tarballs to the
@@ -10301,6 +10320,19 @@ already depends on it, use a version that satisfies `>=1.10.0 <1.11.0`.
 re-exports the core types an application needs most. Add `@libo11y/core`
 as a direct dependency to import `forceEmit`, `startRecord`,
 `currentRecord` or the other core types.
+
+For a Cloudflare Worker or Durable Object, install the Workers platform,
+and for an Effect application the Effect bridge beside its platform:
+
+```sh
+npm install @libo11y/workers                                  # Cloudflare Workers and Durable Objects
+npm install @libo11y/effect effect @effect/opentelemetry      # Effect 4, over any platform package
+```
+
+The [workers README](packages/workers/README.md) covers the compatibility
+flag, exporting through a binding and flushing, and the
+[effect README](packages/effect/README.md) an Effect `HttpRouter` app on a
+Worker.
 
 For a browser application or a Manifest V3 extension, install the browser
 platform instead:
@@ -10355,6 +10387,8 @@ ts/
   packages/react-native/ @libo11y/react-native, tested under Node and Bun with fakes for React Native
   packages/rum-react-native/ @libo11y/rum-react-native, tested the same way
   packages/rum-expo-router/ @libo11y/rum-expo-router, tested the same way and in the Expo fixture with Expo Router
+  packages/workers/    @libo11y/workers, with a smoke test that runs Workers, a Durable Object and an Effect app under the pinned workerd
+  packages/effect/     @libo11y/effect, the Effect 4 bridge
   fixtures/expo-app/   an Expo SDK 58 app outside the workspace that installs the packed packages, with a jest-expo suite
   examples/            bun-server and node-server, private workspace apps
   scripts/             release.ts sets the version and packs the packages; size.ts checks the bundle size budgets
@@ -10389,6 +10423,12 @@ the port. Install Playwright's browsers once with
 `bun x --no-install playwright install chromium firefox webkit`. Where only
 Chromium runs, pass `--project=web --project=webext --project=rum-chromium`.
 
+`packages/workers/src/workerd.test.ts` runs Workers, a Durable Object and
+an Effect `HttpRouter` app under a real workerd, the version
+`@libo11y/workers` pins as a development dependency, and checks what they
+export to the in-process OTLP sink. It bundles them with `Bun.build`, so it
+runs under `bun run test:bun` and Node skips it.
+
 From the repository root, `make ts-check` runs every command except
 `test:browser` and the size check, `make ts-browser-test` runs
 `test:browser`, and `make ts-size` runs the size check.
@@ -10402,7 +10442,10 @@ throwaway consumer. There it imports the server packages under Node and
 Bun, and it bundles every entry point of `@libo11y/web`,
 `@libo11y/webext`, `@libo11y/rum` and the RUM adapters with `bun build --target=browser`
 (`scripts/ts-browser-bundle-check.sh`). The bundle check fails when any
-module in the graph is a Node builtin or a Bun polyfill for one.
+module in the graph is a Node builtin or a Bun polyfill for one. It bundles
+`@libo11y/workers` and `@libo11y/effect` the same way with the `workerd`,
+`worker` and `browser` conditions, where `node:async_hooks` is the one
+builtin allowed.
 
 ## Conventions
 
@@ -10869,6 +10912,223 @@ reports its own failures through it, so they are written for a
 [docs/PARITY.md](https://github.com/libo11y/libo11y/blob/main/docs/PARITY.md)
 lists where the TypeScript packages match Go and where they differ, with
 the reasons.
+
+---
+
+<!-- source: ts/packages/effect/README.md -->
+
+# @libo11y/effect
+
+The libo11y bridge for [Effect](https://effect.website) 4. It reports an
+Effect program to a libo11y telemetry from any platform package:
+[`@libo11y/server`](https://github.com/libo11y/libo11y/tree/main/ts/packages/server) on Bun and Node,
+[`@libo11y/workers`](https://github.com/libo11y/libo11y/tree/main/ts/packages/workers) on Cloudflare Workers, or
+[`@libo11y/web`](https://github.com/libo11y/libo11y/tree/main/ts/packages/web) in browsers. Effect spans, logs and metrics are
+then exported, correlated and redacted with everything else the telemetry
+exports.
+
+```sh
+npm install @libo11y/effect effect @effect/opentelemetry
+```
+
+`effect` and `@effect/opentelemetry` (both `^4.2.0`) and
+`@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
+`@effect/opentelemetry` 4.2.0 is the first release built on OpenTelemetry
+JS 3.x, which libo11y uses. Only its `OtelTracer` module is loaded.
+
+libo11y wraps setup, not instrumentation, so the package is layers and two
+small helpers, and no span or metric wrapper types. Write Effect as usual:
+`Effect.withSpan`, `Effect.log`, `Effect.annotateLogs`, `Metric.counter`.
+
+## Quick start
+
+```ts
+import { layer } from "@libo11y/effect";
+import { setup } from "@libo11y/server";
+import { Effect } from "effect";
+
+const telemetry = await setup({ serviceName: "checkout", environment: "production" });
+
+const program = Effect.log("order placed").pipe(
+  Effect.annotateLogs({ "order.id": "ord-42" }),
+  Effect.withSpan("checkout.place"),
+);
+
+await Effect.runPromise(program.pipe(Effect.provide(layer(telemetry))));
+await telemetry.shutdown();
+```
+
+## What the layer installs
+
+`layer(telemetry, options?)` merges three layers, each also exported on
+its own:
+
+- `tracerLayer(telemetry)`: the Effect `Tracer` over
+  `telemetry.tracerProvider`, from `@effect/opentelemetry`'s `OtelTracer`.
+  Effect spans, including those of Effect's `HttpServer`, `HttpClient`, RPC
+  and SQL modules, become OpenTelemetry spans of that provider, so they pass
+  libo11y's sampler and redaction and land in the same traces as other
+  spans. An inbound W3C `traceparent` that Effect's `HttpServer` reads
+  becomes the parent of its server span, and an Effect span started inside
+  an active OpenTelemetry span is its child. While a traced effect runs, its
+  span is the active OpenTelemetry span, so `instrumentFetch` and other
+  OpenTelemetry code see it. The instrumentation scope is `effect`.
+- `loggerLayer(telemetry)`: an Effect `Logger` (`makeLogger(telemetry)`)
+  that writes each record through `telemetry.logger`, to the console sink
+  and the OTLP leg. Records carry the trace and span IDs of the fiber's
+  Effect span. Log annotations become attributes, plain objects staying
+  groups; log spans become `effect.log_span.<label>` in milliseconds; a
+  failure or defect in the cause becomes `exception.type`,
+  `exception.message` and `exception.stacktrace`. The sensitivity policy
+  drops secret and PII attributes by key, as for every libo11y record.
+  Effect's `MinimumLogLevel` filters first, then libo11y's `logLevel`.
+- `metricsLayer(telemetry)`: Effect metrics on `telemetry.meterProvider`.
+  Counters and frequencies add to OpenTelemetry counters (a counter that is
+  not incremental becomes an up-down counter, and a frequency's word is the
+  attribute `key`), histograms record with their own boundaries, summaries
+  record into a histogram, and gauges are observed at each collection. A
+  measurement inside a sampled Effect span carries an exemplar of it.
+
+By default the libo11y logger replaces Effect's loggers. It has a console
+sink of its own, so Effect's default console logger would print every record
+a second time. `options.logger` is `"replace"` (the default), `"merge"` to
+keep the loggers already installed, or `"none"`. `options.metrics: false`
+leaves metrics out.
+
+`layer` also provides `Libo11yTelemetry`, the telemetry as a service, and
+`@effect/opentelemetry`'s `OtelTracer` service.
+
+## Owning the telemetry
+
+`layerScoped(acquire, options?)` sets the telemetry up with `acquire` and
+shuts it down when the layer's scope closes, with `options.shutdown` as the
+deadline. A setup that rejects fails the layer with `Cause.UnknownError`
+whose cause is the `O11yError`:
+
+```ts
+import { flush, layerScoped } from "@libo11y/effect";
+import { setup } from "@libo11y/server";
+import { Effect, Layer } from "effect";
+
+const Observability = layerScoped(() => setup({ serviceName: "worker", environment: "production" }));
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Effect.log("job done").pipe(Effect.withSpan("job"));
+    yield* flush;
+  }).pipe(Effect.provide(Observability)),
+);
+```
+
+`flush` is an Effect that calls `forceFlush` on the `Libo11yTelemetry` in
+context and succeeds with its `SignalReport`; `flushWith(options)` takes a
+deadline. Neither fails.
+
+## Cloudflare Workers
+
+Build the app once per isolate and flush after every request through
+`waitUntil`. Effect's `HttpServer` makes the server span, so call `setup`
+and `scheduleFlush` from `@libo11y/workers` rather than `instrument`:
+
+```ts
+import { layer } from "@libo11y/effect";
+import { scheduleFlush, setup, type WorkersOptions } from "@libo11y/workers";
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+
+interface Env {
+  readonly ENVIRONMENT: string;
+  readonly OTLP: Fetcher; // a service binding or a Workers VPC binding to the collector
+}
+
+const Routes = HttpRouter.add(
+  "GET",
+  "/items/:id",
+  Effect.gen(function* () {
+    yield* Effect.log("looking up");
+    return HttpServerResponse.text("found");
+  }),
+);
+
+const options = (env: Env): WorkersOptions => ({
+  serviceName: "api",
+  environment: env.ENVIRONMENT,
+  env,
+  exporter: {
+    endpoint: "http://alloy.o11y.svc.cluster.local:4318",
+    fetch: (req) => env.OTLP.fetch(req),
+  },
+});
+
+let app: { readonly handler: (request: Request) => Promise<Response> } | undefined;
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const telemetry = await setup(options(env));
+    app ??= HttpRouter.toWebHandler(Layer.mergeAll(Routes, layer(telemetry)));
+    try {
+      return await app.handler(request);
+    } finally {
+      scheduleFlush(ctx, telemetry);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+A queue consumer or a Durable Object runs its effects with a runtime built
+once per isolate:
+
+```ts
+import { type Libo11yServices, layer } from "@libo11y/effect";
+import { ManagedRuntime } from "effect";
+
+let runtime: ManagedRuntime.ManagedRuntime<Libo11yServices, never> | undefined;
+
+export default {
+  async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext): Promise<void> {
+    const telemetry = await setup(options(env));
+    runtime ??= ManagedRuntime.make(layer(telemetry));
+    try {
+      await runtime.runPromise(
+        Effect.forEach(batch.messages, (m) => handle(m)).pipe(
+          Effect.withSpan(`process ${batch.queue}`, { kind: "consumer" }),
+        ),
+      );
+    } finally {
+      scheduleFlush(ctx, telemetry);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+In a Durable Object, flush through the object's own state:
+`scheduleFlush(this.ctx, telemetry)`.
+
+## Testing
+
+Pass a [`@libo11y/test`](https://github.com/libo11y/libo11y/tree/main/ts/packages/test) recorder's telemetry to `layer` and
+assert on what the program emitted:
+
+```ts
+import { createRecorder } from "@libo11y/test";
+
+const rec = await createRecorder();
+await Effect.runPromise(program.pipe(Effect.provide(layer(rec.telemetry))));
+rec.assertCorrelated();
+await rec.assertTriangle({ metric: "orders" });
+await rec.shutdown();
+```
+
+## Known limitations
+
+- The metrics bridge provides Effect's `MetricRegistry` with a registry that
+  wraps each series' update hook as Effect registers it. A series registered
+  with `Metric.registerUnsafe` reports through its read hook only, so only
+  gauges registered that way are exported.
+- Effect metrics have no unit, so the instruments have none.
+- Without a global OpenTelemetry context manager, as with a telemetry from
+  `createTelemetry` and no recorder, log records are not correlated. The
+  `setup` of every platform package installs one.
 
 ---
 
@@ -12866,6 +13126,13 @@ context in three places:
 
 Node 24 keeps the context in both of the last two cases.
 
+## The portable entry
+
+`@libo11y/server/edge` exports `instrumentServe`, `instrumentFetch`,
+`setRoute` and `OtlpProtobufMetricsSerializer` from modules that import no
+Node builtin and read no `process` global, for runtimes with `fetch` but
+without Node's modules. [`@libo11y/workers`](https://github.com/libo11y/libo11y/tree/main/ts/packages/workers) builds on it.
+
 ## Known limitations
 
 - Upstream's `RuntimeNodeInstrumentation` installs a require-in-the-middle
@@ -13925,6 +14192,259 @@ revocation generation.
   listeners added by then, so add the worker's listeners in the first
   `then` of `setupWorker`.
 - The worker has no XHR and no document-load span.
+
+---
+
+<!-- source: ts/packages/workers/README.md -->
+
+# @libo11y/workers
+
+The libo11y platform for Cloudflare Workers and Durable Objects (workerd).
+It binds [`@libo11y/core`](https://github.com/libo11y/libo11y/tree/main/ts/packages/core)
+to a Worker isolate: setup memoized per isolate, OTLP/HTTP export over
+`fetch` or a binding's `fetch`, the `AsyncLocalStorage` context, cumulative
+metrics exported on flush, flushing through `waitUntil`, and spans for
+`fetch`, `queue` and `scheduled` handlers.
+
+```sh
+npm install @libo11y/workers
+```
+
+`@opentelemetry/api` is a peer dependency. npm 7 and later and Bun install
+it automatically. If your application already depends on it, use a version
+that satisfies `>=1.10.0 <1.11.0`.
+
+The package imports one Node builtin, `node:async_hooks`, for the context.
+workerd provides it under the `nodejs_compat` compatibility flag, which is
+on by default from compatibility date 2026-08-04, or under `nodejs_als`
+alone. With an earlier date, add one of them to the Wrangler configuration:
+
+```jsonc
+// wrangler.jsonc
+{
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat"]
+}
+```
+
+For an Effect application, add [`@libo11y/effect`](https://github.com/libo11y/libo11y/tree/main/ts/packages/effect).
+
+## Quick start
+
+`instrument` wraps the handler object a Worker exports. Each invocation sets
+telemetry up (once per isolate), runs inside a span, and flushes through
+`ctx.waitUntil` after the response:
+
+```ts
+import { instrument, setRoute } from "@libo11y/workers";
+
+interface Env {
+  readonly ENVIRONMENT: string;
+  readonly OTLP: Fetcher;
+}
+
+export default instrument(
+  {
+    async fetch(request: Request, env: Env): Promise<Response> {
+      setRoute("/items/:id");
+      return new Response("ok");
+    },
+  },
+  {
+    options: (env) => ({
+      serviceName: "api",
+      environment: env.ENVIRONMENT,
+      env,
+      exporter: {
+        endpoint: "http://alloy.o11y.svc.cluster.local:4318",
+        fetch: (req) => env.OTLP.fetch(req),
+      },
+    }),
+  },
+);
+```
+
+`fetch` runs through `instrumentServe`, with `serve` as its options: a
+`SERVER` span named `"<METHOD> <route>"`, where the handler names the route
+with `setRoute` or `serve.route` does, that continues an inbound W3C `traceparent`, the stable
+HTTP semantic conventions, and `http.server.request.duration` with
+exemplars. `queue` gets a `CONSUMER` span `"process <queue>"` with the
+messaging attributes, and `scheduled` a `SERVER` span `"scheduled <cron>"`
+with `faas.trigger`, `faas.cron` and `faas.time`. A throw marks the span
+failed and is rethrown. Other members of the handler, such as `email`, pass
+through. `instrument` returns a new plain object, so pass an object literal
+rather than a class instance.
+
+When setup fails, for example without a service name, the handler runs
+without telemetry and the failure is written once per isolate to
+`console.warn`.
+
+## Setup and flushing by hand
+
+An application that makes its own server spans, as Effect's `HttpServer`
+does, or a Durable Object, calls `setup` and `scheduleFlush` itself:
+
+```ts
+import { scheduleFlush, setup, type WorkersOptions } from "@libo11y/workers";
+
+const options = (env: Env): WorkersOptions => ({ serviceName: "api", environment: env.ENVIRONMENT, env });
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const telemetry = await setup(options(env));
+    try {
+      return await handle(request);
+    } finally {
+      scheduleFlush(ctx, telemetry);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+- `setup(options)` builds the telemetry on the first call in an isolate and
+  installs it globally, as `@libo11y/server`'s `setup` does. Every later
+  call, and every call made while the first is still building, gets the same
+  telemetry, whatever options it passes. Call it inside a handler: workerd
+  lets no timer or I/O start in a module's global scope. It rejects with
+  `O11yError` for a missing service name or environment, and the next call
+  tries again. After the telemetry shuts down, the next call builds a new
+  one.
+- `scheduleFlush(ctx, telemetry, options?)` hands `telemetry.forceFlush()` to
+  `ctx.waitUntil`, so the export outlives the response. `ctx` is a Worker's
+  `ExecutionContext` or a Durable Object's `DurableObjectState`; both have
+  `waitUntil`. `telemetry` may be `setup`'s promise. It returns the flush,
+  which never rejects.
+- `createTelemetry(options)` builds a telemetry without installing it and
+  without memoizing it.
+
+`instrumentServe`, `instrumentFetch` and `setRoute` are re-exported from
+`@libo11y/server/edge`, the part of `@libo11y/server` that imports no
+Node builtin.
+
+## Durable Objects
+
+A Durable Object shares its isolate, and so its telemetry, with the Worker
+that defines it. Set up in the handler and flush through the object's own
+`waitUntil`:
+
+```ts
+import { DurableObject } from "cloudflare:workers";
+import { instrumentServe, scheduleFlush, setup } from "@libo11y/workers";
+
+export class Room extends DurableObject<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const telemetry = await setup(options(this.env));
+    const serve = instrumentServe(() => this.handle(request), { telemetry, route: () => "/room" });
+    try {
+      return await serve(request);
+    } finally {
+      scheduleFlush(this.ctx, telemetry);
+    }
+  }
+}
+```
+
+A Worker that calls the object through `instrumentFetch` propagates its
+trace context, so the object's server span is a child of the Worker's
+client span:
+
+```ts
+const stub = env.ROOM.get(env.ROOM.idFromName("lobby"));
+const call = instrumentFetch((input, init) => stub.fetch(new Request(input, init)), { telemetry });
+const res = await call("https://room.internal/");
+```
+
+## Configuration
+
+A Worker has no process environment. Configuration comes from the options,
+then from the Worker's env bindings: pass the `env` object as `env`, and
+its string-valued `OTEL_*` keys are read as the standard variables, such as
+`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_*`,
+`OTEL_TRACES_SAMPLER` and `OTEL_SDK_DISABLED`. Every other binding is
+ignored. Nothing reads `process.env`. With `hermetic: true` no variable is
+read, and a signal with nothing injected exports nothing, as in core.
+
+`WorkersOptions` is core's `TelemetryOptions` with three more fields:
+
+| Option                       | Default                     | What it does                                                                         |
+| ---------------------------- | --------------------------- | ------------------------------------------------------------------------------------ |
+| `env`                        | none                        | the Worker's env bindings, for their `OTEL_*` variables                              |
+| `exporter`                   | from `OTEL_EXPORTER_OTLP_*` | where and how to export, as below                                                    |
+| `metricsFlushIntervalMillis` | `15000`                     | the least time between two metric exports of one isolate; `0` exports on every flush |
+
+`exporter` takes:
+
+| Field                                               | Default                 | Variable it beats                                                                   |
+| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
+| `endpoint`                                          | `http://localhost:4318` | `OTEL_EXPORTER_OTLP_ENDPOINT`; `v1/traces`, `v1/metrics` and `v1/logs` are appended |
+| `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` | from `endpoint`         | `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`, used as given                               |
+| `headers`                                           | none                    | merged over `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`  |
+| `fetch`                                             | the global `fetch`      | none; pass a service binding's or a Workers VPC binding's                           |
+| `compression`                                       | `"none"`                | `OTEL_EXPORTER_OTLP_COMPRESSION`; `"gzip"` uses `CompressionStream`                 |
+| `timeoutMillis`                                     | `10000`                 | `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`              |
+
+`OTEL_EXPORTER_OTLP_PROTOCOL` chooses `http/protobuf` (the default) or
+`http/json`. To export through a binding, write the function so the binding
+stays its `this`: `fetch: (req) => env.OTLP.fetch(req)`.
+
+An export never throws into the application. A status outside 2xx, a
+network error or a deadline fails the export, and the flush report names
+the failed signals. There are no retries: an invocation is too short to wait
+for one.
+
+## Metrics
+
+Metrics are CUMULATIVE, which Prometheus' OTLP receiver requires, unless
+`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` says `delta` or
+`lowmemory`. A periodic reader cannot work in a Worker, since a timer runs
+only while an invocation is alive, so the metric reader has no timer: it
+exports when the telemetry flushes, at most once per
+`metricsFlushIntervalMillis`, and always at shutdown. A skipped flush loses
+nothing, because the next export carries every measurement since the
+isolate started. Traces and logs export on every flush.
+
+## Resource
+
+Besides the service identity, the resource holds `telemetry.sdk.*` with
+`telemetry.sdk.language` `webjs`, `cloud.provider` `cloudflare`, and, when
+the runtime reports itself as Cloudflare Workers, `process.runtime.name`
+`workerd`. `service.instance.id` is a random UUID per isolate. Pass the
+version from a version metadata binding as `serviceVersion`, such as
+`env.CF_VERSION_METADATA.id`.
+
+## Testing
+
+`instrument` takes `telemetry` in place of `options`, so a test passes a
+[`@libo11y/test`](https://github.com/libo11y/libo11y/tree/main/ts/packages/test) recorder's telemetry and asserts what the handler
+emitted:
+
+```ts
+import { createRecorder } from "@libo11y/test";
+
+const rec = await createRecorder();
+const worker = instrument(handler, { telemetry: () => rec.telemetry });
+await worker.fetch(new Request("https://api.test/items/7"), env, { waitUntil: () => {} });
+rec.assertCorrelated();
+await rec.shutdown();
+```
+
+The package's own suite runs a Worker, a Durable Object and an Effect
+`HttpRouter` app under a real workerd (`src/workerd.test.ts`) and checks what
+reaches an OTLP sink.
+
+## Known limitations
+
+- `Date.now()` and `performance.now()` advance only across I/O in workerd, so
+  a span that does only CPU work has a duration of 0.
+- Each isolate is a separate `service.instance.id` with its own cumulative
+  series. Prometheus sees a new series per isolate, and the measurements of
+  an isolate that is evicted after its last metric export are lost.
+- A span that ends after its invocation's flush, such as the server span of
+  a streamed HTML or event-stream body, is exported by a later flush in the
+  same isolate.
+- Every isolate emits the `o11y.telemetry.configured` canary once. Set
+  `startupSummary: false` to leave it out.
+- The `nodejs_compat` or `nodejs_als` flag is required.
 
 ---
 

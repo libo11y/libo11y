@@ -1,8 +1,10 @@
 # libo11y for TypeScript
 
-The TypeScript implementation of libo11y, as a Bun workspace of fifteen
+The TypeScript implementation of libo11y, as a Bun workspace of seventeen
 `@libo11y/*` packages. `@libo11y/server`, `@libo11y/test` and
-`@libo11y/sourcemaps` run on Bun 1.3.13 and Node 24. `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`, `@libo11y/rum-replay` and the
+`@libo11y/sourcemaps` run on Bun 1.3.13 and Node 24. `@libo11y/workers` runs
+on Cloudflare Workers and Durable Objects (workerd), and `@libo11y/effect`
+bridges Effect 4 programs to any of the platforms. `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`, `@libo11y/rum-replay` and the
 RUM adapters run in browsers and Manifest V3 extensions. `@libo11y/react-native`,
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` run in React Native apps on Hermes. `@libo11y/spec` and `@libo11y/core` run in
 all of them. The packages are built on
@@ -12,23 +14,25 @@ libo11y's own HTTP transport). They release together at one
 version from a `ts/vX.Y.Z` tag, and [CHANGELOG.md](CHANGELOG.md) lists
 each release.
 
-| Package                                                        | What it holds                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`@libo11y/spec`](packages/spec)                               | the spec constants and tables generated from `spec/registry`, the application registry validator, and the `libo11y` bin. It also runs in browsers                                                                                                                                                                                                                       |
-| [`@libo11y/core`](packages/core)                               | the platform-neutral core: configuration, identity, the sensitivity policy, the logger, events, exemplars and the signal pipelines                                                                                                                                                                                                                                      |
-| [`@libo11y/server`](packages/server)                           | the Bun and Node platform: `setup`, the `AsyncLocalStorage` context manager, resource detection, OTLP exporters, runtime metrics, `instrumentServe` and `instrumentFetch`                                                                                                                                                                                               |
-| [`@libo11y/test`](packages/test)                               | the hermetic recorder, its assertions, and an in-process OTLP/HTTP sink                                                                                                                                                                                                                                                                                                 |
-| [`@libo11y/web`](packages/web)                                 | the browser platform: `setup` with a pluggable context manager, the browser resource, the OTLP/HTTP JSON transport with an IndexedDB retry queue, the consent gate, and `fetch`, XHR and document-load spans                                                                                                                                                            |
-| [`@libo11y/webext`](packages/webext)                           | the Manifest V3 extension platform: `setupWorker` for the service worker, `setupContentScript` for content scripts and extension pages, and traced runtime messaging                                                                                                                                                                                                    |
-| [`@libo11y/rum`](packages/rum)                                 | browser RUM over `@libo11y/web`: `setupRum`, sessions shared across tabs, session sampling with a retention buffer, and per-view summaries                                                                                                                                                                                                                              |
-| [`@libo11y/sourcemaps`](packages/sourcemaps)                   | the `libo11y-sourcemaps` command and `uploadSourceMaps`, which upload source maps to the RUM gateway (`go/o11yrum`) for symbolication                                                                                                                                                                                                                                   |
-| [`@libo11y/rum-react`](packages/rum-react)                     | the React adapter for `@libo11y/rum`: `RumProvider`, `useRum` and `RumErrorBoundary`, which records render errors with the component stack                                                                                                                                                                                                                              |
-| [`@libo11y/rum-tanstack-router`](packages/rum-tanstack-router) | the TanStack Router adapter for `@libo11y/rum`: `instrumentTanStackRouter` names views by route template and times soft navigations                                                                                                                                                                                                                                     |
-| [`@libo11y/rum-connect`](packages/rum-connect)                 | the Connect adapter for `@libo11y/rum`: `connectRequestNaming` names the fetch spans of Connect RPCs by service and method                                                                                                                                                                                                                                              |
-| [`@libo11y/rum-replay`](packages/rum-replay)                   | privacy-first session replay for `@libo11y/rum`. `replay()` records with rrweb behind libo11y's scrubber, masks text by default, never records input values and loads rrweb only to record                                                                                                                                                                              |
-| [`@libo11y/react-native`](packages/react-native)               | the React Native platform: `setupReactNative`, the mobile resource, a retry queue that saves each batch on device storage before sending, AppState flushing, consent, and `fetch` and XHR spans. `./expo` adds `setupExpo`. A preview                                                                                                                                   |
-| [`@libo11y/rum-react-native`](packages/rum-react-native)       | RUM for React Native over `@libo11y/react-native`: `setupRumReactNative`, sessions that survive a relaunch, screens, the `app_load` span, per-screen summaries, JavaScript errors, and taps with rage and error signals through `RumTouchBoundary`, with the `Rum` handle `@libo11y/rum-react` and `@libo11y/rum-connect` take. `./expo` adds `setupRumExpo`. A preview |
-| [`@libo11y/rum-expo-router`](packages/rum-expo-router)         | the Expo Router adapter for `@libo11y/rum-react-native`: `useExpoRouterRum` names screens by route template, starts a view on each new screen and marks it rendered. A preview                                                                                                                                                                                          |
+| Package                                                        | What it holds                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@libo11y/spec`](packages/spec)                               | the spec constants and tables generated from `spec/registry`, the application registry validator, and the `libo11y` bin. It also runs in browsers                                                                                                                                                                                                                           |
+| [`@libo11y/core`](packages/core)                               | the platform-neutral core: configuration, identity, the sensitivity policy, the logger, events, exemplars and the signal pipelines                                                                                                                                                                                                                                          |
+| [`@libo11y/server`](packages/server)                           | the Bun and Node platform: `setup`, the `AsyncLocalStorage` context manager, resource detection, OTLP exporters, runtime metrics, `instrumentServe` and `instrumentFetch`                                                                                                                                                                                                   |
+| [`@libo11y/test`](packages/test)                               | the hermetic recorder, its assertions, and an in-process OTLP/HTTP sink                                                                                                                                                                                                                                                                                                     |
+| [`@libo11y/web`](packages/web)                                 | the browser platform: `setup` with a pluggable context manager, the browser resource, the OTLP/HTTP JSON transport with an IndexedDB retry queue, the consent gate, and `fetch`, XHR and document-load spans                                                                                                                                                                |
+| [`@libo11y/webext`](packages/webext)                           | the Manifest V3 extension platform: `setupWorker` for the service worker, `setupContentScript` for content scripts and extension pages, and traced runtime messaging                                                                                                                                                                                                        |
+| [`@libo11y/rum`](packages/rum)                                 | browser RUM over `@libo11y/web`: `setupRum`, sessions shared across tabs, session sampling with a retention buffer, and per-view summaries                                                                                                                                                                                                                                  |
+| [`@libo11y/sourcemaps`](packages/sourcemaps)                   | the `libo11y-sourcemaps` command and `uploadSourceMaps`, which upload source maps to the RUM gateway (`go/o11yrum`) for symbolication                                                                                                                                                                                                                                       |
+| [`@libo11y/rum-react`](packages/rum-react)                     | the React adapter for `@libo11y/rum`: `RumProvider`, `useRum` and `RumErrorBoundary`, which records render errors with the component stack                                                                                                                                                                                                                                  |
+| [`@libo11y/rum-tanstack-router`](packages/rum-tanstack-router) | the TanStack Router adapter for `@libo11y/rum`: `instrumentTanStackRouter` names views by route template and times soft navigations                                                                                                                                                                                                                                         |
+| [`@libo11y/rum-connect`](packages/rum-connect)                 | the Connect adapter for `@libo11y/rum`: `connectRequestNaming` names the fetch spans of Connect RPCs by service and method                                                                                                                                                                                                                                                  |
+| [`@libo11y/rum-replay`](packages/rum-replay)                   | privacy-first session replay for `@libo11y/rum`. `replay()` records with rrweb behind libo11y's scrubber, masks text by default, never records input values and loads rrweb only to record                                                                                                                                                                                  |
+| [`@libo11y/react-native`](packages/react-native)               | the React Native platform: `setupReactNative`, the mobile resource, a retry queue that saves each batch on device storage before sending, AppState flushing, consent, and `fetch` and XHR spans. `./expo` adds `setupExpo`. A preview                                                                                                                                       |
+| [`@libo11y/rum-react-native`](packages/rum-react-native)       | RUM for React Native over `@libo11y/react-native`: `setupRumReactNative`, sessions that survive a relaunch, screens, the `app_load` span, per-screen summaries, JavaScript errors, and taps with rage and error signals through `RumTouchBoundary`, with the `Rum` handle `@libo11y/rum-react` and `@libo11y/rum-connect` take. `./expo` adds `setupRumExpo`. A preview     |
+| [`@libo11y/workers`](packages/workers)                         | the Cloudflare Workers and Durable Objects platform: `setup` memoized per isolate, OTLP/HTTP export over `fetch` or a service or VPC binding's `fetch`, the `AsyncLocalStorage` context from `node:async_hooks`, cumulative metrics exported on flush, `scheduleFlush` through `waitUntil`, and `instrument`, which adds spans to `fetch`, `queue` and `scheduled` handlers |
+| [`@libo11y/effect`](packages/effect)                           | the Effect 4 bridge: `layer` installs an Effect Tracer over the telemetry's tracer provider, an Effect Logger over the libo11y logger and Effect metrics on its meter provider; `layerScoped` owns the telemetry; `flush` flushes it. It runs over `@libo11y/server`, `@libo11y/workers` and `@libo11y/web`                                                                 |
+| [`@libo11y/rum-expo-router`](packages/rum-expo-router)         | the Expo Router adapter for `@libo11y/rum-react-native`: `useExpoRouterRum` names screens by route template, starts a view on each new screen and marks it rendered. A preview                                                                                                                                                                                              |
 
 `@libo11y/web` and `@libo11y/webext` first ship in `ts/v0.2.1`.
 `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
@@ -36,7 +40,7 @@ each release.
 `ts/v0.3.0`. `@libo11y/rum-replay` and `@libo11y/react-native` first ship
 in `ts/v0.4.0`, and `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` first ship in `ts/v0.6.0` (`ts/v0.5.0` was
-never published). `@libo11y/react-native`, `@libo11y/rum-react-native` and
+never published). `@libo11y/workers` and `@libo11y/effect` are unreleased. `@libo11y/react-native`, `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` are previews: their
 APIs can change in a minor release. All fifteen packages are published on
 npm at `0.7.0` and attached as tarballs to the
@@ -61,6 +65,19 @@ already depends on it, use a version that satisfies `>=1.10.0 <1.11.0`.
 re-exports the core types an application needs most. Add `@libo11y/core`
 as a direct dependency to import `forceEmit`, `startRecord`,
 `currentRecord` or the other core types.
+
+For a Cloudflare Worker or Durable Object, install the Workers platform,
+and for an Effect application the Effect bridge beside its platform:
+
+```sh
+npm install @libo11y/workers                                  # Cloudflare Workers and Durable Objects
+npm install @libo11y/effect effect @effect/opentelemetry      # Effect 4, over any platform package
+```
+
+The [workers README](packages/workers/README.md) covers the compatibility
+flag, exporting through a binding and flushing, and the
+[effect README](packages/effect/README.md) an Effect `HttpRouter` app on a
+Worker.
 
 For a browser application or a Manifest V3 extension, install the browser
 platform instead:
@@ -115,6 +132,8 @@ ts/
   packages/react-native/ @libo11y/react-native, tested under Node and Bun with fakes for React Native
   packages/rum-react-native/ @libo11y/rum-react-native, tested the same way
   packages/rum-expo-router/ @libo11y/rum-expo-router, tested the same way and in the Expo fixture with Expo Router
+  packages/workers/    @libo11y/workers, with a smoke test that runs Workers, a Durable Object and an Effect app under the pinned workerd
+  packages/effect/     @libo11y/effect, the Effect 4 bridge
   fixtures/expo-app/   an Expo SDK 58 app outside the workspace that installs the packed packages, with a jest-expo suite
   examples/            bun-server and node-server, private workspace apps
   scripts/             release.ts sets the version and packs the packages; size.ts checks the bundle size budgets
@@ -149,6 +168,12 @@ the port. Install Playwright's browsers once with
 `bun x --no-install playwright install chromium firefox webkit`. Where only
 Chromium runs, pass `--project=web --project=webext --project=rum-chromium`.
 
+`packages/workers/src/workerd.test.ts` runs Workers, a Durable Object and
+an Effect `HttpRouter` app under a real workerd, the version
+`@libo11y/workers` pins as a development dependency, and checks what they
+export to the in-process OTLP sink. It bundles them with `Bun.build`, so it
+runs under `bun run test:bun` and Node skips it.
+
 From the repository root, `make ts-check` runs every command except
 `test:browser` and the size check, `make ts-browser-test` runs
 `test:browser`, and `make ts-size` runs the size check.
@@ -162,7 +187,10 @@ throwaway consumer. There it imports the server packages under Node and
 Bun, and it bundles every entry point of `@libo11y/web`,
 `@libo11y/webext`, `@libo11y/rum` and the RUM adapters with `bun build --target=browser`
 (`scripts/ts-browser-bundle-check.sh`). The bundle check fails when any
-module in the graph is a Node builtin or a Bun polyfill for one.
+module in the graph is a Node builtin or a Bun polyfill for one. It bundles
+`@libo11y/workers` and `@libo11y/effect` the same way with the `workerd`,
+`worker` and `browser` conditions, where `node:async_hooks` is the one
+builtin allowed.
 
 ## Conventions
 
