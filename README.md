@@ -18,7 +18,7 @@ browsers, Manifest V3 extensions and React Native apps.
 | Language | Status | Location |
 |----------|--------|----------|
 | Go | Implemented | [`go/`](go/) |
-| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0` | [`ts/`](ts/) |
+| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) are unreleased | [`ts/`](ts/) |
 | Zig | Implemented for Zig 0.17.1 (`zig/v0.2.0`) | [`zig/`](zig/) |
 | Python | Implemented for Python 3.12, 3.13, and 3.14 (`python/v0.1.0`) | [`python/`](python/) |
 | C | Implemented for C11 (`c/v0.2.0`, pure C11 ABI backed by `zig/`) | [`c/`](c/) |
@@ -294,9 +294,11 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
+npm install @libo11y/workers         # Cloudflare Workers and Durable Objects (unreleased)
+npm install @libo11y/effect          # Effect 4 over any of the platforms above (unreleased)
 ```
 
-The fifteen packages release together at one version, and they are built on
+The packages release together at one version, and they are built on
 OpenTelemetry JS 3.x. `@libo11y/server` and `@libo11y/test` run on Bun
 1.3.13 and Node 24, and so does `@libo11y/sourcemaps`, a build tool.
 `@libo11y/web`, `@libo11y/webext` and `@libo11y/rum` run in browsers, and
@@ -309,7 +311,10 @@ is a preview whose API can change in a minor release. `@libo11y/rum-react-native
 RUM for React Native apps over `@libo11y/react-native`, and
 `@libo11y/rum-expo-router`, the Expo Router adapter for it, are previews
 that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
-All fifteen packages are published on npm at `0.7.0` and attached as
+`@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
+and `@libo11y/effect`, which reports Effect 4 programs through any of the
+platform packages, are not released yet.
+The fifteen released packages are published on npm at `0.7.0` and attached as
 tarballs to the
 [`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0).
 

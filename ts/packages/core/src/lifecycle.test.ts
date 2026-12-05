@@ -188,6 +188,31 @@ test("C1: a flush waits for an export the batch timer had already started, and r
   }
 });
 
+test("with isolatedFlushes a flush waits only for what it exports itself, as workerd needs", async () => {
+  const spans = manual();
+  const platform = createTestPlatform({
+    contextManager: () => new AsyncLocalStorageContextManager(),
+    env: () => ({ OTEL_BSP_SCHEDULE_DELAY: "1" }),
+    isolatedFlushes: true,
+  });
+  const t = await createTelemetryWith({ ...OPTIONS, spanExporter: spans.exporter }, platform);
+  try {
+    span(t, "a");
+    await spans.started(1);
+    // The timer's export belongs to another invocation: this flush has nothing of its own to send.
+    assert.deepEqual(await t.forceFlush({ timeoutMillis: 5000 }), { ok: true, errors: [] });
+    span(t, "b");
+    const own = t.forceFlush({ timeoutMillis: 5000 });
+    await spans.started(2);
+    assert.equal(await settledWithin(own), false, "a flush still waits for its own export");
+    spans.batch("b").finish();
+    assert.deepEqual(await own, { ok: true, errors: [] });
+  } finally {
+    for (const h of spans.held) h.finish();
+    await t.shutdown();
+  }
+});
+
 test("W5: a flush reports an export that fails before its signal's turn comes", async () => {
   const spans = manual();
   const logs = manual();

@@ -1,0 +1,2 @@
+/** The libo11y Effect bridge's package version. scripts/release.ts keeps it equal to package.json. */
+export const VERSION = "0.7.0";

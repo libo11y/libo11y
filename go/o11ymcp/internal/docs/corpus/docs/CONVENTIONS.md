@@ -390,7 +390,10 @@ on Linux and macOS.
   then bundles every entry point of `@libo11y/web`, `@libo11y/webext`
   and `@libo11y/rum` with `bun build --target=browser` through
   `scripts/ts-browser-bundle-check.sh`, which fails when the module graph
-  holds a Node builtin or a Bun polyfill for one. Like `RELEASE_VERSION`,
+  holds a Node builtin or a Bun polyfill for one. It bundles
+  `@libo11y/workers` and `@libo11y/effect` the same way with the `workerd`,
+  `worker` and `browser` conditions (`--conditions`), allowing
+  `node:async_hooks` alone (`--allow`), which workerd provides. Like `RELEASE_VERSION`,
   `TS_RELEASE_VERSION` moves only in a release commit, together with the
   package versions.
 - To release TypeScript version X.Y.Z:

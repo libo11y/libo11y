@@ -513,6 +513,7 @@ class TelemetryHandle implements Telemetry {
 
   private steps(): Step[] {
     const { loggerProvider: lp, sdkMeterProvider: mp, tracerProvider: tp, watches, injected } = this.parts;
+    const isolated = this.parts.platform.isolatedFlushes === true;
     const unowned = (signal: Signal): InjectedPart[] =>
       injected.filter((p) => p.signal === signal && !p.handed && !p.stopped);
     const stopUnowned = async (signal: Signal): Promise<void> => {
@@ -556,7 +557,9 @@ class TelemetryHandle implements Telemetry {
         },
         flush: async () => {
           if (provider === undefined) return;
-          const inFlight = watch.inFlight();
+          // A platform whose flushes are per invocation (workerd) waits for nothing another
+          // invocation started: its promise belongs to that invocation, which flushes it itself.
+          const inFlight = isolated ? undefined : watch.inFlight();
           await provider.forceFlush();
           await inFlight;
         },

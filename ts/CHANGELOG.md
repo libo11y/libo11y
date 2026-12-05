@@ -4,12 +4,56 @@ All notable changes to the libo11y TypeScript packages are documented
 here: `@libo11y/spec`, `@libo11y/core`, `@libo11y/server`,
 `@libo11y/test`, `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`,
 `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`,
-`@libo11y/rum-replay`, `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router` and `@libo11y/sourcemaps`, which release together at one version from a `ts/vX.Y.Z`
+`@libo11y/rum-replay`, `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router`, `@libo11y/sourcemaps`, `@libo11y/workers` and `@libo11y/effect`, which release together at one version from a `ts/vX.Y.Z`
 tag. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the packages
 adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+### Added
+
+- `@libo11y/workers`, a new package: the libo11y platform for Cloudflare
+  Workers and Durable Objects (workerd). `setup` is memoized per isolate,
+  and concurrent first invocations share one telemetry. Configuration comes
+  from the options and from the string-valued `OTEL_*` keys of the Worker's
+  env bindings, passed as `env`; nothing reads `process.env`. Exports are
+  OTLP/HTTP (`http/protobuf` or `http/json`) over the global `fetch` or the
+  `fetch` the `exporter` option names, such as a service binding's or a
+  Workers VPC binding's, with optional headers, gzip through
+  `CompressionStream` and a deadline per export. Metrics are CUMULATIVE and
+  export when the telemetry flushes, at most once per
+  `metricsFlushIntervalMillis` (default 15000); traces and logs export on
+  every flush. `scheduleFlush` hands a flush to `waitUntil` on an
+  `ExecutionContext` or a `DurableObjectState`. `instrument` wraps a
+  handler object: `fetch` through `instrumentServe`, a `CONSUMER` span for
+  `queue` and a span for `scheduled`. The context manager uses
+  `AsyncLocalStorage` from `node:async_hooks`, the package's only Node
+  builtin, which needs the `nodejs_compat` (the default from compatibility
+  date 2026-08-04) or `nodejs_als` flag. The resource adds
+  `cloud.provider` `cloudflare` and `process.runtime.name` `workerd`.
+- `@libo11y/effect`, a new package: the Effect 4 bridge. `layer(telemetry)`
+  installs an Effect Tracer over the telemetry's tracer provider
+  (`@effect/opentelemetry`'s `OtelTracer`), an Effect Logger that writes
+  through the libo11y logger with trace correlation, log annotations as
+  attributes, log spans and causes, and Effect metrics on the
+  policy-wrapping meter provider, with exemplars. The libo11y logger
+  replaces Effect's loggers unless `logger: "merge"` is given.
+  `layerScoped(acquire)` sets the telemetry up and shuts it down with the
+  layer's scope, and `flush` flushes it. Its peers are `effect` and
+  `@effect/opentelemetry` `^4.2.0`.
+- `@libo11y/server/edge`: a public entry point with `instrumentServe`,
+  `instrumentFetch`, `setRoute` and `OtlpProtobufMetricsSerializer`, the
+  parts of the server package that import no Node builtin, for edge
+  runtimes such as `@libo11y/workers`.
+- `@libo11y/core`: `Platform.isolatedFlushes`. A platform that sets it gets
+  flushes that wait only for the exports they start themselves, not also
+  for exports another flush or a batch timer had in flight, as workerd
+  needs.
+- `scripts/ts-browser-bundle-check.sh` takes `--conditions` and `--allow`,
+  and the release check and the release workflow bundle `@libo11y/workers`
+  and `@libo11y/effect` for workerd with `node:async_hooks` as the one Node
+  builtin.
 
 ## [0.7.0] - 2026-12-03
 

@@ -1323,6 +1323,18 @@ jobs:
           scripts/ts-browser-bundle-check.sh "$consumer" @libo11y/web=setup @libo11y/webext @libo11y/rum=setupRum \
             @libo11y/rum-react=RumErrorBoundary @libo11y/rum-tanstack-router=instrumentTanStackRouter \
             @libo11y/rum-connect=connectRequestNaming @libo11y/rum-replay=replay,VERSION
+      # The Workers packages run in workerd, which provides node:async_hooks
+      # under nodejs_compat. Bundle each entry point as wrangler resolves it
+      # and fail on any other Node builtin, as scripts/ts-release-check.sh does.
+      - name: Install and bundle the Workers packages
+        run: |
+          specs_out="$(scripts/ts-npm-plan.sh specs "$RUNNER_TEMP/packs/plan.tsv" "$VERSION" @libo11y/workers @libo11y/effect)"
+          mapfile -t specs <<<"$specs_out"
+          consumer="$(mktemp -d)"
+          printf '{ "name": "libo11y-workers-smoke", "private": true, "type": "module" }\n' >"$consumer/package.json"
+          (cd "$consumer" && npm install --no-audit --no-fund --ignore-scripts "${specs[@]}")
+          scripts/ts-browser-bundle-check.sh --conditions workerd,worker,browser --allow node:async_hooks \
+            "$consumer" @libo11y/workers=setup,instrument,scheduleFlush @libo11y/effect=layer,layerScoped,flush
       # The React Native packages run on Hermes, which has no Node builtins.
       # Bundle each entry point with the react-native condition, React
       # Native and Expo left external, as scripts/ts-release-check.sh does.

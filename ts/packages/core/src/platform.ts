@@ -97,6 +97,13 @@ export interface Platform {
   /** The console object captureConsole patches. */
   console?: PlatformConsole;
   /**
+   * True when each flush belongs to one invocation, as in workerd, where a promise is tied to the
+   * invocation that made it and one invocation's flush must not wait for another's exports. A
+   * flush then waits only for what its own providers export, not also for the exports a batch
+   * timer or another flush already had in flight. Default false.
+   */
+  readonly isolatedFlushes?: boolean;
+  /**
    * The recording gate, when the platform has one. Without it core always records. The web and
    * webext platforms pass their consent gate.
    */

@@ -67,8 +67,9 @@
 - [libo11y (Python)](https://github.com/libo11y/libo11y/blob/main/python/README.md): Observability for Python built on OpenTelemetry (`opentelemetry-sdk==1.45.*`). Supports CPython 3.12, 3.13, and 3.14 on Linux and macOS.
 - [libo11y (Ruby)](https://github.com/libo11y/libo11y/blob/main/ruby/README.md): Opinionated, elegant observability for Ruby built purely on OpenTelemetry (`opentelemetry-sdk`, `opentelemetry-metrics-sdk`, `opentelemetry-logs-sdk`). Requi...
 - [libo11y Rust](https://github.com/libo11y/libo11y/blob/main/rust/README.md): Opinionated, elegant observability for Rust services built on OpenTelemetry
-- [libo11y for TypeScript](https://github.com/libo11y/libo11y/blob/main/ts/README.md): The TypeScript implementation of libo11y, as a Bun workspace of fifteen
+- [libo11y for TypeScript](https://github.com/libo11y/libo11y/blob/main/ts/README.md): The TypeScript implementation of libo11y, as a Bun workspace of seventeen
 - [@libo11y/core](https://github.com/libo11y/libo11y/blob/main/ts/packages/core/README.md): The platform-neutral libo11y core for TypeScript. It resolves the
+- [@libo11y/effect](https://github.com/libo11y/libo11y/blob/main/ts/packages/effect/README.md): The libo11y bridge for [Effect](https://effect.website) 4. It reports an
 - [`@libo11y/mcp`](https://github.com/libo11y/libo11y/blob/main/ts/packages/mcp/README.md): npm binary wrapper for `libo11y-mcp`, the Model Context Protocol (MCP) server for libo11y and libo11y RUM. It installs the prebuilt native Go binary for your...
 - [@libo11y/react-native](https://github.com/libo11y/libo11y/blob/main/ts/packages/react-native/README.md): The libo11y platform for React Native apps on Hermes. It sets up the
 - [@libo11y/rum-connect](https://github.com/libo11y/libo11y/blob/main/ts/packages/rum-connect/README.md): Connect adapter for
@@ -84,5 +85,6 @@
 - [@libo11y/test](https://github.com/libo11y/libo11y/blob/main/ts/packages/test/README.md): The libo11y test harness for TypeScript, the counterpart of Go's
 - [@libo11y/web](https://github.com/libo11y/libo11y/blob/main/ts/packages/web/README.md): The libo11y browser platform for TypeScript. It binds
 - [@libo11y/webext](https://github.com/libo11y/libo11y/blob/main/ts/packages/webext/README.md): The libo11y Manifest V3 extension platform for TypeScript. It builds on
+- [@libo11y/workers](https://github.com/libo11y/libo11y/blob/main/ts/packages/workers/README.md): The libo11y platform for Cloudflare Workers and Durable Objects (workerd).
 - [libo11y Zig](https://github.com/libo11y/libo11y/blob/main/zig/README.md): OpenTelemetry observability library for Zig 0.17.1 implementing the libo11y
 

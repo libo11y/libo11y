@@ -349,6 +349,13 @@ context in three places:
 
 Node 24 keeps the context in both of the last two cases.
 
+## The portable entry
+
+`@libo11y/server/edge` exports `instrumentServe`, `instrumentFetch`,
+`setRoute` and `OtlpProtobufMetricsSerializer` from modules that import no
+Node builtin and read no `process` global, for runtimes with `fetch` but
+without Node's modules. [`@libo11y/workers`](https://github.com/libo11y/libo11y/tree/main/ts/packages/workers) builds on it.
+
 ## Known limitations
 
 - Upstream's `RuntimeNodeInstrumentation` installs a require-in-the-middle
