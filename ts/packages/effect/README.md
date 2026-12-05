@@ -12,6 +12,11 @@ exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
+The package first ships in `ts/v0.8.0`. Until its first npm publish,
+install it from the tarball on the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0):
+`npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz`.
+
 `effect` and `@effect/opentelemetry` (both `^4.2.0`) and
 `@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
 `@effect/opentelemetry` 4.2.0 is the first release built on OpenTelemetry

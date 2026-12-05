@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `platforms` and `server_info` report `ts` 0.8.0.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

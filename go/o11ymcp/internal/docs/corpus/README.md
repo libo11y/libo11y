@@ -18,7 +18,7 @@ browsers, Manifest V3 extensions and React Native apps.
 | Language | Status | Location |
 |----------|--------|----------|
 | Go | Implemented | [`go/`](go/) |
-| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) are unreleased | [`ts/`](ts/) |
+| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) in `ts/v0.8.0` | [`ts/`](ts/) |
 | Zig | Implemented for Zig 0.17.1 (`zig/v0.2.0`) | [`zig/`](zig/) |
 | Python | Implemented for Python 3.12, 3.13, and 3.14 (`python/v0.1.0`) | [`python/`](python/) |
 | C | Implemented for C11 (`c/v0.2.0`, pure C11 ABI backed by `zig/`) | [`c/`](c/) |
@@ -130,7 +130,7 @@ telemetry.consent.grant();
 token for it. `@libo11y/rum`, its adapters, `@libo11y/rum-replay`, and
 `@libo11y/sourcemaps` install directly from npm (and are also attached as
 tarballs to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 The gateway installs with `go install` or as the
 `ghcr.io/libo11y/o11yrum-gateway` image, as
 [Installation (Go)](#installation-go) shows. Every RUM group in the
@@ -210,7 +210,7 @@ Grafana, provision them, or install the whole pack with kustomize from the
 
 The latest Go release, `go/v0.6.0`, implements spec 1.4.0 and stamps that
 version's schema URL on every resource. The TypeScript packages at
-`ts/v0.7.0` implement spec 1.4.0 too.
+`ts/v0.8.0` implement spec 1.4.0 too.
 
 ## Quick start (Go)
 
@@ -294,8 +294,8 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
-npm install @libo11y/workers         # Cloudflare Workers and Durable Objects (unreleased)
-npm install @libo11y/effect          # Effect 4 over any of the platforms above (unreleased)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz # Cloudflare Workers and Durable Objects (not on npm yet)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz  # Effect 4 over any platform above (not on npm yet)
 ```
 
 The packages release together at one version, and they are built on
@@ -313,10 +313,12 @@ RUM for React Native apps over `@libo11y/react-native`, and
 that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
 `@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
 and `@libo11y/effect`, which reports Effect 4 programs through any of the
-platform packages, are not released yet.
-The fifteen released packages are published on npm at `0.7.0` and attached as
-tarballs to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0).
+platform packages, first ship in `ts/v0.8.0`.
+Fifteen packages are published on npm at `0.8.0`, and all seventeen are
+attached as tarballs to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(including `@libo11y/workers` and `@libo11y/effect`, which install from there
+until their first npm publish).
 
 ## Quick start (TypeScript)
 

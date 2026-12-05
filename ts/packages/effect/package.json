@@ -1,6 +1,6 @@
 {
   "name": "@libo11y/effect",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "The libo11y bridge for Effect 4: layers that install an Effect Tracer over a libo11y telemetry's tracer provider, an Effect Logger that writes through the libo11y logger with trace correlation and redaction, and Effect metrics on its meter provider. Runtime-neutral: over @libo11y/server, @libo11y/workers or @libo11y/web.",
   "license": "Apache-2.0",
