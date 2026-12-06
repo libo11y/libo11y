@@ -32,10 +32,12 @@ adhere to [Semantic Versioning](https://semver.org/).
 - `@libo11y/core/internal`: new internal subpath hosting shared OTLP configuration,
   retry/backoff, partial-success response inspection, Web `CompressionStream` gzip,
   React-Native-safe `AbortSignal` helpers, and the `PROPAGATION_SYMBOL` metadata hook.
-- `@libo11y/web`: optional `envTransportOptions` on `BrowserExportOptions` (default
-  `false`, preserving 0.7.0 and 0.8.0 endpoint-and-protocol env reading) to opt into
-  reading `OTEL_EXPORTER_OTLP_*_HEADERS`, `COMPRESSION`, `TIMEOUT`, and
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` from `options.env`.
+- `@libo11y/web`, `@libo11y/webext`, `@libo11y/react-native`: optional
+  `envTransportOptions` on `BrowserExportOptions` and `ReactNativeSetupOptions`
+  (default `false`, preserving 0.7.0 and 0.8.0 endpoint-and-protocol env reading)
+  to opt into per-signal reading of `OTEL_EXPORTER_OTLP_*_HEADERS`, `COMPRESSION`,
+  `TIMEOUT`, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` from
+  `options.env`.
 - `@libo11y/web`, `@libo11y/webext`, `@libo11y/react-native`, `@libo11y/rum`: attach
   non-enumerable `PROPAGATION_SYMBOL` metadata (`runtime`, `isRecording`,
   `shouldPropagate`, `isIgnored`, and untraced/pristine `fetch`) onto returned
@@ -50,8 +52,8 @@ adhere to [Semantic Versioning](https://semver.org/).
   0.7.0 and 0.8.0 source and wire compatibility.
 - `@libo11y/server`: OTLP exporters now resolve `url`, `headers`, `compression`,
   `timeoutMillis`, `protocol`, and `temporalityPreference` solely through
-  `@libo11y/core/internal`'s `resolveOtlpSignalConfig` (keeping upstream
-  `convertLegacyHttpOptions` strictly for its Node TLS/mTLS `agentFactory`), and
+  `@libo11y/core/internal`'s `resolveOtlpSignalConfig` (building the Node TLS/mTLS
+  `agentFactory` directly via upstream `httpAgentFactoryFromOptions`), and
   `otlp-transport` delegates status classification, `Retry-After`, backoff/jitter,
   timer clamping, and abortable retry loops to `@libo11y/core/internal`.
 - `@libo11y/web`, `@libo11y/react-native`, `@libo11y/rum`: browser, extension, React

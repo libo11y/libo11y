@@ -61,6 +61,9 @@ test("parseOtlpHeaders supports standard and upstream-baggage modes", () => {
     a: "b",
     authorization: "Bearer tok",
   });
+  assert.deepEqual(parseOtlpHeaders("Authorization=Bearer%20first,authorization=Bearer%20second"), {
+    authorization: "Bearer second",
+  });
 });
 
 test("server profile preserves shared headers on empty signal header, strips semicolons, and parses compression case-sensitively", () => {
@@ -140,9 +143,49 @@ test("server profile resolves full env with upstream-number timeouts and invalid
     assert.equal(fallback.url, "http://localhost:4318/v1/logs");
     assert.equal(fallback.timeoutMillis, DEFAULT_OTLP_TIMEOUT_MILLIS);
     assert.ok(warnings.length >= 1, "invalid shared env URL warns");
+
+    warnings.length = 0;
+    const schemeOnly = resolveOtlpSignalConfig(
+      "traces",
+      {},
+      { OTEL_EXPORTER_OTLP_ENDPOINT: "http://" },
+      SERVER_PROFILE,
+    );
+    assert.equal(schemeOnly.url, "http://localhost:4318/v1/traces");
+    assert.equal(warnings.length, 1, "scheme-only shared base URL must fail validation before path join");
+
+    warnings.length = 0;
+    const schemeOnlyOption = resolveOtlpSignalConfig(
+      "traces",
+      { endpoint: "http://" },
+      { OTEL_EXPORTER_OTLP_ENDPOINT: "http://env:4318" },
+      SERVER_PROFILE,
+    );
+    assert.equal(schemeOnlyOption.url, "http://env:4318/v1/traces");
+    assert.equal(warnings.length, 1, "scheme-only endpoint option falls back to valid env base URL");
   } finally {
     diag.disable();
   }
+});
+
+test("header merging across env and option layers is case-insensitive with overriding layer winning", () => {
+  const metrics = resolveOtlpSignalConfig(
+    "metrics",
+    {
+      headers: { "X-Code": "from-code", "x-sig": "from-shared-opt" },
+      metrics: { headers: { "X-Sig": "from-signal-opt" } },
+    },
+    {
+      OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer%20shared,x-code=from-env",
+      OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=Bearer%20metrics",
+    },
+    SERVER_PROFILE,
+  );
+  assert.deepEqual(metrics.headers, {
+    authorization: "Bearer metrics",
+    "X-Code": "from-code",
+    "X-Sig": "from-signal-opt",
+  });
 });
 
 test("workers profile uses strict-uint timeout parsing and code options beat env", () => {

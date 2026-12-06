@@ -902,7 +902,7 @@ test("envTransportOptions true resolves per-signal headers, compression, timeout
       env: {
         OTEL_EXPORTER_OTLP_ENDPOINT: "https://env.example.com",
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-        OTEL_EXPORTER_OTLP_HEADERS: "x-shared=shared,x-code=from-env",
+        OTEL_EXPORTER_OTLP_HEADERS: "x-shared=shared,Authorization=Bearer%20shared,X-Code=from-env",
         OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=Bearer%20trace-secret",
         OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=Bearer%20metric-secret",
         OTEL_EXPORTER_OTLP_LOGS_HEADERS: "x-logs=only-logs",
@@ -931,7 +931,7 @@ test("envTransportOptions true resolves per-signal headers, compression, timeout
       timeoutMillis: 25000,
     });
     assert.deepEqual(transportOpts?.signalOptions?.logs, {
-      headers: { "x-shared": "shared", "x-logs": "only-logs", "x-code": "1" },
+      headers: { "x-shared": "shared", Authorization: "Bearer shared", "x-logs": "only-logs", "x-code": "1" },
       compression: "gzip",
       timeoutMillis: 5000,
     });

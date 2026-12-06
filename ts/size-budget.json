@@ -11,7 +11,7 @@
     },
     "@libo11y/rum/webext setupRumExtension": {
       "code": "import { setupRumExtension } from \"@libo11y/rum/webext\"; (globalThis as Record<string, unknown>).__x = setupRumExtension;\n",
-      "budget": 95744
+      "budget": 96000
     },
     "@libo11y/rum/webext setupRumWorker": {
       "code": "import { setupRumWorker } from \"@libo11y/rum/webext\"; (globalThis as Record<string, unknown>).__x = setupRumWorker;\n",
@@ -40,7 +40,7 @@
       "code": "import { setupExpo } from \"@libo11y/react-native/expo\"; (globalThis as Record<string, unknown>).__x = setupExpo;\n",
       "external": ["react-native", "expo-application", "expo-device", "expo-file-system", "expo-updates"],
       "conditions": ["react-native"],
-      "budget": 82944
+      "budget": 83200
     },
     "@libo11y/rum-react-native setupRumReactNative": {
       "code": "import { setupRumReactNative } from \"@libo11y/rum-react-native\"; (globalThis as Record<string, unknown>).__x = setupRumReactNative;\n",
@@ -59,7 +59,7 @@
         "expo-updates"
       ],
       "conditions": ["react-native"],
-      "budget": 97280
+      "budget": 97536
     },
     "@libo11y/rum-expo-router useExpoRouterRum": {
       "code": "import { useExpoRouterRum } from \"@libo11y/rum-expo-router\"; (globalThis as Record<string, unknown>).__x = useExpoRouterRum;\n",
@@ -111,7 +111,7 @@
     "@libo11y/rum remoteConfig()": {
       "base": "@libo11y/rum setupRum",
       "code": "import { remoteConfig, setupRum } from \"@libo11y/rum\"; (globalThis as Record<string, unknown>).__x = [setupRum, remoteConfig()];\n",
-      "budget": 1536
+      "budget": 1792
     },
     "@libo11y/rum-replay replay()": {
       "base": "@libo11y/rum setupRum",

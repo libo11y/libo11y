@@ -333,6 +333,19 @@ test("invalid OTEL_EXPORTER_OTLP_*_ENDPOINT warns and falls back to shared env U
       `expected single diag.warn for invalid shared endpoint, got: ${warnings.join(" | ")}`,
     );
     await fallbackToDefault.shutdown({ timeoutMillis: 50 });
+
+    warnings.length = 0;
+    const schemeOnlyFallback = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    });
+    assert.equal(
+      warnings.length,
+      1,
+      `expected single diag.warn for scheme-only shared endpoint, got: ${warnings.join(" | ")}`,
+    );
+    await schemeOnlyFallback.shutdown({ timeoutMillis: 50 });
   } finally {
     diag.disable();
     await close(server);
