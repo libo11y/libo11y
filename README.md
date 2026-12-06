@@ -130,7 +130,7 @@ telemetry.consent.grant();
 token for it. `@libo11y/rum`, its adapters, `@libo11y/rum-replay`, and
 `@libo11y/sourcemaps` install directly from npm (and are also attached as
 tarballs to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
 The gateway installs with `go install` or as the
 `ghcr.io/libo11y/o11yrum-gateway` image, as
 [Installation (Go)](#installation-go) shows. Every RUM group in the
@@ -208,9 +208,9 @@ alert rules as rule files and a `PrometheusRule`. Import the JSON files into
 Grafana, provision them, or install the whole pack with kustomize from the
 `libo11y-ops-vX.Y.Z.tar.gz` archive on its GitHub Release.
 
-The latest Go release, `go/v0.6.0`, and the TypeScript `ts/v0.8.0` release
-implement spec 1.4.0 and stamp that version's schema URL on every resource;
-`go/o11yrum/v0.9.0` validates against spec 1.5.0 (`spec/v1.5.0`).
+The latest Go release, `go/v0.6.0`, implements spec 1.4.0 and stamps that
+version's schema URL on every resource; `go/o11yrum/v0.9.0` and the
+TypeScript `ts/v0.9.0` release implement spec 1.5.0 (`spec/v1.5.0`).
 
 ## Quick start (Go)
 
@@ -279,8 +279,6 @@ tested HTTP service.
 ## Installation (TypeScript)
 
 ```sh
-# The 15 existing packages below resolve to 0.7.0 on npm (latest published on npm);
-# for ts/v0.8.0 (all 17 packages), install the tarballs from the ts/v0.8.0 GitHub Release.
 npm install @libo11y/server          # setup, instrumentServe, instrumentFetch
 npm install @libo11y/core            # only for forceEmit, wide records and the core types
 npm install @libo11y/spec            # only for the spec constants or the libo11y bin on its own
@@ -294,18 +292,10 @@ npm install @libo11y/rum-connect
 npm install @libo11y/rum-replay      # session replay for RUM
 npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
-npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
+npm install @libo11y/rum-expo-router  # Expo Router screen names and universal web+native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
-# Installing ts/v0.8.0 tarballs (including @libo11y/workers and @libo11y/effect)
-# requires pinning every @libo11y/* package in the dependency closure to its matching
-# ts/v0.8.0 GitHub Release tarball (for example via package.json overrides), because
-# 0.8.0 is not on npm:
-npm install \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz
+npm install @libo11y/workers         # Cloudflare Workers and Durable Objects
+npm install @libo11y/effect effect @effect/opentelemetry # Effect 4 over any platform package
 ```
 
 The packages release together at one version, and they are built on
@@ -324,11 +314,9 @@ that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
 `@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
 and `@libo11y/effect`, which reports Effect 4 programs through any of the
 platform packages, first ship in `ts/v0.8.0`.
-On npm, `0.7.0` is the latest published version for the 15 existing packages.
-`ts/v0.8.0` (all 17 packages, including `@libo11y/workers` and
-`@libo11y/effect`) is distributed as tarballs attached to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-(npm publishing for `0.8.0` hit npm/cli#9969).
+All seventeen packages are published on npm at `0.9.0` and also attached as
+tarballs to the
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0).
 
 ## Quick start (TypeScript)
 
@@ -777,11 +765,9 @@ already registered on npm. The first version on npm is `0.1.1`, and
 and `@libo11y/react-native` in `ts/v0.4.0`; all seven join npm at `0.4.0`.
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` first ship in
 `ts/v0.6.0` and join npm there. `@libo11y/workers` and `@libo11y/effect`
-first ship in `ts/v0.8.0`. `0.7.0` is the latest release published on npm for
-the 15 existing packages; `ts/v0.8.0` (all 17 packages) is distributed as
-GitHub Release tarballs due to npm/cli#9969.
-The TypeScript packages on `main` implement spec 1.5.0 (`ts/v0.7.0` and
-`ts/v0.8.0` implement spec 1.4.0). Each
+first ship in `ts/v0.8.0` and join npm at `0.9.0`. All seventeen packages
+are published on npm at `0.9.0` and attached as tarballs to the `ts/v0.9.0`
+GitHub Release. The TypeScript packages at `ts/v0.9.0` implement spec 1.5.0. Each
 TypeScript release is listed in [`ts/CHANGELOG.md`](ts/CHANGELOG.md).
 Trusted publishing cannot create a package on npm, so a release leaves a
 package that is new to npm out of npm. The GitHub Release for the tag

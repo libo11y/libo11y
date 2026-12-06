@@ -198,7 +198,7 @@ export interface TracerLayerOptions {
 }
 
 // @public
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 
 // @public
 export type WebSocketConstructorFn = Socket.WebSocketConstructor["Service"];

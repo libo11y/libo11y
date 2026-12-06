@@ -12,17 +12,9 @@ and cron triggers, and an authenticated RUM gateway proxy helper.
 npm install @libo11y/workers
 ```
 
-The package first ships in `ts/v0.8.0`. Until its first npm publish,
-install it from the GitHub Release tarballs together with the matching
-`@libo11y/spec` and `@libo11y/core` tarballs (and pin them in `package.json`
-`overrides`; `@libo11y/server` is no longer required):
-
-```sh
-npm install \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
-```
+The package first ships in `ts/v0.8.0` and is published on npm at `0.9.0`
+(and attached as a tarball to the
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
 
 `@opentelemetry/api` is a peer dependency. npm 7 and later and Bun install
 it automatically. If your application already depends on it, use a version

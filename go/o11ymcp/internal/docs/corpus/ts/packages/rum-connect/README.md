@@ -18,9 +18,8 @@ and 2.x transports.
 ## Status
 
 The package first ships in `ts/v0.3.0` and releases with `@libo11y/rum` at
-the same version; `0.8.0` is attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-(`0.7.0` is the latest version on npm).
+the same version; `0.9.0` is published on npm and attached as a tarball to the
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0).
 
 ## Usage
 
