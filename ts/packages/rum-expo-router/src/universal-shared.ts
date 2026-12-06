@@ -179,7 +179,10 @@ export interface UniversalRumOptions {
 export interface UniversalRumProviderProps {
   /**
    * Configuration for universal RUM setup, or a memoized loader from `createUniversalRum`.
-   * When omitted, telemetry remains disabled and children render with `darkRum`.
+   * Configuration is captured when `config` first becomes defined; prop object updates while
+   * `config` remains defined are ignored. Removing `config` (`undefined`) shuts down any active
+   * telemetry handle, and supplying a `config` later starts a fresh setup. When omitted, telemetry
+   * remains disabled and children render with `darkRum`.
    */
   readonly config?: UniversalRumOptions | UniversalRumLoader;
   /** Rendered by RumErrorBoundary when a descendant throws during render. */
@@ -396,6 +399,97 @@ function ExpoRouterBridge(props: {
   return null;
 }
 
+/** Internal mutable refs held by UniversalRumProviderBase across renders and effects. */
+export interface ProviderLifecycleRefs {
+  buffer: BufferingRum | undefined;
+  loader: UniversalRumLoader | undefined;
+  activeLoader: UniversalRumLoader | undefined;
+  handle: UniversalRumHandle | undefined;
+  notifiedReady: boolean;
+}
+
+/**
+ * Starts or tears down the universal RUM load for one effect cycle of UniversalRumProviderBase.
+ * Exported internally for deterministic lifecycle unit testing under Node and Bun.
+ */
+export function runProviderEffect(params: {
+  readonly hasConfig: boolean;
+  readonly refs: ProviderLifecycleRefs;
+  readonly setState: (update: UniversalRumState | ((prev: UniversalRumState) => UniversalRumState)) => void;
+  readonly onReady: () => ((handle: UniversalRumHandle) => void) | undefined;
+  readonly onError: () => ((error: unknown) => void) | undefined;
+}): (() => void) | undefined {
+  const { hasConfig, refs, setState, onReady, onError } = params;
+  const loader = hasConfig ? refs.loader : undefined;
+  const buffer = refs.buffer;
+
+  if (loader === undefined) {
+    refs.activeLoader = undefined;
+    refs.loader = undefined;
+    refs.notifiedReady = false;
+    if (refs.handle !== undefined) {
+      const prev = refs.handle;
+      refs.handle = undefined;
+      void Promise.resolve(prev.telemetry.shutdown()).catch(() => {});
+    }
+    buffer?.discard();
+    refs.buffer = undefined;
+    setState((prev) => (prev.status === "ready" && prev.handle === undefined ? prev : { status: "ready" }));
+    return undefined;
+  }
+
+  setState((prev) => (prev.status === "loading" && prev.handle === undefined ? prev : { status: "loading" }));
+  refs.activeLoader = loader;
+  let cancelled = false;
+
+  void Promise.resolve()
+    .then(() => loader())
+    .then(
+      (handle) => {
+        if (cancelled) {
+          if (refs.activeLoader !== loader) {
+            buffer?.discard();
+            if (handle !== undefined) {
+              void Promise.resolve(handle.telemetry.shutdown()).catch(() => {});
+            }
+          }
+          return;
+        }
+        if (handle !== undefined) {
+          refs.handle = handle;
+          buffer?.attach(handle.rum);
+          setState({ status: "ready", handle });
+          if (!refs.notifiedReady) {
+            refs.notifiedReady = true;
+            safeCall(() => onReady()?.(handle));
+          }
+          return;
+        }
+        buffer?.discard();
+        setState({ status: "ready" });
+      },
+      (error: unknown) => {
+        buffer?.discard();
+        safeCall(() => onError()?.(error));
+        if (!cancelled) {
+          setState({ status: "ready" });
+        }
+      },
+    );
+
+  return () => {
+    cancelled = true;
+    if (refs.activeLoader === loader) {
+      refs.activeLoader = undefined;
+    }
+    if (refs.handle !== undefined) {
+      const prev = refs.handle;
+      refs.handle = undefined;
+      void Promise.resolve(prev.telemetry.shutdown()).catch(() => {});
+    }
+  };
+}
+
 /** Shared top-level provider component parameterized by platform dependencies. */
 export function UniversalRumProviderBase(
   props: UniversalRumProviderProps & { readonly deps: UniversalProviderDeps },
@@ -407,29 +501,38 @@ export function UniversalRumProviderBase(
     props.maxBufferedErrors ?? configOptions?.maxBufferedErrors ?? DEFAULT_MAX_BUFFERED_ERRORS;
   const enableRouter = props.expoRouter ?? configOptions?.expoRouter ?? true;
 
-  const bufferRef = useRef<BufferingRum | undefined>(undefined);
-  if (bufferRef.current === undefined) {
-    bufferRef.current = createBufferingRum(maxErrors);
-  }
-  const loaderRef = useRef<UniversalRumLoader | undefined>(undefined);
+  const refs = useRef<ProviderLifecycleRefs>({
+    buffer: undefined,
+    loader: undefined,
+    activeLoader: undefined,
+    handle: undefined,
+    notifiedReady: false,
+  });
   const onReadyRef = useRef(props.onReady);
   onReadyRef.current = props.onReady;
   const onErrorRef = useRef(props.onError);
   onErrorRef.current = props.onError;
-  const notifiedReadyRef = useRef(false);
 
-  if (hasConfig && loaderRef.current === undefined) {
-    if (typeof props.config === "function") {
-      loaderRef.current = props.config;
-    } else if (configOptions !== undefined) {
-      const mergedOptions: UniversalRumOptions = {
-        ...configOptions,
-        onError: (err: unknown): void => {
-          safeCall(() => configOptions.onError?.(err));
-          safeCall(() => onErrorRef.current?.(err));
-        },
-      };
-      loaderRef.current = deps.createLoader(mergedOptions);
+  if (!hasConfig) {
+    refs.current.loader = undefined;
+    refs.current.notifiedReady = false;
+  } else {
+    if (refs.current.buffer === undefined) {
+      refs.current.buffer = createBufferingRum(maxErrors);
+    }
+    if (refs.current.loader === undefined) {
+      if (typeof props.config === "function") {
+        refs.current.loader = props.config;
+      } else if (configOptions !== undefined) {
+        const mergedOptions: UniversalRumOptions = Object.assign({}, configOptions, {
+          expoRouter: enableRouter,
+          onError: (err: unknown): void => {
+            safeCall(() => configOptions.onError?.(err));
+            safeCall(() => onErrorRef.current?.(err));
+          },
+        });
+        refs.current.loader = deps.createLoader(mergedOptions);
+      }
     }
   }
 
@@ -437,55 +540,36 @@ export function UniversalRumProviderBase(
     hasConfig ? { status: "loading" } : { status: "ready" },
   );
 
-  useEffect(() => {
-    const loader = hasConfig ? loaderRef.current : undefined;
-    const buffer = bufferRef.current;
-    if (loader === undefined) {
-      buffer?.discard();
-      setState((prev) => (prev.status === "ready" && prev.handle === undefined ? prev : { status: "ready" }));
-      return undefined;
-    }
-    let cancelled = false;
-    void loader().then((handle) => {
-      if (handle !== undefined) {
-        buffer?.attach(handle.rum);
-        if (!cancelled) {
-          setState({ status: "ready", handle });
-          if (!notifiedReadyRef.current) {
-            notifiedReadyRef.current = true;
-            safeCall(() => onReadyRef.current?.(handle));
-          }
-        }
-        return;
-      }
-      buffer?.discard();
-      if (!cancelled) {
-        setState({ status: "ready" });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [hasConfig]);
+  useEffect(
+    () =>
+      runProviderEffect({
+        hasConfig,
+        refs: refs.current,
+        setState,
+        onReady: () => onReadyRef.current,
+        onError: () => onErrorRef.current,
+      }),
+    [hasConfig],
+  );
 
-  const activeRum: Rum = state.handle?.rum ?? (hasConfig ? (bufferRef.current ?? darkRum) : darkRum);
+  const activeRum: Rum = state.handle?.rum ?? (hasConfig ? (refs.current.buffer ?? darkRum) : darkRum);
+
+  const boundaryProps =
+    props.fallback === undefined ? { rum: activeRum } : { rum: activeRum, fallback: props.fallback };
 
   const inner = createElement(
     deps.RumProvider,
     { rum: activeRum },
-    enableRouter
-      ? createElement(ExpoRouterBridge, {
-          useExpoRouterRum: deps.useExpoRouterRum,
-          rum: state.handle?.rum,
-          viewRendered: props.viewRendered,
-        })
-      : null,
     createElement(
       deps.RumErrorBoundary,
-      {
-        rum: activeRum,
-        ...(props.fallback === undefined ? {} : { fallback: props.fallback }),
-      },
+      boundaryProps,
+      enableRouter
+        ? createElement(ExpoRouterBridge, {
+            useExpoRouterRum: deps.useExpoRouterRum,
+            rum: state.handle?.rum,
+            viewRendered: props.viewRendered,
+          })
+        : null,
       props.children,
     ),
   );

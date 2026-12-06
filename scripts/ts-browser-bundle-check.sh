@@ -84,7 +84,7 @@ for arg in "$@"; do
 	# A string exports field, or none, is the root entry point alone. A
 	# pattern or the manifest itself is not a module to bundle.
 	subpaths="$(jq -r '
-		if (.exports | type) == "object" then .exports | keys[] else "." end
+		if (.exports | type) == "object" and (.exports | keys | all(startswith("."))) then .exports | keys[] else "." end
 		| select(. != "./package.json" and (contains("*") | not))
 	' "$manifest")"
 	[[ -n "$subpaths" ]] || fail "$pkg exports no entry point"

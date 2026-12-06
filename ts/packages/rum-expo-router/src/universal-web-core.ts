@@ -91,7 +91,7 @@ export function createUniversalRumWebWith(
         typeof options.web?.collectors === "function"
           ? options.web.collectors(rumMod)
           : (options.web?.collectors ?? [
-              rumMod.views(),
+              rumMod.views({ history: options.expoRouter === false }),
               rumMod.actions(),
               rumMod.errors(),
               rumMod.vitals(),

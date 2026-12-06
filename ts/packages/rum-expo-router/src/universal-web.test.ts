@@ -39,11 +39,15 @@ function fakeTelemetry(): RumTelemetry {
 }
 
 function fakeWebRumImport(opts?: {
+  readonly onViews?: (options?: { readonly history?: boolean }) => void;
   readonly onSetup?: (options?: RumSetupOptions) => void;
   readonly rejectSetup?: unknown;
 }): UniversalWebRumImport {
   return {
-    views: () => fakeCollector("views"),
+    views: (viewOpts) => {
+      opts?.onViews?.(viewOpts);
+      return fakeCollector("views");
+    },
     actions: () => fakeCollector("actions"),
     errors: () => fakeCollector("errors"),
     vitals: () => fakeCollector("vitals"),
@@ -285,6 +289,88 @@ function WebProbe(props: {
   props.onRender(useRum(), useUniversalRum());
   return createElement("span", null, "ok");
 }
+
+test("createUniversalRumWebWith configures views({ history: false }) by default and views({ history: true }) when expoRouter is false", async () => {
+  const defaultViewOpts: ({ readonly history?: boolean } | undefined)[] = [];
+  const defaultLoader = createUniversalRumWebWith(
+    { ...BASE_OPTIONS, web: { deferUntilFirstPaint: false } },
+    {
+      getDocument: () => ({ documentElement: { setAttribute: () => {} } }),
+      afterFirstPaint: async () => {},
+      importRum: async () =>
+        fakeWebRumImport({
+          onViews: (o) => {
+            defaultViewOpts.push(o);
+          },
+        }),
+    },
+  );
+  await defaultLoader();
+  assert.deepEqual(defaultViewOpts, [{ history: false }]);
+
+  const noRouterViewOpts: ({ readonly history?: boolean } | undefined)[] = [];
+  const noRouterLoader = createUniversalRumWebWith(
+    { ...BASE_OPTIONS, expoRouter: false, web: { deferUntilFirstPaint: false } },
+    {
+      getDocument: () => ({ documentElement: { setAttribute: () => {} } }),
+      afterFirstPaint: async () => {},
+      importRum: async () =>
+        fakeWebRumImport({
+          onViews: (o) => {
+            noRouterViewOpts.push(o);
+          },
+        }),
+    },
+  );
+  await noRouterLoader();
+  assert.deepEqual(noRouterViewOpts, [{ history: true }]);
+});
+
+function BlockingBoundary(): ReactNode {
+  return createElement("div", null, "blocked");
+}
+
+test("web UniversalRumProvider forwards expoRouter prop into createLoader and places ExpoRouterBridge inside RumErrorBoundary", () => {
+  const capturedOptions: UniversalRumOptions[] = [];
+  const deps: UniversalProviderDeps = {
+    createLoader: (opts) => {
+      capturedOptions.push(opts);
+      return async () => undefined;
+    },
+    RumProvider,
+    RumErrorBoundary,
+    useExpoRouterRum: () => {},
+  };
+
+  renderToStaticMarkup(
+    createElement(
+      UniversalRumProviderBase,
+      { config: BASE_OPTIONS, expoRouter: false, deps },
+      createElement("span", null, "ok"),
+    ),
+  );
+  assert.equal(capturedOptions[0]?.expoRouter, false);
+
+  // If RumErrorBoundary renders its fallback instead of children, ExpoRouterBridge does not mount,
+  // proving ExpoRouterBridge sits inside RumErrorBoundary.
+  const routerCalls: (Rum | undefined)[] = [];
+  const blocked = renderToStaticMarkup(
+    createElement(
+      UniversalRumProviderBase,
+      {
+        config: BASE_OPTIONS,
+        deps: {
+          ...deps,
+          RumErrorBoundary: BlockingBoundary,
+          useExpoRouterRum: (r) => void routerCalls.push(r),
+        },
+      },
+      createElement("span", null, "child"),
+    ),
+  );
+  assert.equal(blocked, "<div>blocked</div>");
+  assert.deepEqual(routerCalls, []);
+});
 
 test("web UniversalRumProvider renders RumProvider, RumErrorBoundary, and optional Expo Router bridge", () => {
   const routerCalls: (Rum | undefined)[] = [];

@@ -5,9 +5,10 @@
  * to the boundary, in one dispatch as on a device) is an action named from its accessibilityLabel
  * and the cause of the rooms screen it opens.
  */
+import type { ReactNativeRumTelemetry } from "@libo11y/rum-react-native";
 import { runtimeOf } from "@libo11y/rum-react-native/internal";
 import { act, fireEvent, renderRouter, screen, waitFor } from "expo-router/testing-library";
-import { telemetryReady } from "../src/telemetry";
+import { loadTelemetry } from "../src/telemetry";
 
 declare global {
   var __fixtureRequests: { url: string; body: string }[];
@@ -46,13 +47,15 @@ function touch(element: { unstable_fiber?: unknown }, fingers: number): object {
 }
 
 test("home is named by its route, and a tap on its button opens the rooms screen as a view the tap caused", async () => {
-  const t = await telemetryReady;
+  const handle = await loadTelemetry();
+  if (handle === undefined) throw new Error("universal telemetry failed to start");
+  const t = handle.telemetry as ReactNativeRumTelemetry;
   try {
     await renderRouter("./src/app");
     const button = await screen.findByText("Kitchen for Jane");
     expect(t.resource.attributes["service.name"]).toBe("libo11y-fixture");
     expect(t.resource.attributes["o11y.rum.app.update_id"]).toBe("11111111-2222-4333-8444-555555555555");
-    expect(t.consent.state()).toBe("granted");
+    expect(handle.consent.state()).toBe("granted");
     const rt = runtimeOf(t);
     await waitFor(() => expect(rt?.views.current()?.name).toBe("/"));
 

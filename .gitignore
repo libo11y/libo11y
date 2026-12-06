@@ -42,6 +42,7 @@ java/**/target/
 ts/fixtures/expo-app/.packs/
 ts/fixtures/expo-app/.expo/
 ts/fixtures/expo-app/dist-size/
+ts/fixtures/expo-app/dist-web/
 # The native projects expo prebuild generates for the iOS build check
 ts/fixtures/expo-app/ios/
 ts/fixtures/expo-app/android/

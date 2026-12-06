@@ -6,7 +6,8 @@
     "test": "jest --maxWorkers=4",
     "typecheck": "tsc --noEmit",
     "export:native": "expo export --platform ios --platform android --source-maps --output-dir dist --max-workers 4",
-    "export:size": "expo export --platform android --no-bytecode --source-maps --output-dir dist-size --max-workers 4"
+    "export:size": "expo export --platform android --no-bytecode --source-maps --output-dir dist-size --max-workers 4",
+    "export:web": "expo export --platform web --source-maps --output-dir dist-web --max-workers 4"
   },
   "dependencies": {
     "@libo11y/core": "file:.packs/libo11y-core.tgz",

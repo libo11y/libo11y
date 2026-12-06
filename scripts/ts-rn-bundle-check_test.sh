@@ -41,6 +41,14 @@ fixture @fx/native '{ "name": "@fx/native", "type": "module", "exports": { ".": 
 fixture @fx/conditional '{ "name": "@fx/conditional", "type": "module", "exports": { ".": { "react-native": "./native.js", "default": "./node.js" } } }' \
 	'native.js=export const which = "native";' \
 	'node.js=import { readFileSync } from "node:fs"; export const which = readFileSync;'
+fixture @fx/browser-first-bad-rn '{ "name": "@fx/browser-first-bad-rn", "type": "module", "exports": { ".": "./index.js", "./universal": { "types": "./universal.d.ts", "browser": "./web.js", "react-native": "./native.js", "default": "./web.js" } } }' \
+	'index.js=export const root = 1;' \
+	'web.js=export const which = "web";' \
+	'native.js=import { readFileSync } from "node:fs"; export const which = readFileSync;'
+fixture @fx/browser-first-good-rn '{ "name": "@fx/browser-first-good-rn", "type": "module", "exports": { ".": "./index.js", "./universal": { "types": "./universal.d.ts", "browser": "./web.js", "react-native": "./native.js", "default": "./web.js" } } }' \
+	'index.js=export const root = 1;' \
+	'web.js=import { readFileSync } from "node:fs"; export const which = readFileSync;' \
+	'native.js=import { View } from "react-native"; export const which = View;'
 fixture @fx/stub '{ "name": "@fx/stub", "type": "module", "exports": { ".": "./index.js" } }' \
 	'index.js=import { readFileSync } from "node:fs"; export const read = readFileSync;'
 fixture @fx/deep '{ "name": "@fx/deep", "type": "module", "exports": { ".": "./index.js", "./internal": "./internal.js" } }' \
@@ -87,6 +95,8 @@ expect_failure() {
 
 expect_pass "keeps react-native, react and expo-* external" "$project" @fx/native=setupNative
 expect_pass "resolves the react-native export condition" "$project" @fx/conditional=which
+expect_pass "prefers react-native over browser when browser precedes react-native" "$project" @fx/browser-first-good-rn=root
+expect_failure "fails when react-native branch imports node:fs even if browser branch is clean" 1 "node:fs" "$project" @fx/browser-first-bad-rn=root
 expect_failure "fails a node: import" 1 "ts-rn-bundle-check: the React Native bundle reaches Node builtins" "$project" @fx/stub
 expect_failure "names the builtin" 1 "node:fs" "$project" @fx/stub
 expect_failure "fails a builtin reached from a subpath export" 1 "node:async_hooks" "$project" @fx/deep=setup

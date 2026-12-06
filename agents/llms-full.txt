@@ -11867,7 +11867,9 @@ export default function RootLayout() {
       config={{
         serviceName: "my-app",
         environment: "production",
-        endpoint: "/_o11y",
+        // Use an absolute HTTP(S) URL for shared web + native configs.
+        // Relative endpoints such as "/_o11y" work only on web.
+        endpoint: "https://o11y.example.com",
         propagateTo: ["https://api.example.com"],
         web: { maskRoot: true },
         native: { clientToken: "pub-my-app", accessibilityNames: false },

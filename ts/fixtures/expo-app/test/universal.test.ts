@@ -73,3 +73,100 @@ test("packed @libo11y/rum-expo-router/universal resolves to universal-native and
     await handle?.telemetry.shutdown();
   }
 });
+
+test("UniversalRumProvider handles rejecting loader, config removal shutdown, and late config arrival", async () => {
+  // 1. Rejecting custom loader: calls onError and transitions to ready with no unhandled rejection.
+  const seenErrors: unknown[] = [];
+  const boom = new Error("loader boom");
+  const rejectingView = await render(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: async () => {
+          throw boom;
+        },
+        expoRouter: false,
+        onError: (err) => {
+          seenErrors.push(err);
+        },
+      },
+      createElement(UniversalProbe, { onRender: () => {} }),
+    ),
+  );
+  await waitFor(() => expect(seenErrors).toEqual([boom]));
+  expect(await rejectingView.findByText("ready")).toBeTruthy();
+  await rejectingView.unmount();
+
+  // 2. Late config arrival (undefined -> defined) followed by config removal (defined -> undefined) calling shutdown().
+  let shutdowns = 0;
+  const mockHandle: UniversalRumHandle = {
+    rum: {
+      sessionId: () => "late-session",
+      identify: () => {},
+      onRequestStart: () => () => {},
+      startView: () => {},
+      setViewName: () => {},
+      viewRendered: () => {},
+      addAction: () => {},
+      addError: () => {},
+    },
+    consent: {
+      state: () => "granted",
+      grant: () => "granted",
+      revoke: async () => {},
+      subscribe: () => () => {},
+    },
+    telemetry: {
+      shutdown: async () => {
+        shutdowns++;
+        return { ok: true };
+      },
+    } as unknown as UniversalRumHandle["telemetry"],
+  };
+
+  let lastSession: string | undefined;
+  const view = await render(
+    createElement(
+      UniversalRumProvider,
+      { expoRouter: false },
+      createElement(UniversalProbe, {
+        onRender: (_status, sessionId) => {
+          lastSession = sessionId;
+        },
+      }),
+    ),
+  );
+  expect(await view.findByText("ready")).toBeTruthy();
+  expect(lastSession).toBeUndefined();
+
+  await view.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: async () => mockHandle,
+        expoRouter: false,
+      },
+      createElement(UniversalProbe, {
+        onRender: (_status, sessionId) => {
+          lastSession = sessionId;
+        },
+      }),
+    ),
+  );
+  await waitFor(() => expect(lastSession).toBe("late-session"));
+  expect(shutdowns).toBe(0);
+
+  await view.rerender(
+    createElement(
+      UniversalRumProvider,
+      { expoRouter: false },
+      createElement(UniversalProbe, {
+        onRender: (_status, sessionId) => {
+          lastSession = sessionId;
+        },
+      }),
+    ),
+  );
+  await waitFor(() => expect(shutdowns).toBe(1));
+  await view.unmount();
+});

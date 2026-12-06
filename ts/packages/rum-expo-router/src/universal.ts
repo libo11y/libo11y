@@ -1,7 +1,7 @@
 /**
  * Public TypeScript API contract for `@libo11y/rum-expo-router/universal`.
  * Bundlers resolve `"browser"` / `"default"` to `universal-web` and `"react-native"` to
- * `universal-native`; both modules verify exact conformance to this surface via `satisfies`.
+ * `universal-native`; both modules check runtime export assignability via `satisfies`.
  */
 export {
   type BufferingRum,
