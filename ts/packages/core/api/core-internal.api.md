@@ -4,11 +4,14 @@
 
 ```ts
 
+import { Attributes } from '@opentelemetry/api';
 import { Context } from '@opentelemetry/api';
+import { HrTime } from '@opentelemetry/api';
 import type { ISerializer } from '@opentelemetry/otlp-transformer';
 import { LoggerProvider } from '@opentelemetry/api';
 import { MeterProvider } from '@opentelemetry/api';
 import type { Resource } from '@opentelemetry/resources';
+import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
 import { TextMapPropagator } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/api';
 
@@ -54,10 +57,50 @@ export function computeBackoff(attempt: number, policy: BackoffPolicy, random?: 
 export const DEFAULT_OTLP_TIMEOUT_MILLIS = 10000;
 
 // @public
+export type ExemplarFilter = "trace_based" | "always_on" | "always_off";
+
+// @public
+export type ExemplarKind = "histogram" | "sum" | "gauge";
+
+// @public
+export interface ExemplarMeasurement {
+    readonly attributes: Attributes;
+    // (undocumented)
+    readonly context: Context;
+    // (undocumented)
+    readonly instrument: string;
+    // (undocumented)
+    readonly kind: ExemplarKind;
+    readonly scope: string;
+    readonly time?: HrTime;
+    // (undocumented)
+    readonly value: number;
+}
+
+// @public
+export class ExemplarStore {
+    constructor(opts: ExemplarStoreOptions);
+    attach(rm: ResourceMetrics): ResourceMetricsWithExemplars;
+    clear(): void;
+    // @internal
+    offer(m: ExemplarMeasurement): void;
+}
+
+// @public
+export interface ExemplarStoreOptions {
+    // (undocumented)
+    readonly filter: ExemplarFilter;
+    readonly maxSeries?: number;
+}
+
+// @public
 export function getPropagationConfig(telemetry: Telemetry | undefined): PropagationConfig | undefined;
 
 // @public
 export function gzipBytes(body: Uint8Array): Promise<Uint8Array | undefined>;
+
+// @public
+export function hasPendingExemplars(store: ExemplarStore, rm: ResourceMetrics): boolean;
 
 // @public
 export type HttpStatusClassification = {
@@ -302,6 +345,9 @@ export interface ResolvedOtlpSignalConfig {
 
 // @public
 export function resolveOtlpSignalConfig(signal: OtlpSignal, options: OtlpSignalOptions, env: OtlpEnv, profile: OtlpEnvProfile): ResolvedOtlpSignalConfig;
+
+// @public
+export type ResourceMetricsWithExemplars = ResourceMetrics;
 
 // @public
 export type RetryAfterParseMode = "strict-rfc9110" | "upstream-lenient";

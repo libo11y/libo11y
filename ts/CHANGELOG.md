@@ -56,6 +56,17 @@ adhere to [Semantic Versioning](https://semver.org/).
   `Telemetry` handles. `@libo11y/react-native` exposes a depth-guarded `untracedFetch`
   wrapper so bare React Native `whatwg-fetch` over `XMLHttpRequest` does not emit
   duplicate XHR spans.
+- `@libo11y/workers`: composable semconv 1.41.0 tracing adapters over `@libo11y/core/edge`
+  (`enrichDurableObjectSpan`, `traceDurableObjectMethod`, `traceDurableObjectMethods`,
+  `traceDurableObjectCall`, `traceDurableObjectStub`, `traceAlarm`, `traceScheduled`,
+  `traceQueueBatch`), re-exported queue carrier codec (`DEFAULT_CARRIER_FIELD`,
+  `DEFAULT_QUEUE_MESSAGE_MAX_BYTES`, `DEFAULT_QUEUE_BATCH_MAX_BYTES`, `attachQueueCarrier`,
+  `extractQueueCarrier`, `batchQueueMessages`), `instrument(handler, { serve: false })`,
+  `WorkersFlushOptions.forceMetrics`, `DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS`
+  (`15000`), and the authenticated RUM gateway proxy helper (`createRumProxy`, `proxyRum`,
+  `buildRumUpstreamRequest`, `isRumProxyPath`, `DEFAULT_RUM_PROXY_PREFIX`,
+  `DEFAULT_TRUSTED_EDGE_HEADER`).
+- `@libo11y/core/internal`: `hasPendingExemplars` helper for dirty-aware metric readers.
 
 ### Changed
 
@@ -75,6 +86,21 @@ adhere to [Semantic Versioning](https://semver.org/).
 - `@libo11y/web`: `shouldPropagate` now maps `wss:` origins to `https:` and `ws:`
   origins to `http:` for same-origin and `propagateTo` matching (never downgrading
   `https:` to `ws:`), while continuing to honor explicit `ws:`/`wss:` allowlist entries.
+- `@libo11y/workers`: dropped `@libo11y/server` dependency in favor of `@libo11y/core/edge`
+  and `@libo11y/core/internal`. OTLP exporters now perform bounded retry (up to 2 retries /
+  3 total attempts, 200 to 1000 ms equal jitter, `429`/`502`/`503`/`504` and network errors,
+  strict RFC 9110 `Retry-After`, shared deadline bounded by `scheduleFlush`) and bounded 2xx
+  `partialSuccess` inspection. `FlushMetricReader` now performs snapshot-diffing dirty
+  tracking (skipping unchanged cumulative snapshots, never suppressing `DELTA` points or
+  pending exemplars, and tracking concurrent in-flight transitions safely);
+  `DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS` for `setup()` and `createTelemetry()` changed from
+  `15000` to `0` (flush-on-change), while `instrument()` keeps a `15000` ms default when
+  wrapping `fetch` with `instrumentServe` and sets `forceMetrics: true` on `queue` and
+  `scheduled` flushes. `instrument()`'s `queue` wrapper now extracts detached `_o11y`
+  carriers into deduplicated span links.
+- `@libo11y/workers`: uses an invocation-isolated batching log record processor via
+  `@libo11y/core`'s platform hook so concurrent log flushes never share promises or start I/O
+  across workerd invocation contexts.
 
 ### Fixed
 

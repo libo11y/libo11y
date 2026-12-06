@@ -4,6 +4,15 @@
  * @libo11y/workers, @libo11y/effect). Internal entry point with no public SemVer promise.
  */
 
+export {
+  type ExemplarFilter,
+  type ExemplarKind,
+  type ExemplarMeasurement,
+  type ExemplarStore,
+  type ExemplarStoreOptions,
+  hasPendingExemplars,
+  type ResourceMetricsWithExemplars,
+} from "./exemplars.ts";
 export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
 export { canGzip, gzipBytes } from "./internal/otlp-compress.ts";
 export {

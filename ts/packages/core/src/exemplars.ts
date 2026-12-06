@@ -207,6 +207,13 @@ function toExemplar(s: Sample, filtered: Attributes): Exemplar {
   };
 }
 
+interface ExemplarStoreInternals {
+  readonly series: ReadonlyMap<string, Series>;
+  readonly byInstrument: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+const storeInternals = new WeakMap<ExemplarStore, ExemplarStoreInternals>();
+
 /** Samples exemplars from measurements and attaches them to collected data points. */
 export class ExemplarStore {
   private readonly filter: ExemplarFilter;
@@ -222,6 +229,7 @@ export class ExemplarStore {
   constructor(opts: ExemplarStoreOptions) {
     this.filter = opts.filter;
     this.maxSeries = opts.maxSeries ?? DEFAULT_MAX_SERIES;
+    storeInternals.set(this, { series: this.series, byInstrument: this.byInstrument });
   }
 
   /** Discards all buffered exemplar samples. */
@@ -428,6 +436,52 @@ function capped(metric: MetricData, point: DataPoint<unknown>, list: readonly Ex
     return [...byBucket.entries()].sort(([a], [b]) => a - b).map(([, e]) => e);
   }
   return list.slice(-FIXED_RESERVOIR_SIZE);
+}
+
+/**
+ * Reports whether store currently holds at least one buffered exemplar sample that attach(rm)
+ * would attach to a data point in rm, without consuming any samples.
+ */
+export function hasPendingExemplars(store: ExemplarStore, rm: ResourceMetrics): boolean {
+  const state = storeInternals.get(store);
+  if (state === undefined || state.series.size === 0) return false;
+  const renames = exemplarRenamesFor(store);
+  for (const sm of rm.scopeMetrics) {
+    const scope = scopeKey(sm.scope.name, sm.scope.version, sm.scope.schemaUrl);
+    for (const metric of sm.metrics) {
+      const instruments = new Set([metric.descriptor.name]);
+      for (const r of renames) {
+        if (r.name === metric.descriptor.name && selects(r, sm.scope, metric)) {
+          instruments.add(r.instrumentName);
+        }
+      }
+      const keys: string[] = [];
+      for (const name of instruments) {
+        keys.push(...(state.byInstrument.get(`${scope}\u0000${name}`) ?? []));
+      }
+      if (keys.length === 0) continue;
+      const points = metric.dataPoints as readonly DataPoint<unknown>[];
+      for (const key of keys) {
+        const series = state.series.get(key);
+        if (series === undefined || series.samples.length === 0) continue;
+        let best = -1;
+        let bestSize = -1;
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i] as DataPoint<unknown>;
+          const size = Object.keys(p.attributes).length;
+          if (size > bestSize && isSubset(p.attributes, series.attributes)) {
+            best = i;
+            bestSize = size;
+          }
+        }
+        const point = points[best];
+        if (point === undefined) continue;
+        const cutoff = toNanos(point.endTime);
+        if (series.samples.some((s) => s.time <= cutoff)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**

@@ -936,12 +936,22 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
           gate === undefined
             ? exporters.logExporter
             : gatedLogExporter(exporters.logExporter, gate, records?.has, records?.stop);
-        const batch = new CoalescingLogRecordProcessor(
-          new BatchLogRecordProcessor({
-            exporter: watches.logs.watch(exporter),
-            ...config.batch.logs,
-          }),
-        );
+        const customLogProcessor = (
+          platform as unknown as {
+            readonly [key: symbol]:
+              | ((exp: typeof exporter, batch: typeof config.batch.logs) => LogRecordProcessor)
+              | undefined;
+          }
+        )[Symbol.for("libo11y.logProcessor")];
+        const batch =
+          customLogProcessor !== undefined
+            ? customLogProcessor(watches.logs.watch(exporter), config.batch.logs)
+            : new CoalescingLogRecordProcessor(
+                new BatchLogRecordProcessor({
+                  exporter: watches.logs.watch(exporter),
+                  ...config.batch.logs,
+                }),
+              );
         processors.push(gate === undefined ? batch : gatedLogRecordProcessor(batch, gate, records?.add));
       }
       loggerProvider = new LoggerProvider({ resource, processors });

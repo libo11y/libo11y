@@ -5,14 +5,26 @@
  * crypto.randomUUID. No runtime metrics: an isolate has no process to measure. Flushes are
  * isolated: a flush waits only for what it exports itself, never for another invocation's exports.
  */
-import type { Platform } from "@libo11y/core";
+import type { BatchOptions, Platform } from "@libo11y/core";
+import type { LogRecordExporter } from "@opentelemetry/sdk-logs";
 import { createContextManager } from "./context.ts";
 import { otelEnv } from "./env.ts";
 import { buildExporters, type WorkersExporterOptions } from "./exporters.ts";
+import { IsolatedBatchLogRecordProcessor, LOG_PROCESSOR_SYMBOL } from "./log-processor.ts";
 import { detectWorkersResource } from "./resource.ts";
 
-/** The default of WorkersPlatformOptions.metricsFlushIntervalMillis: 15 s. */
-export const DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS = 15000;
+/**
+ * The default of WorkersPlatformOptions.metricsFlushIntervalMillis for setup() and
+ * createTelemetry(): 0 (flush changed metrics within each invocation; unchanged cumulative
+ * snapshots are skipped).
+ */
+export const DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS = 0;
+
+/**
+ * The default metricsFlushIntervalMillis applied by instrument() when HTTP RED metrics are
+ * enabled (serve !== false): 15 s.
+ */
+export const DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS = 15000;
 
 /** Options for workersPlatform. */
 export interface WorkersPlatformOptions {
@@ -25,8 +37,10 @@ export interface WorkersPlatformOptions {
   readonly exporter?: WorkersExporterOptions;
   /**
    * The least time between two metric exports of one isolate, in milliseconds. Traces and logs
-   * export on every flush; metrics only when this much time has passed since the last export.
-   * Default 15000. 0 exports metrics on every flush.
+   * export on every flush; metrics export when changed (or on any DELTA data point) once this
+   * interval has passed since the last export. Default 0 for setup() (flush-on-change);
+   * instrument() defaults to 15000 when wrapping fetch with instrumentServe (while queue and
+   * scheduled flushes force changed metrics via forceMetrics: true).
    */
   readonly metricsFlushIntervalMillis?: number;
 }
@@ -57,5 +71,7 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     console: globalThis.console,
     // Each flush belongs to one invocation: workerd ties a promise to the invocation that made it.
     isolatedFlushes: true,
-  };
+    [LOG_PROCESSOR_SYMBOL]: (exporter: LogRecordExporter, batch: BatchOptions) =>
+      new IsolatedBatchLogRecordProcessor({ exporter, ...batch }),
+  } as Platform;
 }

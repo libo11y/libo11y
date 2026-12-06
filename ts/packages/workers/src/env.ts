@@ -4,6 +4,7 @@
  * (KV namespaces, service bindings, Durable Object namespaces). The string-valued OTEL_* keys of
  * that object are the standard variables; nothing else is read.
  */
+import { parseOtlpHeaders } from "@libo11y/core/internal";
 
 /** The OTEL_* variables, as core's Platform.env returns them. */
 export type OtelEnv = Readonly<Record<string, string | undefined>>;
@@ -36,18 +37,5 @@ export function otelEnv(bindings: Readonly<Record<string, unknown>> | undefined)
  * malformed pair is skipped.
  */
 export function parseKeyValues(raw: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (raw === undefined) return out;
-  for (const pair of raw.split(",")) {
-    const eq = pair.indexOf("=");
-    if (eq < 0) continue;
-    try {
-      const key = decodeURIComponent(pair.slice(0, eq).trim());
-      const value = decodeURIComponent(pair.slice(eq + 1).trim());
-      if (key !== "") out[key] = value;
-    } catch {
-      // A pair whose percent-encoding is malformed is skipped.
-    }
-  }
-  return out;
+  return parseOtlpHeaders(raw, "standard");
 }

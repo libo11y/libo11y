@@ -2,25 +2,25 @@
 
 The libo11y platform for Cloudflare Workers and Durable Objects (workerd).
 It binds [`@libo11y/core`](https://github.com/libo11y/libo11y/tree/main/ts/packages/core)
-to a Worker isolate: setup memoized per isolate, OTLP/HTTP export over
-`fetch` or a binding's `fetch`, the `AsyncLocalStorage` context, cumulative
-metrics exported on flush, flushing through `waitUntil`, and spans for
-`fetch`, `queue` and `scheduled` handlers.
+to a Worker isolate: setup memoized per isolate, OTLP/HTTP export with bounded
+retry over `fetch` or a binding's `fetch`, the `AsyncLocalStorage` context,
+dirty-aware snapshot-diffing metrics exported on flush, flushing through
+`waitUntil`, composable tracing helpers for Durable Objects, alarms, queues,
+and cron triggers, and an authenticated RUM gateway proxy helper.
 
 ```sh
 npm install @libo11y/workers
 ```
 
 The package first ships in `ts/v0.8.0`. Until its first npm publish,
-install it from the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-together with the matching `0.8.0` dependency tarballs (and pin them in
-`package.json` `overrides`, because `0.8.0` is not on npm):
+install it from the GitHub Release tarballs together with the matching
+`@libo11y/spec` and `@libo11y/core` tarballs (and pin them in `package.json`
+`overrides`; `@libo11y/server` is no longer required):
 
 ```sh
 npm install \
   https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
   https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
   https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
 ```
 
@@ -82,12 +82,17 @@ export default instrument(
 `SERVER` span named `"<METHOD> <route>"`, where the handler names the route
 with `setRoute` or `serve.route` does, that continues an inbound W3C `traceparent`, the stable
 HTTP semantic conventions, and `http.server.request.duration` with
-exemplars. `queue` gets a `CONSUMER` span `"process <queue>"` with the
-messaging attributes, and `scheduled` a `SERVER` span `"scheduled <cron>"`
-with `faas.trigger`, `faas.cron` and `faas.time`. A throw marks the span
-failed and is rethrown. Other members of the handler, such as `email`, pass
-through. `instrument` returns a new plain object, so pass an object literal
-rather than a class instance.
+exemplars. Pass `serve: false` when a framework (such as Effect's `HttpRouter`)
+owns its own HTTP server spans while keeping isolate setup and `waitUntil`
+flushing. `queue` gets a `CONSUMER` span `"process <queue>"` with the
+messaging attributes and automatic deduplicated span links extracted from
+`_o11y` carriers in message bodies, and `scheduled` gets a `SERVER` span
+`"scheduled <cron>"` with `faas.trigger`, `faas.cron` and `faas.time`. Both
+`queue` and `scheduled` pass `{ forceMetrics: true }` on flush so changed
+metrics export within the event even on mixed `fetch` + `queue`/`scheduled`
+Workers. A throw marks the span failed and is rethrown. Other members of the
+handler, such as `email`, pass through. `instrument` returns a new plain
+object, so pass an object literal rather than a class instance.
 
 When setup fails, for example without a service name, the handler runs
 without telemetry and the failure is written once per isolate to
@@ -95,8 +100,8 @@ without telemetry and the failure is written once per isolate to
 
 ## Setup and flushing by hand
 
-An application that makes its own server spans, as Effect's `HttpServer`
-does, or a Durable Object, calls `setup` and `scheduleFlush` itself:
+An application that manages its own spans or a Durable Object calls `setup`
+and `scheduleFlush` directly (or uses `instrument(handler, { serve: false })`):
 
 ```ts
 import { scheduleFlush, setup, type WorkersOptions } from "@libo11y/workers";
@@ -126,16 +131,41 @@ export default {
 - `scheduleFlush(ctx, telemetry, options?)` hands `telemetry.forceFlush()` to
   `ctx.waitUntil`, so the export outlives the response. `ctx` is a Worker's
   `ExecutionContext` or a Durable Object's `DurableObjectState`; both have
-  `waitUntil`. `telemetry` may be `setup`'s promise. It returns the flush,
-  which never rejects.
+  `waitUntil`. `options.forceMetrics` bypasses `metricsFlushIntervalMillis`
+  for that flush, and `options.timeoutMillis` (default `5000` ms) bounds both
+  the flush and OTLP exporter retries. `telemetry` may be `setup`'s promise.
+  It returns the flush, which never rejects.
 - `createTelemetry(options)` builds a telemetry without installing it and
   without memoizing it.
 
-`instrumentServe`, `instrumentFetch` and `setRoute` are re-exported from
-`@libo11y/server/edge`, the part of `@libo11y/server` that imports no
-Node builtin.
+`instrumentServe`, `instrumentFetch`, `setRoute`, and the byte-aware queue
+carrier codec (`DEFAULT_CARRIER_FIELD`, `attachQueueCarrier`,
+`extractQueueCarrier`, `batchQueueMessages`) are re-exported from
+`@libo11y/core/edge`, which imports no Node builtin.
 
-## Durable Objects
+## Durable Objects, alarms, queues, and cron helpers
+
+Composable tracing helpers emit semconv 1.41.0 spans under scope
+`"@libo11y/workers"` without requiring `ExportedHandler` wrapping:
+
+- `enrichDurableObjectSpan(span, className)`: adds `o11y.durable_object.class`
+  to an existing span without opening a duplicate span.
+- `traceDurableObjectMethod(className, method, fn, options?)` and
+  `traceDurableObjectMethods(className, methods, options?)`: wrap Durable
+  Object server methods in `SERVER` spans (`"<Class>/<method>"` with
+  `rpc.system.name = "cloudflare_durable_object"`, `rpc.method`, and
+  `o11y.durable_object.class`).
+- `traceDurableObjectCall(className, method, fn, options?)` and
+  `traceDurableObjectStub(className, stub, options?)`: wrap caller-side
+  Durable Object calls in `CLIENT` spans (and inject W3C trace headers on
+  `stub.fetch(...)`).
+- `traceAlarm(className, callbackName, fn, options?)`: starts a root `SERVER`
+  timer span linked to any supplied detached `Carrier`s.
+- `traceScheduled(cronOrController, fn, options?)`: starts a root `SERVER`
+  timer span (`"scheduled <job|cron>"`).
+- `traceQueueBatch(batchOrQueue, fn, options?)`: starts a root `CONSUMER`
+  span (`"process <queue>"`) and automatically links extracted `_o11y`
+  `Carrier`s from batch messages.
 
 A Durable Object shares its isolate, and so its telemetry, with the Worker
 that defines it. Set up in the handler and flush through the object's own
@@ -143,12 +173,13 @@ that defines it. Set up in the handler and flush through the object's own
 
 ```ts
 import { DurableObject } from "cloudflare:workers";
-import { instrumentServe, scheduleFlush, setup } from "@libo11y/workers";
+import { instrumentServe, scheduleFlush, setup, traceDurableObjectMethod } from "@libo11y/workers";
 
 export class Room extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const telemetry = await setup(options(this.env));
-    const serve = instrumentServe(() => this.handle(request), { telemetry, route: () => "/room" });
+    const handle = traceDurableObjectMethod("Room", "handle", () => this.handle(request), { telemetry });
+    const serve = instrumentServe(handle, { telemetry, route: () => "/room" });
     try {
       return await serve(request);
     } finally {
@@ -158,15 +189,33 @@ export class Room extends DurableObject<Env> {
 }
 ```
 
-A Worker that calls the object through `instrumentFetch` propagates its
-trace context, so the object's server span is a child of the Worker's
-client span:
+## RUM gateway proxy
+
+`createRumProxy` and `proxyRum` forward same-origin `/_o11y/...` RUM ingest,
+replay, remote config, and source map/dSYM upload requests to
+`o11yrum-gateway` (typically over a Workers VPC Service binding):
 
 ```ts
-const stub = env.ROOM.get(env.ROOM.idFromName("lobby"));
-const call = instrumentFetch((input, init) => stub.fetch(new Request(input, init)), { telemetry });
-const res = await call("https://room.internal/");
+import { createRumProxy, isRumProxyPath } from "@libo11y/workers";
+
+const rumProxy = createRumProxy({
+  gatewayOrigin: "http://o11yrum-gateway.o11y-rum.svc.cluster.local:8081",
+  fetch: env.RUM_GATEWAY ? (req) => env.RUM_GATEWAY.fetch(req) : undefined,
+  trustedEdge: { secret: env.RUM_EDGE_SECRET },
+});
+
+if (isRumProxyPath(new URL(request.url).pathname)) {
+  return rumProxy(request);
+}
 ```
+
+The proxy strips `cookie`, forwarding headers, all inbound `cf-*` headers
+(including spoofed `cf-ipcountry`), any inbound hop-credential header, and
+`authorization` (except on `POST` to `/_o11y/v1/sourcemaps` and
+`/_o11y/v1/dsyms`). It rebuilds `x-forwarded-for` strictly from
+`cf-connecting-ip`, and when `trustedEdge` is configured it populates
+`cf-ipcountry` strictly from Cloudflare's `request.cf.country` and injects
+the configured hop-credential header (default `x-o11y-edge-secret`).
 
 ## Configuration
 
@@ -180,11 +229,11 @@ read, and a signal with nothing injected exports nothing, as in core.
 
 `WorkersOptions` is core's `TelemetryOptions` with three more fields:
 
-| Option                       | Default                     | What it does                                                                         |
-| ---------------------------- | --------------------------- | ------------------------------------------------------------------------------------ |
-| `env`                        | none                        | the Worker's env bindings, for their `OTEL_*` variables                              |
-| `exporter`                   | from `OTEL_EXPORTER_OTLP_*` | where and how to export, as below                                                    |
-| `metricsFlushIntervalMillis` | `15000`                     | the least time between two metric exports of one isolate; `0` exports on every flush |
+| Option                       | Default                                      | What it does                                                                                              |
+| ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `env`                        | none                                         | the Worker's env bindings, for their `OTEL_*` variables                                                   |
+| `exporter`                   | from `OTEL_EXPORTER_OTLP_*`                  | where and how to export, as below                                                                         |
+| `metricsFlushIntervalMillis` | `0` (`15000` in `instrument()` with `serve`) | minimum time between metric collections in one isolate; `0` collects on every flush and exports on change |
 
 `exporter` takes:
 
@@ -201,21 +250,35 @@ read, and a signal with nothing injected exports nothing, as in core.
 `http/json`. To export through a binding, write the function so the binding
 stays its `this`: `fetch: (req) => env.OTLP.fetch(req)`.
 
-An export never throws into the application. A status outside 2xx, a
-network error or a deadline fails the export, and the flush report names
-the failed signals. There are no retries: an invocation is too short to wait
-for one.
+An export never throws into the application. Transient responses (`429`,
+`502`, `503`, `504`) and network errors retry up to 2 times (3 total
+attempts, 200 ms to 1000 ms equal jitter, honoring strict RFC 9110
+`Retry-After`), strictly capped within `Math.min(timeoutMillis,
+remainingFlushDeadlineMillis)` and failing fast whenever the next wait would
+exceed the remaining deadline. On `2xx` responses, a bounded response body is
+inspected for OTLP `partialSuccess` rejections without failing the export.
 
 ## Metrics
 
 Metrics are CUMULATIVE, which Prometheus' OTLP receiver requires, unless
 `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` says `delta` or
 `lowmemory`. A periodic reader cannot work in a Worker, since a timer runs
-only while an invocation is alive, so the metric reader has no timer: it
-exports when the telemetry flushes, at most once per
-`metricsFlushIntervalMillis`, and always at shutdown. A skipped flush loses
-nothing, because the next export carries every measurement since the
-isolate started. Traces and logs export on every flush.
+only while an invocation is alive, so `FlushMetricReader` collects on flush
+with snapshot-diffing dirty tracking:
+
+- Plain `setup()` defaults `metricsFlushIntervalMillis` to `0`: read-only
+  invocations skip unchanged CUMULATIVE snapshots (0 `/v1/metrics` POSTs),
+  while changed values, new pending exemplars, failed-export retries, and
+  `DELTA` snapshots export within the event.
+- `instrument()` with `instrumentServe` enabled (`serve !== false`) defaults
+  `metricsFlushIntervalMillis` to `15000` ms so per-request HTTP RED metrics
+  are batched, while `queue` and `scheduled` flushes set `forceMetrics: true`
+  so mixed Workers never lose queue or cron counts to the `fetch` throttle.
+- Calling plain `setup()` together with `instrumentServe` without setting an
+  explicit `metricsFlushIntervalMillis` exports changed HTTP metrics on every
+  request.
+
+Traces and logs export on every flush.
 
 ## Resource
 
@@ -242,17 +305,18 @@ rec.assertCorrelated();
 await rec.shutdown();
 ```
 
-The package's own suite runs a Worker, a Durable Object and an Effect
-`HttpRouter` app under a real workerd (`src/workerd.test.ts`) and checks what
-reaches an OTLP sink.
+The package's own suite runs a Worker, a Durable Object, a RUM proxy, and an
+Effect `HttpRouter` app (`instrument({ serve: false })`) under a real workerd
+(`src/workerd.test.ts`) and checks what reaches an OTLP sink.
 
 ## Known limitations
 
 - `Date.now()` and `performance.now()` advance only across I/O in workerd, so
   a span that does only CPU work has a duration of 0.
 - Each isolate is a separate `service.instance.id` with its own cumulative
-  series. Prometheus sees a new series per isolate, and the measurements of
-  an isolate that is evicted after its last metric export are lost.
+  series. Prometheus sees a new series per isolate, and any measurements
+  buffered during a throttled `fetch` window are lost if the isolate is
+  evicted before the next metric export.
 - A span that ends after its invocation's flush, such as the server span of
   a streamed HTML or event-stream body, is exported by a later flush in the
   same isolate.
