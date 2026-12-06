@@ -66,7 +66,9 @@ adhere to [Semantic Versioning](https://semver.org/).
   (`15000`), and the authenticated RUM gateway proxy helper (`createRumProxy`, `proxyRum`,
   `buildRumUpstreamRequest`, `isRumProxyPath`, `DEFAULT_RUM_PROXY_PREFIX`,
   `DEFAULT_TRUSTED_EDGE_HEADER`).
-- `@libo11y/core/internal`: `hasPendingExemplars` helper for dirty-aware metric readers.
+- `@libo11y/core/internal`: `hasPendingExemplars` helper for dirty-aware metric readers and
+  `LOG_PROCESSOR_SYMBOL` (`LogProcessorFactory`, `getLogProcessorFactory`,
+  `setLogProcessorFactory`) for platforms with invocation-isolated log flushing.
 
 ### Changed
 

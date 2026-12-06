@@ -461,6 +461,66 @@ test("an export that outlives its deadline fails even when the fetch ignores the
   assert.ok(Date.now() - started < 2000);
 });
 
+test("gzip time is deducted from the flush deadline and fails fast without sending when exhausted", async () => {
+  let nowCalls = 0;
+  let fetchCalled = false;
+  const timers: RetryTimers = {
+    now: () => {
+      nowCalls++;
+      // First call before gzip: t=10_000 (100 ms left before deadline 10_100).
+      // Second call after gzip: t=10_250 (deadline already exhausted during compression).
+      return nowCalls === 1 ? 10_000 : 10_250;
+    },
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    random: () => 0.5,
+  };
+  const exporter = new FetchOtlpExporter(
+    settings({
+      compression: "gzip",
+      timeoutMillis: 5000,
+      fetch: async () => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+    }),
+    "application/json",
+    BYTES,
+    "traces",
+    timers,
+  );
+  const result = await withFlushContext({ forceMetrics: false, deadlineAt: 10_100 }, () =>
+    run(exporter, "payload to gzip"),
+  );
+  assert.equal(result.code, ExportResultCode.FAILED);
+  assert.equal(result.error?.name, "TimeoutError");
+  assert.equal(fetchCalled, false, "must not send when deadline expired during gzip");
+});
+
+test("a 503 with a hanging response body.cancel() still finishes within the attempt timeout", async () => {
+  const hangingResponse = {
+    status: 503,
+    headers: new Headers(),
+    body: {
+      cancel: () => new Promise<void>(() => {}),
+    },
+  } as unknown as Response;
+
+  const exporter = new FetchOtlpExporter(
+    settings({
+      timeoutMillis: 30,
+      fetch: async () => hangingResponse,
+    }),
+    "application/json",
+    BYTES,
+  );
+  const started = Date.now();
+  const result = await run(exporter, "x");
+  assert.equal(result.code, ExportResultCode.FAILED);
+  assert.equal(result.error?.name, "TimeoutError");
+  assert.ok(Date.now() - started < 2000, "hanging body.cancel() must not outlive attempt timeout");
+});
+
 test("shutdown stops the exports in flight and fails every later one", async () => {
   let signal: AbortSignal | undefined;
   const exporter = new FetchOtlpExporter(

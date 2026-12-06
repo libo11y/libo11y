@@ -6,12 +6,18 @@
 
 import { Attributes } from '@opentelemetry/api';
 import { Context } from '@opentelemetry/api';
+import type { ContextManager } from '@opentelemetry/api';
 import { HrTime } from '@opentelemetry/api';
+import type { IMetricReader } from '@opentelemetry/sdk-metrics';
 import type { ISerializer } from '@opentelemetry/otlp-transformer';
 import { LoggerProvider } from '@opentelemetry/api';
+import type { LogRecordExporter } from '@opentelemetry/sdk-logs';
+import type { LogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { MeterProvider } from '@opentelemetry/api';
 import type { Resource } from '@opentelemetry/resources';
 import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
+import { Sampler } from '@opentelemetry/sdk-trace';
+import type { SpanExporter } from '@opentelemetry/sdk-trace';
 import { TextMapPropagator } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/api';
 
@@ -36,6 +42,18 @@ export interface BackoffPolicy {
     readonly maxBackoffMillis: number;
     readonly maxRetryAfterMillis?: number | undefined;
     readonly retryAfterMode: "override" | "floor";
+}
+
+// @public
+export interface BatchOptions {
+    // (undocumented)
+    readonly exportTimeoutMillis: number;
+    // (undocumented)
+    readonly maxExportBatchSize: number;
+    // (undocumented)
+    readonly maxQueueSize: number;
+    // (undocumented)
+    readonly scheduledDelayMillis: number;
 }
 
 // @public
@@ -94,6 +112,26 @@ export interface ExemplarStoreOptions {
 }
 
 // @public
+export interface ExporterRequest {
+    // (undocumented)
+    readonly config: ResolvedConfig;
+    readonly exemplars: ExemplarStore;
+}
+
+// @public
+export interface ExporterSet {
+    // (undocumented)
+    readonly logExporter?: LogRecordExporter;
+    // (undocumented)
+    readonly metricReader?: IMetricReader;
+    // (undocumented)
+    readonly spanExporter?: SpanExporter;
+}
+
+// @public
+export function getLogProcessorFactory(platform: Platform): LogProcessorFactory | undefined;
+
+// @public
 export function getPropagationConfig(telemetry: Telemetry | undefined): PropagationConfig | undefined;
 
 // @public
@@ -135,6 +173,9 @@ export interface LifecycleOptions {
 }
 
 // @public
+export const LOG_PROCESSOR_SYMBOL: unique symbol;
+
+// @public
 export type LogAttributes = {
     readonly [key: string]: LogValue;
 };
@@ -158,6 +199,9 @@ export interface Logger {
 
 // @public
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
+
+// @public
+export type LogProcessorFactory = (exporter: LogRecordExporter, batch: BatchOptions) => LogRecordProcessor;
 
 // @public
 export type LogValue = string | number | boolean | bigint | null | undefined | Uint8Array | Error | readonly LogValue[] | {
@@ -309,6 +353,40 @@ export interface PartialSuccessInfo {
 }
 
 // @public
+export interface Platform {
+    buildExporters(req: ExporterRequest): ExporterSet;
+    console?: PlatformConsole;
+    contextManager(): ContextManager;
+    detectResource(hermetic: boolean): Promise<ResourceLayers>;
+    env(): Readonly<Record<string, string | undefined>>;
+    readonly gate?: RecordingGate;
+    hmacSha256?(key: Uint8Array, data: Uint8Array): Uint8Array;
+    readonly isolatedFlushes?: boolean;
+    readonly name: string;
+    randomUUID(): string;
+    sha1(data: Uint8Array): Promise<Uint8Array>;
+    startRuntimeMetrics?(meterProvider: MeterProvider): RuntimeMetrics;
+    writeConsoleLine(line: string): void;
+    writeDiagnosticLine(line: string): void;
+}
+
+// @public
+export interface PlatformConsole {
+    // (undocumented)
+    debug(...args: unknown[]): void;
+    // (undocumented)
+    error(...args: unknown[]): void;
+    // (undocumented)
+    info(...args: unknown[]): void;
+    // (undocumented)
+    log(...args: unknown[]): void;
+    // (undocumented)
+    trace(...args: unknown[]): void;
+    // (undocumented)
+    warn(...args: unknown[]): void;
+}
+
+// @public
 export const PROPAGATION_SYMBOL: unique symbol;
 
 // @public
@@ -328,6 +406,55 @@ export type PropagationRuntime = "browser" | "react-native" | "server";
 export function readBoundedResponseBytes(response: Response, maxBytes?: number): Promise<Uint8Array | undefined>;
 
 // @public
+export interface RecordingGate {
+    recording(): boolean;
+    subscribe(listener: (recording: boolean) => void): () => void;
+}
+
+// @public
+export interface ResolvedConfig {
+    // (undocumented)
+    readonly batch: {
+        readonly spans: BatchOptions;
+        readonly logs: BatchOptions;
+    };
+    // (undocumented)
+    readonly console: "json" | "text" | "off";
+    readonly endpoints: Readonly<Record<"endpoint" | "traces_endpoint" | "metrics_endpoint" | "logs_endpoint", string | undefined>>;
+    // (undocumented)
+    readonly exemplarFilter: "trace_based" | "always_on" | "always_off";
+    // (undocumented)
+    readonly hermetic: boolean;
+    // (undocumented)
+    readonly logLevel: LogLevel;
+    readonly logs: SignalRoute;
+    // (undocumented)
+    readonly metricExport: {
+        readonly intervalMillis: number;
+        readonly timeoutMillis: number;
+    };
+    // (undocumented)
+    readonly metrics: SignalRoute;
+    readonly protocol: {
+        readonly traces: string;
+        readonly metrics: string;
+        readonly logs: string;
+    };
+    // (undocumented)
+    readonly runtimeMetrics: boolean;
+    readonly sampler: {
+        readonly name: string;
+        readonly instance: Sampler;
+    };
+    // (undocumented)
+    readonly sdkDisabled: boolean;
+    // (undocumented)
+    readonly startupSummary: boolean;
+    // (undocumented)
+    readonly traces: SignalRoute;
+}
+
+// @public
 export interface ResolvedOtlpSignalConfig {
     // (undocumented)
     readonly compression: OtlpCompression;
@@ -345,6 +472,12 @@ export interface ResolvedOtlpSignalConfig {
 
 // @public
 export function resolveOtlpSignalConfig(signal: OtlpSignal, options: OtlpSignalOptions, env: OtlpEnv, profile: OtlpEnvProfile): ResolvedOtlpSignalConfig;
+
+// @public
+export interface ResourceLayers {
+    readonly detected: Attributes;
+    readonly fromEnv: Attributes;
+}
 
 // @public
 export type ResourceMetricsWithExemplars = ResourceMetrics;
@@ -368,6 +501,15 @@ export interface RetryTimers {
 }
 
 // @public
+export interface RuntimeMetrics {
+    // (undocumented)
+    stop(): void;
+}
+
+// @public
+export function setLogProcessorFactory(platform: Platform, factory: LogProcessorFactory): void;
+
+// @public
 export function setPropagationConfig(telemetry: Telemetry, config: PropagationConfig): void;
 
 // @public
@@ -383,6 +525,9 @@ export interface SignalReport {
     // (undocumented)
     readonly ok: boolean;
 }
+
+// @public
+export type SignalRoute = "otlp" | "console" | "none" | "injected";
 
 // @public
 export interface Telemetry {

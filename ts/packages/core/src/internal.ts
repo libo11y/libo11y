@@ -4,6 +4,7 @@
  * @libo11y/workers, @libo11y/effect). Internal entry point with no public SemVer promise.
  */
 
+export type { BatchOptions, ResolvedConfig, SignalRoute } from "./config.ts";
 export {
   type ExemplarFilter,
   type ExemplarKind,
@@ -14,6 +15,12 @@ export {
   type ResourceMetricsWithExemplars,
 } from "./exemplars.ts";
 export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
+export {
+  getLogProcessorFactory,
+  LOG_PROCESSOR_SYMBOL,
+  type LogProcessorFactory,
+  setLogProcessorFactory,
+} from "./internal/log-processor.ts";
 export { canGzip, gzipBytes } from "./internal/otlp-compress.ts";
 export {
   DEFAULT_OTLP_TIMEOUT_MILLIS,
@@ -62,4 +69,13 @@ export {
 } from "./internal/propagation.ts";
 export type { LogAttributes, LogLevel, LogValue } from "./log-values.ts";
 export type { Logger } from "./logger.ts";
+export type {
+  ExporterRequest,
+  ExporterSet,
+  Platform,
+  PlatformConsole,
+  RecordingGate,
+  ResourceLayers,
+  RuntimeMetrics,
+} from "./platform.ts";
 export type { LifecycleOptions, Signal, SignalReport, Telemetry } from "./telemetry.ts";

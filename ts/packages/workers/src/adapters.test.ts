@@ -99,9 +99,17 @@ test("traceDurableObjectCall and traceDurableObjectStub emit CLIENT spans and in
     };
 
     const stub = traceDurableObjectStub("CounterObject", rawStub, { telemetry: rec.telemetry });
-    // Returning a stub from an async function must never treat it as a thenable.
+    // Returning a stub from an async function must never treat it as a thenable, and
+    // Object.prototype / JSON inspection must never open CLIENT spans.
     const resolvedStub = await Promise.resolve(stub);
     assert.equal(resolvedStub.id, "do-1");
+    assert.equal(typeof resolvedStub.toString(), "string");
+    assert.equal(resolvedStub.valueOf(), resolvedStub);
+    assert.equal(Object.hasOwn(resolvedStub, "id"), true);
+    assert.equal(Object.hasOwn(resolvedStub, "id"), true);
+    assert.equal(resolvedStub.constructor, Object);
+    assert.equal(JSON.stringify(resolvedStub), '{"id":"do-1"}');
+    assert.equal(rec.spans().length, 0, "passthrough Object.prototype and JSON access emit no spans");
 
     const val = await resolvedStub.increment(5);
     assert.equal(val, 6);

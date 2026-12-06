@@ -53,9 +53,6 @@ const DROPPED_HEADERS = new Set([
   "cookie",
   "host",
   "forwarded",
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-proto",
   "x-real-ip",
   "true-client-ip",
 ]);
@@ -79,16 +76,18 @@ function validCountryCode(raw: unknown): string | undefined {
 
 /**
  * Reports whether `pathname` belongs to the RUM proxy prefix (default `"/_o11y"`), rejecting
- * path traversal outside the prefix.
+ * scheme-relative authorities (`//...`, `/\...`) and path traversal outside the prefix.
  */
 export function isRumProxyPath(pathname: string, prefix: string = DEFAULT_RUM_PROXY_PREFIX): boolean {
-  if (!pathname.startsWith("/")) return false;
-  let resolved: string;
+  if (!pathname.startsWith("/") || pathname.startsWith("//") || pathname.startsWith("/\\")) return false;
+  let resolvedUrl: URL;
   try {
-    resolved = new URL(pathname, "http://worker").pathname;
+    resolvedUrl = new URL(pathname, "http://worker");
   } catch {
     return false;
   }
+  if (resolvedUrl.origin !== "http://worker") return false;
+  const resolved = resolvedUrl.pathname;
   const normalized = normalizePrefix(prefix);
   if (normalized === "/") return true;
   return resolved === normalized || resolved.startsWith(`${normalized}/`);
@@ -117,6 +116,7 @@ export function buildRumUpstreamRequest(request: Request, options: RumProxyOptio
   request.headers.forEach((value, name) => {
     const lower = name.toLowerCase();
     if (DROPPED_HEADERS.has(lower)) return;
+    if (lower.startsWith("x-forwarded-")) return;
     if (lower === DEFAULT_TRUSTED_EDGE_HEADER || lower === secretHeader) return;
     if (lower.startsWith("cf-")) return;
     headers.set(lower, value);
@@ -153,7 +153,11 @@ export function buildRumUpstreamRequest(request: Request, options: RumProxyOptio
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD" && request.body !== null;
-  return new Request(new URL(`${url.pathname}${url.search}`, options.gatewayOrigin).toString(), {
+  const upstreamUrl = new URL(options.gatewayOrigin);
+  upstreamUrl.pathname = url.pathname;
+  upstreamUrl.search = url.search;
+  upstreamUrl.hash = "";
+  return new Request(upstreamUrl.toString(), {
     method: request.method,
     headers,
     redirect: "manual",

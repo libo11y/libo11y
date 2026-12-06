@@ -31,6 +31,8 @@ test("isRumProxyPath matches prefix paths and rejects traversal and unrelated pa
   assert.equal(isRumProxyPath("/api/rpc"), false);
   assert.equal(isRumProxyPath("/_o11y2/v1/logs"), false);
   assert.equal(isRumProxyPath("/_o11y/../secret"), false);
+  assert.equal(isRumProxyPath("//evil.com/_o11y/v1/logs"), false);
+  assert.equal(isRumProxyPath("/\\evil.com/_o11y/v1/logs"), false);
   assert.equal(isRumProxyPath("_o11y/v1/logs"), false);
 
   assert.equal(isRumProxyPath("/v1/rum/replay", "/v1/rum"), true);
@@ -53,6 +55,8 @@ test("buildRumUpstreamRequest strips spoofed headers and populates trusted-edge 
         "x-forwarded-for": "1.2.3.4",
         "x-forwarded-host": "evil.example",
         "x-forwarded-proto": "http",
+        "x-forwarded-prefix": "/admin",
+        "x-forwarded-custom": "spoofed",
         "x-real-ip": "1.2.3.4",
         "true-client-ip": "1.2.3.4",
         "cf-connecting-ip": "203.0.113.42",
@@ -86,6 +90,8 @@ test("buildRumUpstreamRequest strips spoofed headers and populates trusted-edge 
     "forwarded",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-forwarded-prefix",
+    "x-forwarded-custom",
     "x-real-ip",
     "true-client-ip",
     "cf-connecting-ip",
@@ -228,6 +234,31 @@ test("createRumProxy and proxyRum handle OPTIONS preflight, invalid paths, missi
   });
   assert.equal(badPath.status, 404);
   assert.equal(called, false);
+
+  // Scheme-relative paths cannot override gatewayOrigin or leak the edge secret.
+  for (const sneaky of [
+    "https://api.test//evil.com/_o11y/v1/logs",
+    "https://api.test/\\evil.com/_o11y/v1/logs",
+  ]) {
+    let sneakyCalled = false;
+    const sneakyRes = await proxyRum(new Request(sneaky, { method: "POST" }), {
+      gatewayOrigin: GATEWAY,
+      trustedEdge: { secret: "edge-key" },
+      fetch: async () => {
+        sneakyCalled = true;
+        return new Response("nope", { status: 200 });
+      },
+    });
+    assert.equal(sneakyRes.status, 404);
+    assert.equal(sneakyCalled, false);
+
+    // Even calling buildRumUpstreamRequest directly preserves gatewayOrigin's host.
+    const direct = buildRumUpstreamRequest(new Request(sneaky, { method: "POST" }), {
+      gatewayOrigin: GATEWAY,
+      trustedEdge: { secret: "edge-key" },
+    });
+    assert.equal(new URL(direct.url).origin, new URL(GATEWAY).origin);
+  }
 
   // Missing fetch binding (dev mode) -> 404.
   const noBinding = await proxyRum(new Request("https://api.test/_o11y/v1/logs", { method: "POST" }), {

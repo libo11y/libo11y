@@ -246,13 +246,15 @@ export class FetchOtlpExporter<Internal> {
   private async send(body: Uint8Array): Promise<void> {
     const { url, headers, compression, timeoutMillis, fetch: send } = this.settings;
     const timers = this.timers;
+    const startedAt = timers.now();
     const flushCtx = activeFlushContext();
     const remainingFlush =
-      flushCtx !== undefined ? Math.max(0, flushCtx.deadlineAt - timers.now()) : Number.POSITIVE_INFINITY;
-    const budgetMillis = Math.min(timeoutMillis, remainingFlush);
-    if (budgetMillis <= 0) {
+      flushCtx !== undefined ? Math.max(0, flushCtx.deadlineAt - startedAt) : Number.POSITIVE_INFINITY;
+    const initialBudget = Math.min(timeoutMillis, remainingFlush);
+    if (initialBudget <= 0) {
       throw new OtlpTimeoutError("o11y: the export did not finish before its deadline");
     }
+    const deadlineAt = startedAt + initialBudget;
 
     const controller = new AbortController();
     this.inFlight.add(controller);
@@ -265,6 +267,16 @@ export class FetchOtlpExporter<Internal> {
           payload = gz;
           compressed = true;
         }
+      }
+      if (controller.signal.aborted) {
+        throw toError(
+          controller.signal.reason ??
+            new OtlpTimeoutError("o11y: the exporter shut down before the export finished"),
+        );
+      }
+      const budgetMillis = deadlineAt - timers.now();
+      if (budgetMillis <= 0) {
+        throw new OtlpTimeoutError("o11y: the export did not finish before its deadline");
       }
       const baseHeaders = new Headers(headers);
       baseHeaders.set("content-type", this.contentType);
@@ -386,10 +398,26 @@ export class FetchOtlpExporter<Internal> {
         return { status: "success" };
       }
 
+      // Release the unread error body without blocking past the attempt deadline or shutdown.
       try {
-        await response.body?.cancel();
+        const cancelPromise = response.body?.cancel();
+        if (cancelPromise !== undefined) {
+          await Promise.race([cancelPromise.catch(() => {}), aborted.catch(() => {})]);
+        }
       } catch {
         // The body is not needed; a failure to release it changes nothing.
+      }
+      if (shutdownSignal.aborted) {
+        return { status: "failure", error: toError(shutdownSignal.reason) };
+      }
+      if (timedOut) {
+        return {
+          status: "failure",
+          error:
+            attemptController.signal.reason instanceof Error
+              ? attemptController.signal.reason
+              : new OtlpTimeoutError("o11y: the export did not finish before its deadline"),
+        };
       }
       const httpError = new OtlpHttpError(response.status);
       if (classification.kind === "retry") {

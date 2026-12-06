@@ -38,7 +38,20 @@ const HEADERS_SETTER: TextMapSetter<Headers> = {
   },
 };
 
-const PROMISE_KEYS = new Set(["then", "catch", "finally"]);
+const STUB_PASSTHROUGH_KEYS = new Set([
+  "then",
+  "catch",
+  "finally",
+  "toJSON",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+  "constructor",
+  "__proto__",
+]);
 
 /** The fields of a queue MessageBatch the span reads. */
 export interface WorkerMessageBatch {
@@ -278,6 +291,10 @@ export function traceDurableObjectCall<R>(
  * Wraps a Cloudflare Durable Object stub in a Proxy that traces every method invocation with a
  * semconv 1.41.0 CLIENT span. Calls to `stub.fetch(...)` also inject the active trace context
  * into the forwarded Request headers so the Durable Object joins the caller's trace.
+ *
+ * Note: Promise-based RPC pipelining (such as `stub.getService().doWork()`) is not preserved
+ * through this Proxy wrapper because awaited calls are wrapped in standard Promises. For
+ * pipelined RPC calls, wrap the final awaited invocation with {@link traceDurableObjectCall}.
  */
 export function traceDurableObjectStub<T extends object>(
   className: string,
@@ -291,7 +308,7 @@ export function traceDurableObjectStub<T extends object>(
   return new Proxy(stub, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
-      if (typeof prop !== "string" || PROMISE_KEYS.has(prop) || typeof value !== "function") {
+      if (typeof prop !== "string" || STUB_PASSTHROUGH_KEYS.has(prop) || typeof value !== "function") {
         return value;
       }
       const raw = value as (...args: unknown[]) => unknown;

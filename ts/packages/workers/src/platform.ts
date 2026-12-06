@@ -5,12 +5,12 @@
  * crypto.randomUUID. No runtime metrics: an isolate has no process to measure. Flushes are
  * isolated: a flush waits only for what it exports itself, never for another invocation's exports.
  */
-import type { BatchOptions, Platform } from "@libo11y/core";
-import type { LogRecordExporter } from "@opentelemetry/sdk-logs";
+import type { Platform } from "@libo11y/core";
+import { setLogProcessorFactory } from "@libo11y/core/internal";
 import { createContextManager } from "./context.ts";
 import { otelEnv } from "./env.ts";
 import { buildExporters, type WorkersExporterOptions } from "./exporters.ts";
-import { IsolatedBatchLogRecordProcessor, LOG_PROCESSOR_SYMBOL } from "./log-processor.ts";
+import { IsolatedBatchLogRecordProcessor } from "./log-processor.ts";
 import { detectWorkersResource } from "./resource.ts";
 
 /**
@@ -56,7 +56,7 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
   // Bound now, before captureConsole patches the console, so a sink line never re-enters capture.
   const log = console.log.bind(console);
   const warn = console.warn.bind(console);
-  return {
+  const platform: Platform = {
     name: "workers",
     env: () => env,
     detectResource: (hermetic) => detectWorkersResource(hermetic, env),
@@ -71,7 +71,10 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     console: globalThis.console,
     // Each flush belongs to one invocation: workerd ties a promise to the invocation that made it.
     isolatedFlushes: true,
-    [LOG_PROCESSOR_SYMBOL]: (exporter: LogRecordExporter, batch: BatchOptions) =>
-      new IsolatedBatchLogRecordProcessor({ exporter, ...batch }),
-  } as Platform;
+  };
+  setLogProcessorFactory(
+    platform,
+    (exporter, batch) => new IsolatedBatchLogRecordProcessor({ exporter, ...batch }),
+  );
+  return platform;
 }
