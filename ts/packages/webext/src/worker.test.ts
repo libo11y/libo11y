@@ -1167,3 +1167,89 @@ test("worker attaches PROPAGATION_SYMBOL metadata and exports through shared web
     await h.shutdown();
   }
 });
+
+test("setupWorkerWith honors envTransportOptions per signal and ignores env transport options by default", async () => {
+  const seenTransport: Parameters<WorkerDeps["createHttpTransport"]>[0][] = [];
+  const seenDelivery: Parameters<WorkerDeps["createDelivery"]>[0][] = [];
+  const r = rig({ stored: "granted" });
+  const h = await setupWorkerWith(
+    {
+      ...BASE,
+      hermetic: false,
+      envTransportOptions: true,
+      headers: { "x-code": "1" },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example",
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=Bearer%20trace-tok",
+        OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=Bearer%20metric-tok",
+        OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: "20000",
+      },
+    },
+    {
+      ...r.deps,
+      resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://ext.example/"),
+      createHttpTransport: (opts) => {
+        seenTransport.push(opts);
+        return r.deps.createHttpTransport(opts);
+      },
+      createDelivery: (opts) => {
+        seenDelivery.push(opts);
+        return r.deps.createDelivery(opts);
+      },
+    },
+  );
+  try {
+    assert.equal(seenTransport.length, 1);
+    assert.equal(seenTransport[0]?.sendBeacon, undefined);
+    assert.deepEqual(seenTransport[0]?.signalOptions?.traces, {
+      headers: { authorization: "Bearer trace-tok", "x-code": "1" },
+      compression: "none",
+      timeoutMillis: 10_000,
+    });
+    assert.deepEqual(seenTransport[0]?.signalOptions?.metrics, {
+      headers: { authorization: "Bearer metric-tok", "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 20_000,
+    });
+    assert.deepEqual(seenTransport[0]?.signalOptions?.logs, {
+      headers: { "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 10_000,
+    });
+    assert.equal(seenDelivery[0]?.leaseMillis, 60_000);
+  } finally {
+    await h.shutdown();
+  }
+
+  seenTransport.length = 0;
+  const rDefault = rig({ stored: "granted" });
+  const hDefault = await setupWorkerWith(
+    {
+      ...BASE,
+      hermetic: false,
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example",
+        OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20ignored",
+        OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_TIMEOUT: "20000",
+      },
+    },
+    {
+      ...rDefault.deps,
+      resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://ext.example/"),
+      createHttpTransport: (opts) => {
+        seenTransport.push(opts);
+        return rDefault.deps.createHttpTransport(opts);
+      },
+    },
+  );
+  try {
+    assert.equal(seenTransport[0]?.signalOptions, undefined);
+    assert.equal(seenTransport[0]?.headers, undefined);
+    assert.equal(seenTransport[0]?.compression, undefined);
+    assert.equal(seenTransport[0]?.timeoutMillis, undefined);
+  } finally {
+    await hDefault.shutdown();
+  }
+});

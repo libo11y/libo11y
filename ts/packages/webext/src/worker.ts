@@ -22,12 +22,14 @@ import {
   type HttpTransportOptions,
   installFetchInstrumentation,
   isIgnored,
+  leaseForTimeout,
   OTLP_SIGNALS,
   openQueue,
   type PersistentQueue,
   pristineFetch,
   type QueueOptions,
   resolveEndpoints,
+  resolveTransportOptions,
   type SignalEndpoints,
   setActiveConsent,
   shouldPropagate,
@@ -123,15 +125,6 @@ export function defaultWorkerDeps(): WorkerDeps {
  */
 export function setupWorker(options: WorkerSetupOptions = {}): Promise<WorkerTelemetry> {
   return setupWorkerWith(options, defaultWorkerDeps());
-}
-
-/**
- * The delivery lease for a transport timeout: three times it, never less than the delivery's
- * 30-second default. As leaseForTimeout in @libo11y/web, whose internal entry point does not
- * export it.
- */
-function leaseForTimeout(timeoutMillis: number): number {
-  return Math.max(30_000, 3 * timeoutMillis);
 }
 
 /**
@@ -393,12 +386,14 @@ export async function setupWorkerWith(
     };
     const endpoints = deps.resolveEndpoints(options, hermetic);
     const t = options.transport ?? {};
-    const transport = deps.createHttpTransport({
+    const { transport: httpTransportOpts, leaseTimeoutMillis } = resolveTransportOptions(
+      options,
       endpoints,
+      hermetic,
+    );
+    const transport = deps.createHttpTransport({
+      ...httpTransportOpts,
       sendBeacon: undefined,
-      ...(options.headers === undefined ? {} : { headers: options.headers }),
-      ...(t.compression === undefined ? {} : { compression: t.compression }),
-      ...(t.timeoutMillis === undefined ? {} : { timeoutMillis: t.timeoutMillis }),
     });
     const delivery = deps.createDelivery({
       transport,
@@ -410,7 +405,7 @@ export async function setupWorkerWith(
       ...(t.initialBackoffMillis === undefined ? {} : { initialBackoffMillis: t.initialBackoffMillis }),
       ...(t.maxBackoffMillis === undefined ? {} : { maxBackoffMillis: t.maxBackoffMillis }),
       // A lease shorter than a send could let the next drain claim the entry mid-send and resend it.
-      ...(t.timeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(t.timeoutMillis) }),
+      ...(leaseTimeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(leaseTimeoutMillis) }),
     });
     stopDelivery = () => delivery.shutdown();
     const web = deps.webPlatform({

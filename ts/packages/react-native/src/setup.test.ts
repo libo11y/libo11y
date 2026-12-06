@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O11yError } from "@libo11y/core";
 import { getPropagationConfig } from "@libo11y/core/internal";
-import { pristineFetch } from "@libo11y/web/portable";
+import { createDelivery, createExporterSet, pristineFetch } from "@libo11y/web/portable";
+import type { ReactNativeDeps } from "./setup.ts";
 import { openStorageQueue } from "./storage/queue.ts";
 import { fakeStorage } from "./test-support/fake-storage.ts";
 import { rnHarness, settle, TRACE_NETWORK, until } from "./test-support/harness.ts";
@@ -504,6 +505,86 @@ test("setup attaches PROPAGATION_SYMBOL with react-native runtime, ws:/wss: matc
     assert.equal(prop.isIgnored(new URL("https://api.example.com/health")), true);
     assert.equal(prop.isIgnored(new URL("https://gw.test/_o11y/v1/traces")), true);
     assert.equal(prop.isIgnored(new URL("https://api.example.com/rpc")), false);
+  } finally {
+    await h.telemetry.shutdown();
+  }
+});
+
+test("relative base endpoint is rejected even when all three per-signal endpoints are absolute", async () => {
+  await assert.rejects(
+    rnHarness({
+      hermetic: false,
+      tracesEndpoint: "https://gw.test/v1/traces",
+      metricsEndpoint: "https://gw.test/v1/metrics",
+      logsEndpoint: "https://gw.test/v1/logs",
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: "/_o11y" },
+    }),
+    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+  );
+  await assert.rejects(
+    rnHarness({
+      endpoint: "/_o11y",
+      tracesEndpoint: "https://gw.test/v1/traces",
+      metricsEndpoint: "https://gw.test/v1/metrics",
+      logsEndpoint: "https://gw.test/v1/logs",
+    }),
+    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+  );
+});
+
+test("envTransportOptions true resolves per-signal headers, compression, timeout, lease and temporality on React Native", async () => {
+  let seenTransport: Parameters<ReactNativeDeps["createHttpTransport"]>[0] | undefined;
+  let seenDelivery: Parameters<ReactNativeDeps["createDelivery"]>[0] | undefined;
+  let seenExporterOpts: Parameters<ReactNativeDeps["createExporterSet"]>[3] | undefined;
+  const h = await rnHarness(
+    {
+      hermetic: false,
+      envTransportOptions: true,
+      headers: { "x-code": "1" },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw.test/_o11y",
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=Bearer%20rn-trace",
+        OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=Bearer%20rn-metric",
+        OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: "22000",
+        OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+      },
+    },
+    {
+      deps: {
+        createHttpTransport: (opts) => {
+          seenTransport = opts;
+          return { send: async () => ({ kind: "ok" }) };
+        },
+        createDelivery: (opts) => {
+          seenDelivery = opts;
+          return createDelivery(opts);
+        },
+        createExporterSet: (req, delivery, endpoints, opts) => {
+          seenExporterOpts = opts;
+          return createExporterSet(req, delivery, endpoints, opts);
+        },
+      },
+    },
+  );
+  try {
+    assert.deepEqual(seenTransport?.signalOptions?.traces, {
+      headers: { authorization: "Bearer rn-trace", "x-code": "1" },
+      compression: "none",
+      timeoutMillis: 10_000,
+    });
+    assert.deepEqual(seenTransport?.signalOptions?.metrics, {
+      headers: { authorization: "Bearer rn-metric", "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 22_000,
+    });
+    assert.deepEqual(seenTransport?.signalOptions?.logs, {
+      headers: { "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 10_000,
+    });
+    assert.equal(seenDelivery?.leaseMillis, 66_000);
+    assert.equal(seenExporterOpts?.metricTemporality, "delta");
   } finally {
     await h.telemetry.shutdown();
   }

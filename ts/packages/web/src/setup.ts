@@ -9,7 +9,7 @@ import {
   type Telemetry,
   type TelemetryOptions,
 } from "@libo11y/core";
-import { resolveOtlpSignalConfig, setPropagationConfig } from "@libo11y/core/internal";
+import { setPropagationConfig } from "@libo11y/core/internal";
 import { diag } from "@opentelemetry/api";
 import { flushInBackground } from "./background-flush.ts";
 import { activeConsent, setActiveConsent } from "./consent/active.ts";
@@ -34,7 +34,7 @@ import { type WebPlatformOptions, webPlatformWith } from "./platform.ts";
 import { openQueue } from "./queue/open.ts";
 import { shutdownWithin } from "./shutdown.ts";
 import { createDelivery, leaseForTimeout } from "./transport/delivery.ts";
-import { resolveEndpoints, type SignalEndpoints, WEB_FULL_ENV_PROFILE } from "./transport/endpoints.ts";
+import { resolveEndpoints, resolveTransportOptions, type SignalEndpoints } from "./transport/endpoints.ts";
 import { createExporterSet } from "./transport/exporters.ts";
 import { createHttpTransport, type HttpTransportOptions } from "./transport/http.ts";
 import { pristineFetch } from "./transport/pristine.ts";
@@ -120,40 +120,6 @@ function queueOptions(options: WebSetupOptions): QueueOptions {
   };
 }
 
-function transportOptions(
-  options: WebSetupOptions,
-  endpoints: SignalEndpoints,
-  hermetic: boolean,
-): HttpTransportOptions {
-  const t = options.transport ?? {};
-  if (options.envTransportOptions === true && !hermetic) {
-    const resolved = resolveOtlpSignalConfig(
-      "traces",
-      {
-        headers: options.headers,
-        compression: t.compression,
-        timeoutMillis: t.timeoutMillis,
-        hermetic,
-      },
-      options.env ?? {},
-      WEB_FULL_ENV_PROFILE,
-    );
-    const hasHeaders = Object.keys(resolved.headers).length > 0;
-    return {
-      endpoints,
-      ...(hasHeaders ? { headers: resolved.headers } : {}),
-      compression: resolved.compression,
-      timeoutMillis: resolved.timeoutMillis,
-    };
-  }
-  return {
-    endpoints,
-    ...(options.headers === undefined ? {} : { headers: options.headers }),
-    ...(t.compression === undefined ? {} : { compression: t.compression }),
-    ...(t.timeoutMillis === undefined ? {} : { timeoutMillis: t.timeoutMillis }),
-  };
-}
-
 /** Runs each cleanup step, reporting a failure through diag and going on. */
 async function cleanup(steps: readonly (() => unknown)[]): Promise<void> {
   for (const step of steps) {
@@ -196,7 +162,11 @@ export async function setupWithDeps(
   let built: Telemetry | undefined;
   try {
     endpoints = deps.resolveEndpoints(options, hermetic);
-    const httpTransportOpts = transportOptions(options, endpoints, hermetic);
+    const { transport: httpTransportOpts, leaseTimeoutMillis } = resolveTransportOptions(
+      options,
+      endpoints,
+      hermetic,
+    );
     const transport = deps.createHttpTransport(httpTransportOpts);
 
     // The send mode follows visibility. pagehide also counts as hidden until
@@ -221,7 +191,6 @@ export async function setupWithDeps(
     }
 
     const t = options.transport ?? {};
-    const effectiveTimeout = httpTransportOpts.timeoutMillis;
     delivery = deps.createDelivery({
       transport,
       ...(queue === undefined ? {} : { queue }),
@@ -231,7 +200,7 @@ export async function setupWithDeps(
       ...(t.initialBackoffMillis === undefined ? {} : { initialBackoffMillis: t.initialBackoffMillis }),
       ...(t.maxBackoffMillis === undefined ? {} : { maxBackoffMillis: t.maxBackoffMillis }),
       // A lease shorter than a send could let another tab claim the entry mid-send and send it twice.
-      ...(effectiveTimeout === undefined ? {} : { leaseMillis: leaseForTimeout(effectiveTimeout) }),
+      ...(leaseTimeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(leaseTimeoutMillis) }),
     });
 
     const platformOptions: WebPlatformOptions = {

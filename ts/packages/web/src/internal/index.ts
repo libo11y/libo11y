@@ -61,8 +61,15 @@ export {
 } from "../resource.ts";
 export { defaultSetupDeps, type SetupDeps, setupWithDeps } from "../setup.ts";
 export { shutdownWithin } from "../shutdown.ts";
-export { createDelivery } from "../transport/delivery.ts";
-export { resolveEndpoints, type SignalEndpoints } from "../transport/endpoints.ts";
+export { createDelivery, leaseForTimeout } from "../transport/delivery.ts";
+export {
+  type ResolvedTransportOptions,
+  resolveEndpoints,
+  resolveMetricTemporality,
+  resolveTransportOptions,
+  type SignalEndpoints,
+  type TransportOptionSource,
+} from "../transport/endpoints.ts";
 export {
   createExporterSet,
   createLogExporter,
@@ -70,6 +77,11 @@ export {
   createSpanExporter,
   type ExporterOptions,
 } from "../transport/exporters.ts";
-export { createHttpTransport, type HttpTransportOptions, UNLOAD_BODY_LIMIT } from "../transport/http.ts";
+export {
+  createHttpTransport,
+  type HttpTransportOptions,
+  type SignalTransportConfig,
+  UNLOAD_BODY_LIMIT,
+} from "../transport/http.ts";
 export { pristineFetch, pristineSendBeacon } from "../transport/pristine.ts";
 export { serializeLogs, serializeMetrics, serializeSpans } from "../transport/serialize.ts";

@@ -75,6 +75,12 @@ export interface ReactNativeSetupOptions extends TelemetryOptions {
    * environment. Options beat them. Ignored when hermetic is true. Default: none.
    */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * When true, also read OTEL_EXPORTER_OTLP_*_HEADERS, COMPRESSION, TIMEOUT and
+   * OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE from env. Default false (reads only endpoint
+   * and protocol from env, preserving 0.8.0 compatibility).
+   */
+  readonly envTransportOptions?: boolean;
   /** The consent the telemetry starts with. */
   readonly consent?: ReactNativeConsentOptions;
   /**

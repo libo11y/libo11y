@@ -303,8 +303,11 @@ function sdkDisabledIn(hermetic: boolean, env: Readonly<Record<string, string>>)
 function checkTracesProtocol(env: Readonly<Record<string, string>>): void {
   const { protocol } = resolveOtlpSignalConfig(
     "traces",
-    { endpoint: "http://o11y.invalid" },
-    env,
+    {},
+    {
+      OTEL_EXPORTER_OTLP_PROTOCOL: env.OTEL_EXPORTER_OTLP_PROTOCOL,
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL,
+    },
     WEB_ENV_PROFILE,
   );
   if (protocol !== "http/json") {
@@ -1197,7 +1200,7 @@ export async function setupRumCore<O extends RumPlatformOptions, T extends Telem
     shouldPropagate:
       baseProp !== undefined
         ? (url) => baseProp.shouldPropagate(url)
-        : (url) => shouldPropagate(url, propagateTo),
+        : (url) => shouldPropagate(url, propagateTo, platform === "react_native" ? "null" : undefined),
     isIgnored: (url) => (baseProp?.isIgnored(url) ?? isIgnored(url, ignoreUrls)) || runtime.ignored(url.href),
     ...(propFetch === undefined ? {} : { fetch: propFetch }),
   });

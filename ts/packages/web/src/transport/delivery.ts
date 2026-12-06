@@ -88,15 +88,15 @@ function dropped(signal: string, reason: string, cause?: unknown): DeliveryResul
  * deliver(batch): with the gate closed, "dropped" with no error and no side effect. With
  * persistFirst, the batch is put leased, sent, then removed on ok, removed on fatal, or rescheduled
  * on retry ("queued"); if put stores nothing the batch is still sent once. Without persistFirst it
- * is sent; a retry result puts it with notBefore from backoffDelay(1), or Retry-After when that is
- * longer ("queued"),
+ * is sent; a retry result puts it with notBefore from nextRetryDelay (attempt 1), or Retry-After
+ * when that is longer ("queued"),
  * and a fatal one is "dropped" with an error. When isOnline() is false the batch skips the attempt
  * and is queued. Every "queued" outcome schedules a drain.
  * Closing the gate or clearing the queue invalidates deliveries and drains already in flight.
  * clear waits for any pending writes before emptying the queue.
  *
  * drain(): as the contract says. Each claimed entry is sent; ok and fatal remove it, retry
- * reschedules it after backoffDelay(attempts + 1), or Retry-After when that is longer. A round stops
+ * reschedules it after nextRetryDelay (attempts + 1), or Retry-After when that is longer. A round stops
  * before an entry with less than half its lease left, so a slow collector never lets another tab
  * claim an entry this one is about to send. The "online" event
  * on events triggers a drain. Timers are cleared by clear and shutdown.

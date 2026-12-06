@@ -4,6 +4,7 @@
  */
 import {
   createTelemetryWith,
+  O11yError,
   type Platform,
   type SignalReport,
   setupWith,
@@ -20,10 +21,12 @@ import {
   flushInBackground,
   type HttpTransportOptions,
   isIgnored,
+  leaseForTimeout,
   OTLP_SIGNALS,
   type OtlpSignal,
   type PersistentQueue,
   pristineFetch,
+  resolveTransportOptions,
   type SignalEndpoints,
   shouldPropagate,
   shutdownWithin,
@@ -70,12 +73,43 @@ export interface ReactNativeDeps {
 /** The retry queue's mobile bounds: smaller than the browser's 5 MiB and 1000 batches. */
 const QUEUE_DEFAULTS = { maxBytes: 2_097_152, maxEntries: 500, maxAgeMillis: 86_400_000 } as const;
 
-/** The lease web's delivery uses for a timeout: three times it, never under 30 seconds. */
-const leaseFor = (timeoutMillis: number): number => Math.max(30_000, 3 * timeoutMillis);
-
 const RN_ENV_PROFILE: OtlpEnvProfile = { ...WEB_ENV_PROFILE, urlMode: "require-absolute" };
 
+/**
+ * Refuses every configured endpoint candidate (options or, unless hermetic, env) that is not an
+ * absolute http or https URL, even when a per-signal override would otherwise shadow a relative
+ * base endpoint.
+ */
+function requireAbsoluteEndpoints(options: ReactNativeSetupOptions, hermetic: boolean): void {
+  const env = hermetic ? {} : (options.env ?? {});
+  const candidates = [
+    options.endpoint,
+    options.tracesEndpoint,
+    options.metricsEndpoint,
+    options.logsEndpoint,
+    env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    ...OTLP_SIGNALS.map((s) => env[`OTEL_EXPORTER_OTLP_${s.toUpperCase()}_ENDPOINT`]),
+  ];
+  for (const raw of candidates) {
+    const value = raw?.trim();
+    if (value === undefined || value === "") continue;
+    let protocol: string | undefined;
+    try {
+      protocol = new URL(value).protocol;
+    } catch {
+      protocol = undefined;
+    }
+    if (protocol !== "http:" && protocol !== "https:") {
+      throw new O11yError(
+        "INVALID_OPTION",
+        `o11y: react-native: endpoint must be an absolute http(s) URL, got ${JSON.stringify(value)}`,
+      );
+    }
+  }
+}
+
 function resolveAbsoluteEndpoints(options: ReactNativeSetupOptions, hermetic: boolean): SignalEndpoints {
+  requireAbsoluteEndpoints(options, hermetic);
   const signalOpts = {
     endpoint: options.endpoint,
     tracesEndpoint: options.tracesEndpoint,
@@ -150,10 +184,13 @@ export async function setupReactNativeWith(
     // A denied start deletes what an earlier launch left before a delivery exists to send it, so a
     // grant later in this launch cannot send batches recorded before the denial. Pending keeps them.
     if (controller.consent.state() === "denied") await queue.clear();
-    const transport = deps.createHttpTransport({
+    const { transport: httpTransportOpts, leaseTimeoutMillis } = resolveTransportOptions(
+      options,
       endpoints,
-      ...(options.headers === undefined ? {} : { headers: options.headers }),
-      ...(t.timeoutMillis === undefined ? {} : { timeoutMillis: t.timeoutMillis }),
+      hermetic,
+    );
+    const transport = deps.createHttpTransport({
+      ...httpTransportOpts,
       ...(pristineFetch === undefined ? {} : { fetch: pristineFetch }),
       sendBeacon: undefined,
       isOnline: () => true,
@@ -168,7 +205,7 @@ export async function setupReactNativeWith(
       isOnline: () => true,
       ...(t.initialBackoffMillis === undefined ? {} : { initialBackoffMillis: t.initialBackoffMillis }),
       ...(t.maxBackoffMillis === undefined ? {} : { maxBackoffMillis: t.maxBackoffMillis }),
-      ...(t.timeoutMillis === undefined ? {} : { leaseMillis: leaseFor(t.timeoutMillis) }),
+      ...(leaseTimeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(leaseTimeoutMillis) }),
     });
     const platform = reactNativePlatform({
       exportOptions: options,

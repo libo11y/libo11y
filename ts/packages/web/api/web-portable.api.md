@@ -236,6 +236,7 @@ export interface HttpTransportOptions {
     readonly headers?: Readonly<Record<string, string>>;
     readonly isOnline?: () => boolean;
     readonly sendBeacon?: ((url: string, data: BodyInit) => boolean) | undefined;
+    readonly signalOptions?: Readonly<Partial<Record<OtlpSignal, SignalTransportConfig>>>;
     readonly timeoutMillis?: number;
 }
 
@@ -262,6 +263,9 @@ export function isExpired(entry: Pick<QueueEntry, "enqueuedAt">, now: number, bo
 
 // @public
 export function isIgnored(url: URL, ignore: readonly UrlMatcher[]): boolean;
+
+// @public
+export function leaseForTimeout(timeoutMillis: number): number;
 
 // @public
 export function newEntryId(now: number): string;
@@ -367,7 +371,20 @@ export function reportFlush(telemetry: Telemetry, what: string, report: SignalRe
 export function resolveBounds(opts?: QueueOptions): Bounds;
 
 // @public
+export interface ResolvedTransportOptions {
+    readonly leaseTimeoutMillis?: number;
+    // (undocumented)
+    readonly transport: HttpTransportOptions;
+}
+
+// @public
 export function resolveEndpoints(opts: BrowserExportOptions, hermetic: boolean, base?: string | undefined): SignalEndpoints;
+
+// @public
+export function resolveMetricTemporality(options: Pick<TransportOptionSource, "envTransportOptions">, hermetic: boolean, env: Readonly<Record<string, string | undefined>>): "cumulative" | "delta" | undefined;
+
+// @public
+export function resolveTransportOptions(options: TransportOptionSource, endpoints: SignalEndpoints, hermetic: boolean): ResolvedTransportOptions;
 
 // @public
 export type SendMode =
@@ -433,6 +450,16 @@ export function shutdownWithin(coreShutdown: (opts?: LifecycleOptions) => Promis
 export type SignalEndpoints = Readonly<Record<OtlpSignal, string | undefined>>;
 
 // @public
+export interface SignalTransportConfig {
+    // (undocumented)
+    readonly compression?: "gzip" | "none";
+    // (undocumented)
+    readonly headers?: Readonly<Record<string, string>>;
+    // (undocumented)
+    readonly timeoutMillis?: number;
+}
+
+// @public
 export interface Transport {
     // (undocumented)
     send(req: SendRequest): Promise<SendResult>;
@@ -448,6 +475,21 @@ export interface TransportOptions {
     readonly maxQueueBytes?: number;
     readonly offlineQueue?: boolean;
     readonly timeoutMillis?: number;
+}
+
+// @public
+export interface TransportOptionSource {
+    // (undocumented)
+    readonly env?: Readonly<Record<string, string>>;
+    // (undocumented)
+    readonly envTransportOptions?: boolean;
+    // (undocumented)
+    readonly headers?: Readonly<Record<string, string>>;
+    // (undocumented)
+    readonly transport?: {
+        readonly compression?: "gzip" | "none";
+        readonly timeoutMillis?: number;
+    };
 }
 
 // @public

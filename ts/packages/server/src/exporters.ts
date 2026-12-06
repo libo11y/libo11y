@@ -4,15 +4,17 @@
  * An OTLP exporter is upstream's OTLPExporterBase (OTLPMetricExporterBase for metrics) over
  * upstream's export delegate, configured by @libo11y/core/internal's resolveOtlpSignalConfig as the
  * sole owner of url, headers, compression, timeoutMillis, protocol, and temporalityPreference.
- * Upstream's convertLegacyHttpOptions is called only for its Node TLS/mTLS agentFactory
- * (OTEL_EXPORTER_OTLP_*_CERTIFICATE / CLIENT_*). The transport is libo11y's (otlp-transport.ts),
- * because upstream's cannot be stopped: shutdown() ends what is still in flight, so an exporter
- * never keeps an exiting process alive.
+ * Upstream's httpAgentFactoryFromOptions supplies the lazy Node TLS/mTLS agentFactory from
+ * OTEL_EXPORTER_OTLP_*_CERTIFICATE / CLIENT_* without re-reading or re-warning on other OTLP env
+ * variables. The transport is libo11y's (otlp-transport.ts), because upstream's cannot be stopped:
+ * shutdown() ends what is still in flight, so an exporter never keeps an exiting process alive.
  *
  * The metric exporter takes libo11y's serializers, which write exemplars: protobuf from core/edge,
  * JSON from core. Both metric routes wrap the exporter with exemplarMetricExporter, so each
  * collection carries the exemplar store's samples.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   type ExporterRequest,
   type ExporterSet,
@@ -28,6 +30,7 @@ import {
   type OtlpTemporalityPreference,
   resolveOtlpSignalConfig,
 } from "@libo11y/core/internal";
+import { diag } from "@opentelemetry/api";
 import {
   AggregationTemporalityPreference,
   OTLPMetricExporterBase,
@@ -38,8 +41,8 @@ import {
   OTLPExporterBase,
 } from "@opentelemetry/otlp-exporter-base";
 import {
-  convertLegacyHttpOptions,
   createOtlpHttpExporterMetrics,
+  httpAgentFactoryFromOptions,
 } from "@opentelemetry/otlp-exporter-base/node-http";
 import {
   type IExporterMetricsHelper,
@@ -129,28 +132,67 @@ function toAggregationTemporalityPreference(
   }
 }
 
+function readTlsFile(signalVar: string, sharedVar: string, warning: string): Buffer | undefined {
+  const raw = process.env[signalVar]?.trim() || process.env[sharedVar]?.trim();
+  if (!raw) return undefined;
+  try {
+    return readFileSync(resolve(process.cwd(), raw));
+  } catch {
+    diag.warn(warning);
+    return undefined;
+  }
+}
+
+function tlsAgentFactory(signal: OtlpSignal): HttpTransportParameters["agentFactory"] {
+  const upper = signal.toUpperCase();
+  const ca = readTlsFile(
+    `OTEL_EXPORTER_OTLP_${upper}_CERTIFICATE`,
+    "OTEL_EXPORTER_OTLP_CERTIFICATE",
+    "Failed to read root certificate file",
+  );
+  const cert = readTlsFile(
+    `OTEL_EXPORTER_OTLP_${upper}_CLIENT_CERTIFICATE`,
+    "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+    "Failed to read client certificate chain file",
+  );
+  const key = readTlsFile(
+    `OTEL_EXPORTER_OTLP_${upper}_CLIENT_KEY`,
+    "OTEL_EXPORTER_OTLP_CLIENT_KEY",
+    "Failed to read client certificate private key file",
+  );
+  return httpAgentFactoryFromOptions({
+    keepAlive: true,
+    ...(ca === undefined ? {} : { ca }),
+    ...(cert === undefined ? {} : { cert }),
+    ...(key === undefined ? {} : { key }),
+  });
+}
+
 /**
  * Builds the export delegate for a signal: resolveOtlpSignalConfig owns url, headers, compression,
- * timeoutMillis, protocol, and temporalityPreference; upstream's convertLegacyHttpOptions supplies
- * only the Node TLS/mTLS agentFactory.
+ * timeoutMillis, protocol, and temporalityPreference; upstream's httpAgentFactoryFromOptions
+ * supplies the Node TLS/mTLS agentFactory.
  */
 function otlpExport<Internal, Response>(
   signal: OtlpSignal,
-  path: string,
-  contentType: string,
-  serializer: ISerializer<Internal, Response>,
+  serializers: {
+    readonly json: ISerializer<Internal, Response>;
+    readonly protobuf: ISerializer<Internal, Response>;
+  },
   component: string,
   metricsHelper: IExporterMetricsHelper<Internal>,
 ): OtlpExport<Internal> {
   const resolved = resolveOtlpSignalConfig(signal, {}, process.env, SERVER_PROFILE);
   const url = resolved.url ?? joinOtlpSignalPath(DEFAULT_SERVER_ENDPOINT, signal);
-  const { agentFactory } = convertLegacyHttpOptions({}, signal.toUpperCase(), path, {});
+  const json = resolved.protocol === "http/json";
+  const contentType = json ? JSON_TYPE : PROTOBUF;
+  const serializer = json ? serializers.json : serializers.protobuf;
   const headers = { ...resolved.headers, "Content-Type": contentType };
   const transportParams: HttpTransportParameters = {
     url,
     headers: async () => ({ ...headers }),
     compression: resolved.compression,
-    agentFactory,
+    agentFactory: tlsAgentFactory(signal),
   };
   const transport = createHttpTransport(transportParams);
   const delegate = createOtlpNetworkExportDelegate(
@@ -207,15 +249,12 @@ class OtlpMetricExporter extends OTLPMetricExporterBase {
   }
 }
 
-/** The OTLP metric exporter for protocol, with libo11y's serializer, which writes exemplars. */
-function otlpMetricExporter(protocol: string): PushMetricExporter {
-  const protobuf = protocol === "http/protobuf";
+/** The OTLP metric exporter, selecting protobuf or JSON from resolved.protocol, with exemplars. */
+function otlpMetricExporter(): PushMetricExporter {
   return new OtlpMetricExporter(
     otlpExport(
       "metrics",
-      "v1/metrics",
-      protobuf ? PROTOBUF : JSON_TYPE,
-      protobuf ? OtlpProtobufMetricsSerializer : OtlpJsonMetricsSerializer,
+      { json: OtlpJsonMetricsSerializer, protobuf: OtlpProtobufMetricsSerializer },
       METRIC_EXPORTER_COMPONENT,
       MetricsExporterMetricsHelper,
     ),
@@ -223,17 +262,14 @@ function otlpMetricExporter(protocol: string): PushMetricExporter {
 }
 
 function spanExporter(req: ExporterRequest): SpanExporter | undefined {
-  const { traces, protocol } = req.config;
+  const { traces } = req.config;
   if (traces === "console") return new ConsoleSpanExporter();
   if (traces !== "otlp") return undefined;
   return build("span exporter", () => {
-    const json = protocol.traces === "http/json";
     return new OtlpExporter<ReadableSpan[]>(
       otlpExport(
         "traces",
-        "v1/traces",
-        json ? JSON_TYPE : PROTOBUF,
-        json ? JsonTraceSerializer : ProtobufTraceSerializer,
+        { json: JsonTraceSerializer, protobuf: ProtobufTraceSerializer },
         SPAN_EXPORTER_COMPONENT,
         TraceExporterMetricsHelper,
       ),
@@ -242,17 +278,14 @@ function spanExporter(req: ExporterRequest): SpanExporter | undefined {
 }
 
 function logExporter(req: ExporterRequest): LogRecordExporter | undefined {
-  const { logs, protocol } = req.config;
+  const { logs } = req.config;
   if (logs === "console") return new ConsoleLogRecordExporter();
   if (logs !== "otlp") return undefined;
   return build("log exporter", () => {
-    const json = protocol.logs === "http/json";
     return new OtlpExporter<ReadableLogRecord[]>(
       otlpExport(
         "logs",
-        "v1/logs",
-        json ? JSON_TYPE : PROTOBUF,
-        json ? JsonLogsSerializer : ProtobufLogsSerializer,
+        { json: JsonLogsSerializer, protobuf: ProtobufLogsSerializer },
         LOG_EXPORTER_COMPONENT,
         LogsExporterMetricsHelper,
       ),
@@ -261,10 +294,10 @@ function logExporter(req: ExporterRequest): LogRecordExporter | undefined {
 }
 
 function metricReader(req: ExporterRequest): IMetricReader | undefined {
-  const { metrics, protocol, metricExport } = req.config;
+  const { metrics, metricExport } = req.config;
   if (metrics !== "otlp" && metrics !== "console") return undefined;
   return build("metric reader", () => {
-    const inner = metrics === "console" ? new ConsoleMetricExporter() : otlpMetricExporter(protocol.metrics);
+    const inner = metrics === "console" ? new ConsoleMetricExporter() : otlpMetricExporter();
     // PeriodicExportingMetricReader refuses a timeout above the interval; sdk-node clamps it.
     const exportIntervalMillis = metricExport.intervalMillis;
     const exportTimeoutMillis = Math.min(metricExport.timeoutMillis, exportIntervalMillis);
