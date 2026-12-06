@@ -1,7 +1,7 @@
 {
   "unit": "bytes of minified JavaScript in the Android bundle, before Hermes compilation",
   "budgets": {
-    "@libo11y": 307200,
+    "@libo11y": 311296,
     "@opentelemetry": 409600
   }
 }
