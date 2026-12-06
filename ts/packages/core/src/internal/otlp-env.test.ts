@@ -293,6 +293,14 @@ test("require-absolute profile accepts http/https and throws O11yError INVALID_O
       bad,
     );
   }
+
+  for (const badBase of ["http:", "https:"]) {
+    assert.throws(
+      () => resolveOtlpSignalConfig("traces", { endpoint: badBase }, {}, RN_PROFILE),
+      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+      badBase,
+    );
+  }
 });
 
 test("hermetic mode skips env completely", () => {
