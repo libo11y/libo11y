@@ -140,6 +140,80 @@ test("stagePackageJson leaves the input unchanged", () => {
   assert.equal(JSON.stringify(core), before);
 });
 
+test("stagePackageJson rewrites nested conditional exports and preserves condition key order", () => {
+  const pkg: PackageJson = {
+    name: "@libo11y/rum-expo-router",
+    version: "0.0.0",
+    exports: {
+      ".": "./src/index.ts",
+      "./universal": {
+        types: "./src/universal.ts",
+        browser: "./src/universal-web.ts",
+        "react-native": "./src/universal-native.ts",
+        default: "./src/universal-web.ts",
+      },
+      "./nested": {
+        "react-native": {
+          types: "./src/rn.ts",
+          default: "./src/rn.ts",
+        },
+        default: {
+          types: "./src/web.ts",
+          import: "./src/web.ts",
+        },
+      },
+      "./package.json": "./package.json",
+    },
+  };
+  const staged = stagePackageJson(pkg, "0.9.0");
+  assert.deepEqual(staged.exports, {
+    ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+    "./universal": {
+      types: "./dist/universal.d.ts",
+      browser: "./dist/universal-web.js",
+      "react-native": "./dist/universal-native.js",
+      default: "./dist/universal-web.js",
+    },
+    "./nested": {
+      "react-native": {
+        types: "./dist/rn.d.ts",
+        default: "./dist/rn.js",
+      },
+      default: {
+        types: "./dist/web.d.ts",
+        import: "./dist/web.js",
+      },
+    },
+    "./package.json": "./package.json",
+  });
+  assert.deepEqual(Object.keys(staged.exports["./universal"]), [
+    "types",
+    "browser",
+    "react-native",
+    "default",
+  ]);
+});
+
+test("stagePackageJson rewrites a top-level conditional exports object", () => {
+  const staged = stagePackageJson(
+    {
+      name: "@libo11y/x",
+      version: "0.0.0",
+      exports: {
+        types: "./src/index.ts",
+        browser: "./src/web.ts",
+        default: "./src/node.ts",
+      },
+    },
+    "0.9.0",
+  );
+  assert.deepEqual(staged.exports, {
+    types: "./dist/index.d.ts",
+    browser: "./dist/web.js",
+    default: "./dist/node.js",
+  });
+});
+
 const work = mkdtempSync(join(tmpdir(), "libo11y-release-test-"));
 after(() => rmSync(work, { recursive: true, force: true }));
 

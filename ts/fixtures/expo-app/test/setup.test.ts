@@ -6,6 +6,7 @@
 import { setupExpo } from "@libo11y/react-native/expo";
 import { libo11yNative } from "@libo11y/react-native/internal";
 import { AppState } from "react-native";
+import { loadTelemetry } from "../src/telemetry";
 
 declare global {
   var __fixtureFiles: Map<string, string>;
@@ -67,12 +68,11 @@ test("a second setupExpo without a shutdown rejects with ALREADY_SETUP", async (
 
 test("without the native module, as under jest and on an app binary built before it, the fixture runs JS-only", async () => {
   expect(libo11yNative()).toBeUndefined();
-  // Required here, not imported at the top: the module sets telemetry up when it loads.
-  const { telemetryReady } = require("../src/telemetry") as typeof import("../src/telemetry");
-  const t = await telemetryReady;
+  const handle = await loadTelemetry();
+  if (handle === undefined) throw new Error("universal telemetry failed to start");
   try {
-    expect(t.resource.attributes["fixture.native_module"]).toBe("absent");
+    expect(handle.telemetry.resource.attributes["fixture.native_module"]).toBe("absent");
   } finally {
-    await t.shutdown();
+    await handle.telemetry.shutdown();
   }
 });

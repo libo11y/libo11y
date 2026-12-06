@@ -141,7 +141,8 @@ printf '{ "name": "libo11y-consumer", "private": true, "type": "module" }\n' >"$
 	"$repo_root/scripts/ts-browser-bundle-check.sh" "$consumer" @libo11y/web=setup @libo11y/webext @libo11y/rum=setupRum \
 		@libo11y/rum-react=RumErrorBoundary @libo11y/rum-tanstack-router=instrumentTanStackRouter \
 		@libo11y/rum-connect=connectRequestNaming @libo11y/rum-replay=replay,VERSION
-	echo "ts-release-check: @libo11y/web, @libo11y/webext, @libo11y/rum, the RUM adapters and @libo11y/rum-replay bundle for the browser"
+	"$repo_root/scripts/ts-browser-bundle-check.sh" --external expo-router "$consumer" @libo11y/rum-expo-router=useExpoRouterRum
+	echo "ts-release-check: @libo11y/web, @libo11y/webext, @libo11y/rum, the RUM adapters, @libo11y/rum-expo-router/universal and @libo11y/rum-replay bundle for the browser"
 
 	# The Workers packages run in workerd, which provides node:async_hooks
 	# under nodejs_compat and no other builtin they may reach. They must
@@ -260,15 +261,16 @@ export const checked: readonly unknown[] = [
   layerOptions,
 ];
 TS
-	# A server consumer has its runtime's types, which declare fetch, Request, Response and URL.
-	# The workspace's pinned @types/node stands in for them.
+	# A server consumer has its runtime's types, which declare fetch, Request, Response, URL
+	# and globalThis.Transferable (referenced by Effect 4's RpcClient declarations). Keep
+	# skipLibCheck off so every @libo11y/* declaration is still checked strictly.
 	cat >tsconfig.json <<JSON
 {
   "compilerOptions": {
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "target": "es2023",
-    "lib": ["es2023"],
+    "lib": ["es2023", "dom"],
     "strict": true,
     "noEmit": true,
     "typeRoots": ["$ts/node_modules/@types"],

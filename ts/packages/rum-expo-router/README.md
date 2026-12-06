@@ -103,6 +103,66 @@ in the app directory: groups such as `(tabs)` are left out, a trailing
 `[id]` and `[...path]`. The root is `/`. Expo Router's own screens are
 `/+not-found` and `/_sitemap`.
 
+## Universal Expo apps (`@libo11y/rum-expo-router/universal`)
+
+Universal Expo Router apps targeting web, iOS, and Android from one tree
+can import `@libo11y/rum-expo-router/universal`. The package manifest
+declares conditional exports with `"browser"` ordered before
+`"react-native"` and `"default"`, so Metro and browser bundlers pick
+`universal-web` on web and `universal-native` on iOS and Android without
+pulling native modules into web bundles or browser RUM into native
+bundles.
+
+```ts
+// app/_layout.tsx
+import { UniversalRumProvider } from "@libo11y/rum-expo-router/universal";
+import { Stack } from "expo-router";
+
+export default function RootLayout() {
+  return (
+    <UniversalRumProvider
+      config={{
+        serviceName: "my-app",
+        environment: "production",
+        // Use an absolute HTTP(S) URL for shared web + native configs.
+        // Relative endpoints such as "/_o11y" work only on web.
+        endpoint: "https://o11y.example.com",
+        propagateTo: ["https://api.example.com"],
+        web: { maskRoot: true },
+        native: { clientToken: "pub-my-app", accessibilityNames: false },
+      }}
+      fallback={null}
+    >
+      <Stack />
+    </UniversalRumProvider>
+  );
+}
+```
+
+- **Web (`browser` / `default`)**: guards SSR (`typeof document === "undefined"`),
+  waits until after the first paint (`requestAnimationFrame` + `setTimeout(0)`)
+  unless `web.deferUntilFirstPaint` is `false`, dynamically imports `@libo11y/rum`
+  so the RUM and OpenTelemetry SDK splits into an async chunk outside the initial
+  bundle, sets `data-o11y-mask=""` on `document.documentElement` when
+  `web.maskRoot` is `true`, buffers up to `maxBufferedErrors` (default `20`)
+  early `addError` calls and replays them strictly through `target.rum.addError`
+  (preserving RUM's consent gate), and wraps children in `RumProvider`,
+  `RumErrorBoundary`, and `useExpoRouterRum`.
+- **Native (`react-native`)**: calls `setupRumExpo` with `screens()`, `errors()`,
+  and `taps({ accessibilityNames: options.native?.accessibilityNames ?? true })`
+  inside a safe-mode wrapper, and wraps children in `RumTouchBoundary`,
+  `RumProvider`, `RumErrorBoundary`, and `useExpoRouterRum`.
+- **Safe mode and hooks**: `createUniversalRum(options)` returns a lazy,
+  memoized loader that catches setup failures, logs one `console.warn`, invokes
+  `onError`, and resolves to `undefined`. `useUniversalRum()` returns
+  `{ status: "loading" | "ready", handle? }`, where `handle` exposes
+  `{ rum, consent, telemetry }`. `createBufferingRum(maxErrors)` and `darkRum`
+  are exported for custom bootstrap wiring.
+
+Optional peer dependencies `@libo11y/rum-react` and `@libo11y/rum-react-native`
+are installed only for the platforms you target (`@libo11y/rum-react` for both
+web and native; `@libo11y/rum-react-native` for native).
+
 ## Status
 
 A preview. The package first ships in `ts/v0.6.0`, with

@@ -107,10 +107,11 @@ ts-size: ts-install
 # empties its output directory first, so exactly one Android map remains.
 ts-rn-check: ts-install
 	bash ts/scripts/rn-fixture.sh
-	cd ts/fixtures/expo-app && bun run typecheck && bun run test && bun run export:native && bun run export:size
+	cd ts/fixtures/expo-app && bun run typecheck && bun run test && bun run export:native && bun run export:size && bun run export:web
 	cd ts && set -- fixtures/expo-app/dist-size/_expo/static/js/android/*.js.map \
 		&& { [ "$$#" -eq 1 ] && [ -f "$$1" ] || { echo "ts-rn-check: expected one Android source map, found: $$*" >&2; exit 1; }; } \
 		&& bun scripts/rn-bundle-size.ts --check --summary "$${GITHUB_STEP_SUMMARY:-/dev/null}" --map "$$1" --bundle "$${1%.map}"
+	cd ts && bun scripts/rn-web-check.ts fixtures/expo-app/dist-web
 
 # The libo11y native module in a real iOS build (macOS with Xcode and
 # CocoaPods): the fixture Expo app with the packed packages, expo prebuild,

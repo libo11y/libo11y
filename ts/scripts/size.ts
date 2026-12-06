@@ -129,8 +129,28 @@ interface BunLike {
 
 const workspace = resolve(import.meta.dirname, "..");
 
+/**
+ * Resolves a package.json export target (string or nested condition object) for the given export
+ * conditions, matching Node/Metro condition key order. When conditions is omitted, resolves for
+ * the browser ("browser", "import", "default"); when conditions is given (such as ["react-native"]),
+ * resolves against those conditions plus "import" and "default".
+ */
+export function resolveExportTarget(target: unknown, conditions?: readonly string[]): string | undefined {
+  if (typeof target === "string") return target;
+  if (target === null || typeof target !== "object" || Array.isArray(target)) return undefined;
+  const active = new Set(
+    conditions === undefined ? ["browser", "import", "default"] : [...conditions, "import", "default"],
+  );
+  for (const [key, value] of Object.entries(target)) {
+    if (!active.has(key)) continue;
+    const resolved = resolveExportTarget(value, conditions);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
+}
+
 /** Resolves @libo11y/<pkg>[/<sub>] to the workspace package's export, as the published package would. */
-function workspaceResolver(): unknown {
+function workspaceResolver(conditions?: readonly string[]): unknown {
   return {
     name: "libo11y-workspace",
     setup(build: {
@@ -141,9 +161,20 @@ function workspaceResolver(): unknown {
         if (pkg === undefined) return undefined;
         const dir = join(workspace, "packages", pkg);
         const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
-          exports: Record<string, string>;
+          exports: string | Record<string, unknown>;
         };
-        const target = manifest.exports[sub === undefined ? "." : `./${sub}`];
+        let entry: unknown;
+        if (typeof manifest.exports === "string") {
+          entry = sub === undefined ? manifest.exports : undefined;
+        } else {
+          const entries = Object.entries(manifest.exports);
+          if (entries.length > 0 && entries.every(([k]) => !k.startsWith("."))) {
+            entry = sub === undefined ? manifest.exports : undefined;
+          } else {
+            entry = manifest.exports[sub === undefined ? "." : `./${sub}`];
+          }
+        }
+        const target = resolveExportTarget(entry, conditions);
         if (target === undefined) throw new Error(`size: ${args.path} is not exported`);
         return { path: join(dir, target) };
       });
@@ -199,7 +230,7 @@ export function buildOptions(
     format: "esm",
     minify: true,
     splitting,
-    plugins: [workspaceResolver()],
+    plugins: [workspaceResolver(conditions)],
     ...(external === undefined ? {} : { external: [...external] }),
     ...(conditions === undefined ? {} : { conditions: [...conditions] }),
   };
