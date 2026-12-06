@@ -61,11 +61,12 @@ blocked requests.
 
 Redirect enforcement depends on what the host platform's HTTP stack exposes:
 
-- **Server and edge runtimes** (Go, Node, Bun, Cloudflare Workers, and other
-  non-browser HTTP clients): redirects can be inspected hop by hop (`redirect:
-  "manual"`), re-evaluating destination and ignore-URL gates on every hop and
-  stripping configured propagator headers before following an unapproved or
-  ignored redirect target.
+- **Server and edge runtimes** (Node, Bun, Cloudflare Workers, and other
+  non-browser HTTP clients): redirects can be inspected hop by hop (for example
+  `redirect: "manual"` in Fetch or a custom `CheckRedirect` hook in Go),
+  re-evaluating destination and ignore-URL gates on every hop and stripping
+  configured propagator headers before following an unapproved or ignored
+  redirect target.
 - **Browsers**: WHATWG Fetch returns an opaque `opaqueredirect` response
   (`status: 0`, empty `Location`) under `redirect: "manual"`, so browsers cannot
   inspect redirects hop by hop in JavaScript. RPC clients whose endpoints do not
@@ -168,12 +169,17 @@ rules:
    - **Warning**: calling plain `setup()` together with `instrumentServe`
      without setting an explicit `metricsFlushIntervalMillis` flushes changed
      HTTP metrics on every request, sending one metrics POST per HTTP request.
-   - **Delta temporality and time-varying instruments**: `DELTA` snapshots
-     (under `delta` or `lowmemory` temporality preferences) with data points,
-     as well as observables and time-varying cumulative gauges, change on every
-     collection and export once per event. Because collecting a `DELTA` snapshot
-     drains the accumulator, a failed `DELTA` export cannot be re-collected on a
-     later flush and is reported as dropped.
+   - **Delta temporality and time-varying instruments**: on any eligible flush
+     (when `metricsFlushIntervalMillis: 0` or on a forced `queue` or
+     `scheduled` flush), `DELTA` snapshots (under `delta` or `lowmemory`
+     temporality preferences) with data points, as well as observables and
+     time-varying cumulative gauges, change on every collection and export once
+     per event. Under a throttled `fetch` handler (`metricsFlushIntervalMillis
+     > 0`), the throttle returns before collection, so these instruments follow
+     the configured batching window and measurements recorded before the next
+     eligible flush can be lost if the isolate is evicted. Because collecting a
+     `DELTA` snapshot drains the accumulator, a failed `DELTA` export cannot be
+     re-collected on a later flush and is reported as dropped.
 3. **Isolate `service.instance.id`**: isolate runtimes reuse the existing
    specification rules for `service.instance.id` (deriving a random UUIDv4 per
    isolate when no Kubernetes pod identity is present).
@@ -187,10 +193,12 @@ rules:
 OTLP/HTTP exporters follow a shared export and retry contract while preserving
 runtime compatibility profiles where host physics differ:
 
-- **Retryable status codes**: HTTP `429`, `502`, `503`, and `504` (plus
-  transient network errors) are retryable across all runtimes. Browser and
-  mobile transports also retry `408` (Request Timeout) and may persist failed
-  batches to an offline queue. Non-retryable `4xx` responses fail immediately.
+- **Retryable status codes**: as the OTLP-spec baseline, HTTP `429`, `502`,
+  `503`, and `504` (plus transient network errors) are retryable, while
+  non-retryable `4xx` responses fail immediately. Browser and mobile transports
+  also retry `408` (Request Timeout) and may persist failed batches to an
+  offline queue. Upstream native SDKs may follow their own OTLP-spec
+  classifiers; any deviation is recorded in [PARITY.md](PARITY.md).
 - **`Retry-After` handling**: retryable responses carrying a `Retry-After`
   header (delta-seconds or HTTP-date) adjust the next retry delay according to
   the runtime's profile (strict RFC 9110 parsing on browser, mobile, and edge
@@ -204,10 +212,14 @@ runtime compatibility profiles where host physics differ:
   `partialSuccess` rejection counts and warn or report rejected items without
   failing the `2xx` export.
 - **Runtime compatibility profiles**:
-  - *Server (Node / Bun and native server SDKs)*: up to 5 retries after the
-    initial attempt with equal jitter (1 s to 5 s), per-attempt timeout computed
-    before backoff waits, `node:http`/`node:https` mTLS and custom CA support,
-    and abortable in-flight requests and retry waits.
+  - *Native server SDKs (Go, Python, Rust, Ruby, Java, .NET, Zig, C)*: follow
+    the upstream OpenTelemetry OTLP exporter's retry and backoff policy under
+    the OTLP specification (or, for Zig/C, the Go upstream policy port), with
+    any upstream deviation recorded in [PARITY.md](PARITY.md).
+  - *TypeScript server (`@libo11y/server` on Node and Bun)*: up to 5 retries
+    after the initial attempt with equal jitter (1 s to 5 s), per-attempt
+    timeout computed before backoff waits, `node:http`/`node:https` mTLS and
+    custom CA support, and abortable in-flight requests and retry waits.
   - *Browser and mobile*: retries `408`, `429`, `502`, `503`, and `504` with
     strict RFC 9110 `Retry-After` acting as a floor over full-jitter backoff
     (on `429`/`503`), consent gating, offline persistence, and `keepalive` /
@@ -230,8 +242,9 @@ across unbounded delays.
 - **Wire format**: a compact URL-encoded query string produced by Go's
   `url.Values.Encode()` rules (sorted keys `baggage`, `traceparent`,
   `tracestate`; space encoded as `+`; Go `QueryEscape` unescaped byte set). The
-  zero carrier serializes to `""` (and SQL `NULL`). Every implementation is
-  checked against `conformance/vectors/detached-carrier.json`.
+  zero carrier serializes to `""` (and SQL `NULL`). Go generates and verifies
+  `conformance/vectors/detached-carrier.json`, and TypeScript checks it when
+  `detached` lands (other languages adopt it incrementally).
 - **Capture**: serializes the active span context into canonical W3C
   `traceparent` and `tracestate` directly, independent of the configured
   propagator. `baggage` is obtained by injecting the context through the
@@ -405,10 +418,12 @@ shuts down.
 Two kinds of cross-language conformance exist, and only the first is built.
 
 Shared cases and vectors live under `conformance/` today. They fix the
-outputs every implementation must reproduce exactly: the application
-registry check, the instance ID derivation, the PII token, endpoint
-sanitizing, and detached carrier encoding and parsing. The registry cases are hand-written, and Go generates the JSON
-vectors. The Go, TypeScript, Zig, Python, C, and Rust suites all test against them.
+outputs implementations reproduce exactly: the application registry check, the
+instance ID derivation, the PII token, endpoint sanitizing, and (checked by Go
+today, with TypeScript next) detached carrier encoding and parsing. The
+registry cases are hand-written, and Go generates the JSON vectors. The Go,
+TypeScript, Zig, Python, C, and Rust suites test against the core shared
+vectors.
 
 The OTLP payload corpus is future work. It will run each implementation's
 example app against a shared OTLP capture harness and diff normalized

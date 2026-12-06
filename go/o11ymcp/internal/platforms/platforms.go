@@ -39,7 +39,8 @@ type Entry struct {
 	Packages []Package `json:"packages"`
 }
 
-// Releases lists the latest released version of each libo11y family.
+// Releases lists the latest version of each libo11y family (including
+// unreleased spec bumps staged on main before tagging).
 func Releases() []Release {
 	return []Release{
 		{Family: "spec", Tag: "spec/v1.5.0", Version: "1.5.0", SpecVersion: "1.5.0", Status: "unreleased"},
@@ -93,10 +94,10 @@ func Catalog() []Entry {
 			Runtime:  "Bun 1.3.13, Node 24",
 			DocPath:  "ts/packages/server/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/server"},
-				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/core"},
-				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/spec"},
-				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/test"},
+				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/server@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release (pin matching @libo11y/* tarballs)"},
+				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/core@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/spec@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install --save-dev @libo11y/test@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
 			},
 		},
 		{
@@ -107,13 +108,13 @@ func Catalog() []Entry {
 			Runtime:  "Modern browsers",
 			DocPath:  "ts/packages/rum/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/web", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/web"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum"},
-				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react", Notes: "React error boundary and hooks"},
-				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-tanstack-router", Notes: "TanStack Router view tracking"},
-				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-connect", Notes: "Connect RPC request naming"},
-				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-replay", Notes: "Session replay collector over rrweb"},
-				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/sourcemaps", Notes: "Build-time source map uploader CLI and library"},
+				{Name: "@libo11y/web", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/web@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-react@0.7.0", Notes: "React error boundary and hooks; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-tanstack-router@0.7.0", Notes: "TanStack Router view tracking; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-connect@0.7.0", Notes: "Connect RPC request naming; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-replay@0.7.0", Notes: "Session replay collector over rrweb; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install --save-dev @libo11y/sourcemaps@0.7.0", Notes: "Build-time source map uploader CLI and library; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
 			},
 		},
 		{
@@ -124,8 +125,8 @@ func Catalog() []Entry {
 			Runtime:  "Chrome / Chromium MV3",
 			DocPath:  "ts/packages/webext/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/webext", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/webext"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum", Notes: "Pairs with @libo11y/webext for extension pages"},
+				{Name: "@libo11y/webext", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/webext@0.7.0", Notes: "0.7.0 on npm; 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum@0.7.0", Notes: "Pairs with @libo11y/webext for extension pages; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
 			},
 		},
 		{
@@ -136,9 +137,9 @@ func Catalog() []Entry {
 			Runtime:  "React Native / Expo (Hermes)",
 			DocPath:  "ts/packages/react-native/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/react-native", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/react-native", Notes: "Preview; first shipped in ts/v0.4.0"},
-				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react-native", Notes: "Preview; pairs with @libo11y/react-native"},
-				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-expo-router", Notes: "Expo Router screen naming for @libo11y/rum-react-native"},
+				{Name: "@libo11y/react-native", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/react-native@0.7.0", Notes: "Preview; first shipped in ts/v0.4.0; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-react-native@0.7.0", Notes: "Preview; pairs with @libo11y/react-native; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
+				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install @libo11y/rum-expo-router@0.7.0", Notes: "Expo Router screen naming for @libo11y/rum-react-native; 0.7.0 on npm, 0.8.0 tarballs on ts/v0.8.0 GitHub Release"},
 			},
 		},
 		{

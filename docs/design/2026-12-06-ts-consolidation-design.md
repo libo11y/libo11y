@@ -782,7 +782,11 @@ wrapper; automatically covers sync instruments, observables, global `metrics.get
   same gauge value under a second sampled span still exports the new exemplar instead of skipping).
 - `onForceFlush()`:
   1. `const forced = forceMetricsStorage.getStore() === true;`
-  2. If `!forced && !this.due()`, return immediately.
+  2. If `!forced && !this.due()`, return immediately (note: under a throttled `fetch` handler with
+     `metricsFlushIntervalMillis > 0`, returning before `collect()` means `DELTA` snapshots,
+     observables, and time-varying gauges also follow the configured batching window and only export
+     once per eligible flush, or once per event when `metricsFlushIntervalMillis: 0` or on a forced
+     `queue`/`scheduled` flush).
   3. `const { resourceMetrics } = await this.collect({ timeoutMillis })`. If
      `resourceMetrics.scopeMetrics.length === 0`, return immediately.
   4. `const hasDelta = hasDeltaPoints(resourceMetrics);`
@@ -1329,6 +1333,10 @@ with rounds and scores recorded in the PR description.
 
 ### Release order
 
+0. **Spec release (`spec/v1.5.0`):** before tagging any package that stamps
+   `https://schemas.o11y.ing/libo11y/1.5.0`, tag `spec/v1.5.0` per `docs/SPEC.md` so the schema
+   file is published at `https://schemas.o11y.ing/libo11y/1.5.0` and verify `make schema-published`
+   returns HTTP 200.
 1. **Gateway release (`go/o11yrum/v0.9.0`):** bump `O11YRUM_RELEASE_VERSION`,
    `scripts/o11yrum-release-check.sh`, `go/o11yrum/CHANGELOG.md`; verify `GOWORK=off`,
    `make o11yrum-release-check`, `make o11yrum-image`; merge, tag `go/o11yrum/v0.9.0`, wait for

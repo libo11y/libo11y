@@ -296,8 +296,16 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz # Cloudflare Workers and Durable Objects (GitHub Release tarball)
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz  # Effect 4 over any platform above (GitHub Release tarball)
+# Installing ts/v0.8.0 tarballs (including @libo11y/workers and @libo11y/effect)
+# requires pinning every @libo11y/* package in the dependency closure to its matching
+# ts/v0.8.0 GitHub Release tarball (for example via package.json overrides), because
+# 0.8.0 is not on npm:
+npm install \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz
 ```
 
 The packages release together at one version, and they are built on

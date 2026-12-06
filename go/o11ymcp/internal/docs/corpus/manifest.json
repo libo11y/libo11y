@@ -4,8 +4,8 @@
       "path": "README.md",
       "title": "libo11y",
       "category": "readme",
-      "sha256": "c6914bf684156cad7ebe1f45884b2b3c748842a1fcc1c1b63bd73fe6f3556c5e",
-      "bytes": 39634
+      "sha256": "3cd5a1e61f295185c6f2567ebd30c3f7ba421e37ab60d7ecde84bf0ea4af44f6",
+      "bytes": 40050
     },
     {
       "path": "agents/skills/libo11y-contributing/SKILL.md",
@@ -277,8 +277,8 @@
       "path": "docs/DESIGN.md",
       "title": "libo11y design contract",
       "category": "docs",
-      "sha256": "45643523ffdc2166e4d1ef3493a36ed169b0d3c6c9a7f4b3c568a83eb2a3c0bd",
-      "bytes": 24882
+      "sha256": "adeb3ed0af601559c84797762bc359dfff834a42b47f412400260161fb8e9bb8",
+      "bytes": 25905
     },
     {
       "path": "docs/PARITY.md",
@@ -431,8 +431,8 @@
       "path": "ts/README.md",
       "title": "libo11y for TypeScript",
       "category": "readme",
-      "sha256": "17b59a49efca01df4eaf5f673e71a3c70c44b6cba2c042688ccdd1785637187e",
-      "bytes": 19615
+      "sha256": "e46ad2c1eb178117efdf8d75c4aaac9a96157dee9efba0683e361ffa4d786535",
+      "bytes": 20247
     },
     {
       "path": "ts/packages/core/README.md",

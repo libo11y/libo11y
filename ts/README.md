@@ -74,9 +74,19 @@ For a Cloudflare Worker or Durable Object, install the Workers platform,
 and for an Effect application the Effect bridge beside its platform:
 
 ```sh
-# Not on npm yet: install them from the ts/v0.8.0 GitHub Release.
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz effect @effect/opentelemetry
+# Not on npm yet (and 0.8.0 is distributed as GitHub Release tarballs only):
+# install with the matching ts/v0.8.0 tarballs for @libo11y/spec, @libo11y/core,
+# and @libo11y/server (plus package.json overrides pinning those tarballs):
+npm install \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
+npm install \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz \
+  effect @effect/opentelemetry
 ```
 
 The [workers README](packages/workers/README.md) covers the compatibility

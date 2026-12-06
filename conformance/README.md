@@ -164,10 +164,14 @@ The rules the cases pin down:
 - Parsing accepts empty input as the zero carrier, and rejects input longer
   than `32768` bytes, malformed query strings, and missing or invalid
   `traceparent` values.
-- Parsing skips malformed W3C baggage members while keeping valid members in
-  original order (keeping the last valid member for duplicate keys), stops at
-  64 members, and drops baggage over 8192 bytes whole while keeping valid
-  `traceparent` and `tracestate`.
+- When `baggage` parses cleanly under W3C baggage rules, parsing preserves the
+  original `baggage` text verbatim (including clean duplicate keys such as
+  `a=1,a=2`). When W3C baggage parsing reports an error (for example a
+  malformed member or a member/size limit breach), the recovery path skips
+  malformed members while keeping valid members in original order (retaining
+  the last valid member for duplicate keys), stops at 64 members, and drops
+  baggage over 8192 bytes whole while keeping valid `traceparent` and
+  `tracestate`.
 - Parsing re-canonicalizes the surviving `traceparent`, `tracestate`, and
   query encoding and re-applies the 32 KiB bound.
 

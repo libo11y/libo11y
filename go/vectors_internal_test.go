@@ -371,6 +371,19 @@ func TestVectorsDetachedCarrier(t *testing.T) {
 	}
 	over8192Baggage := strings.Join(fortyLongMembers, ",")
 
+	// Build a raw query string <= 32 KiB whose tracestate uses unescaped '/'
+	// characters that triple to '%2F' on re-encoding and exceed 32 KiB.
+	// 32 members * ~500 bytes = ~16 KiB raw input, ~48 KiB re-encoded.
+	reboundTSMembers := make([]string, 0, 32)
+	for i := range 32 {
+		reboundTSMembers = append(reboundTSMembers, fmt.Sprintf("k%02d%s=%s", i, strings.Repeat("/", 253), strings.Repeat("/", 256)))
+	}
+	reboundInput := "traceparent=" + sampleTP + "&tracestate=" + strings.Join(reboundTSMembers, ",") + "&baggage=tenant%3Dacme"
+
+	// Exact 32768-byte valid input: traceparent + padding in an ignored query param.
+	exactLimitPrefix := "traceparent=" + sampleTP + "&pad="
+	exactLimitInput := exactLimitPrefix + strings.Repeat("a", maxCarrierText-len(exactLimitPrefix))
+
 	parseInputs := []struct {
 		name string
 		in   string
@@ -408,8 +421,20 @@ func TestVectorsDetachedCarrier(t *testing.T) {
 			in:   "extra=ignored&traceparent=01-" + sampleTraceID + "-" + sampleSpanID + "-01-ff&tracestate=%20vendor%3Dabc%20%2C%20other%3Dxyz%20&baggage=tenant%3Dacme%2520corp",
 		},
 		{
-			name: "re-canonicalizes baggage with spaces encoded as plus and sorted query keys",
+			name: "exact 32 KiB limit accepted",
+			in:   exactLimitInput,
+		},
+		{
+			name: "input under 32 KiB whose re-encoded tracestate exceeds 32 KiB drops tracestate keeping baggage",
+			in:   reboundInput,
+		},
+		{
+			name: "preserves baggage whitespace while sorting query keys and encoding spaces as plus",
 			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&baggage=%20a%3D1%20%2C%20b%3D2%20",
+		},
+		{
+			name: "clean duplicate baggage keys preserved verbatim",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,a=2"}}.Encode(),
 		},
 		{
 			name: "malformed baggage members skipped while valid members kept in original order",
