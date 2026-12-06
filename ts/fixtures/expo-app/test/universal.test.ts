@@ -23,6 +23,15 @@ function UniversalProbe(props: {
   return createElement(Text, null, state.status);
 }
 
+function CaptureRumProbe(props: {
+  readonly onRum: (rum: { addError(e: unknown): void } | undefined) => void;
+}): ReactNode {
+  const r = useRum();
+  props.onRum(r);
+  const st = useUniversalRum();
+  return createElement(Text, null, st.status);
+}
+
 test("packed @libo11y/rum-expo-router/universal resolves to universal-native and runs setupRumExpo", async () => {
   const ready: UniversalRumHandle[] = [];
   const load = createUniversalRum({
@@ -31,6 +40,7 @@ test("packed @libo11y/rum-expo-router/universal resolves to universal-native and
     endpoint: "https://gw.test/_o11y",
     consent: { initial: "granted" },
     propagateTo: ["https://api.fixture.test"],
+    expoRouter: false,
     native: {
       clientToken: "pub-universal",
       accessibilityNames: false,
@@ -49,7 +59,6 @@ test("packed @libo11y/rum-expo-router/universal resolves to universal-native and
         UniversalRumProvider,
         {
           config: load,
-          expoRouter: false,
           onReady: (h) => {
             handle = h;
           },
@@ -256,6 +265,124 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
   );
   await waitFor(() => expect(secondOwnedHandle).toBeDefined());
   expect(secondOwnedHandle).not.toBe(ownedHandle);
+
+  // 4. Direct config switches: loaderA -> loaderB (fresh buffer isolates early errors) -> options (onReady fires),
+  //    and rerendering options with expoRouter flipped from false -> true does not desync bridge mounting.
+  const makeFakeHandle = (id: string) => {
+    const errors: unknown[] = [];
+    const h: UniversalRumHandle = {
+      rum: {
+        sessionId: () => id,
+        identify: () => {},
+        onRequestStart: () => () => {},
+        startView: () => {},
+        setViewName: () => {},
+        viewRendered: () => {},
+        addAction: () => {},
+        addError: (err) => {
+          errors.push(err);
+        },
+      },
+      consent: {
+        state: () => "granted",
+        grant: () => "granted",
+        revoke: async () => {},
+        subscribe: () => () => {},
+      },
+      telemetry: {
+        shutdown: async () => ({ ok: true }),
+      } as unknown as UniversalRumHandle["telemetry"],
+    };
+    return { h, errors };
+  };
+
   await ownedView.unmount();
   await secondOwnedHandle?.telemetry.shutdown();
+
+  const a = makeFakeHandle("session-a");
+  const b = makeFakeHandle("session-b");
+  let resolveB!: (h: UniversalRumHandle) => void;
+  const loaderA = async () => a.h;
+  const loaderB = () =>
+    new Promise<UniversalRumHandle>((res) => {
+      resolveB = res;
+    });
+  let currentRum: { addError(e: unknown): void } | undefined;
+  const readyHandles: UniversalRumHandle[] = [];
+  const captureRum = (r: { addError(e: unknown): void } | undefined): void => {
+    currentRum = r;
+  };
+
+  const switchView = await render(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: loaderA,
+        expoRouter: false,
+        onReady: (h) => readyHandles.push(h),
+      },
+      createElement(CaptureRumProbe, { onRum: captureRum }),
+    ),
+  );
+  await waitFor(() => expect(readyHandles).toHaveLength(1));
+  expect(readyHandles[0]).toBe(a.h);
+
+  // Switch directly loaderA -> loaderB: early error while loaderB is pending must buffer for B, never hit A.
+  await switchView.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: loaderB,
+        expoRouter: false,
+        onReady: (h) => readyHandles.push(h),
+      },
+      createElement(CaptureRumProbe, { onRum: captureRum }),
+    ),
+  );
+  const earlyErr = new Error("during-b-load");
+  currentRum?.addError(earlyErr);
+  expect(a.errors).toEqual([]);
+  resolveB(b.h);
+  await waitFor(() => expect(readyHandles).toHaveLength(2));
+  expect(readyHandles[1]).toBe(b.h);
+  expect(b.errors).toEqual([earlyErr]);
+
+  // Switch directly loaderB -> owned options: onReady must fire for the new owned handle.
+  const ownedOpts = {
+    serviceName: "switch-owned",
+    environment: "test",
+    endpoint: "https://gw.test/_o11y",
+    consent: { initial: "granted" as const },
+    expoRouter: false,
+    native: { clientToken: "pub-switch", accessibilityNames: false },
+  };
+  await switchView.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: ownedOpts,
+        onReady: (h) => readyHandles.push(h),
+      },
+      createElement(CaptureRumProbe, { onRum: captureRum }),
+    ),
+  );
+  await waitFor(() => expect(readyHandles).toHaveLength(3));
+  const switchedOwned = readyHandles[2];
+  expect(switchedOwned).not.toBe(b.h);
+
+  // Rerendering the active owned options with expoRouter flipped to true keeps expoRouter locked to false
+  // (if ExpoRouterBridge mounted here outside an Expo Router context, it would throw).
+  await switchView.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: { ...ownedOpts, expoRouter: true },
+        onReady: (h) => readyHandles.push(h),
+      },
+      createElement(CaptureRumProbe, { onRum: captureRum }),
+    ),
+  );
+
+  await switchView.unmount();
+  await switchedOwned?.telemetry.shutdown();
 });

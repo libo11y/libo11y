@@ -680,3 +680,168 @@ test("runProviderEffect preserves shared handle across StrictMode double-mount a
   assert.equal(liveH.rum.errors.length, 1);
   cleanRej2?.();
 });
+
+test("createMemoizedSafeLoader clears cache on rejecting shutdown without triggering unhandledRejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    let calls = 0;
+    const shutdownErr = new Error("shutdown failed");
+    const h1 = fakeHandle();
+    const h2 = fakeHandle();
+    const failingTelemetry = {
+      ...h1.handle.telemetry,
+      shutdown: () => Promise.reject(shutdownErr),
+    };
+    const h1Failing: UniversalRumHandle = {
+      ...h1.handle,
+      telemetry: failingTelemetry as UniversalRumHandle["telemetry"],
+    };
+
+    const loader = createMemoizedSafeLoader(
+      async () => {
+        calls++;
+        return calls === 1 ? h1Failing : h2.handle;
+      },
+      { warn: () => {} },
+    );
+
+    const first = await loader();
+    assert.equal(first, h1Failing);
+    await assert.rejects(() => first.telemetry.shutdown(), /shutdown failed/);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(unhandled, [], "wrapped shutdown must not emit unhandledRejection");
+
+    const second = await loader();
+    assert.equal(second, h2.handle, "failed shutdown still clears memoized loader cache");
+    assert.equal(calls, 2);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("runProviderEffect waits for pending owned shutdown before starting a callerLoader and tolerates sync-throwing shutdown", async () => {
+  const events: string[] = [];
+  let releaseShutdown!: () => void;
+  const h1 = fakeHandle();
+  const h2 = fakeHandle();
+  const slowTelemetry = {
+    ...h1.handle.telemetry,
+    shutdown: () =>
+      new Promise<void>((resolve) => {
+        events.push("owned-shutdown-start");
+        releaseShutdown = () => {
+          events.push("owned-shutdown-done");
+          resolve();
+        };
+      }),
+  };
+  const slowOwned: UniversalRumHandle = {
+    ...h1.handle,
+    telemetry: slowTelemetry as unknown as UniversalRumHandle["telemetry"],
+  };
+
+  const refs = emptyRefs();
+  refs.buffer = createBufferingRum(5);
+  refs.loader = async () => slowOwned;
+  refs.owned = true;
+  let state: UniversalRumState = { status: "loading" };
+  const setState = (u: UniversalRumState | ((prev: UniversalRumState) => UniversalRumState)): void => {
+    state = typeof u === "function" ? u(state) : u;
+  };
+
+  const cleanupOwned = runProviderEffect({
+    hasConfig: true,
+    owned: true,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(state.handle, slowOwned);
+
+  // Switch directly from owned options to a callerLoader: cleanup starts slow shutdown.
+  cleanupOwned?.();
+  await flushMicrotasks();
+  assert.deepEqual(events, ["owned-shutdown-start"]);
+
+  const callerLoader = async (): Promise<UniversalRumHandle> => {
+    events.push("caller-loader-start");
+    return h2.handle;
+  };
+  refs.buffer = createBufferingRum(5);
+  refs.loader = callerLoader;
+  refs.owned = false;
+  refs.notifiedReady = false;
+
+  const cleanupCaller = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    callerLoader,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  // callerLoader MUST wait for owned shutdown to settle before invoking.
+  assert.deepEqual(events, ["owned-shutdown-start"]);
+
+  releaseShutdown();
+  await flushMicrotasks();
+  assert.deepEqual(events, ["owned-shutdown-start", "owned-shutdown-done", "caller-loader-start"]);
+  assert.equal(state.handle, h2.handle);
+  cleanupCaller?.();
+
+  // Sync-throwing shutdown on an owned handle must not poison pendingShutdown.
+  const hThrow = fakeHandle();
+  const throwingOwned: UniversalRumHandle = {
+    ...hThrow.handle,
+    telemetry: {
+      ...hThrow.handle.telemetry,
+      shutdown: () => {
+        throw new Error("sync shutdown boom");
+      },
+    } as UniversalRumHandle["telemetry"],
+  };
+  refs.buffer = createBufferingRum(5);
+  refs.loader = async () => throwingOwned;
+  refs.owned = true;
+  refs.notifiedReady = false;
+  const cleanThrow = runProviderEffect({
+    hasConfig: true,
+    owned: true,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  cleanThrow?.();
+  await flushMicrotasks();
+
+  let nextRan = false;
+  refs.buffer = createBufferingRum(5);
+  refs.loader = async () => {
+    nextRan = true;
+    return h2.handle;
+  };
+  refs.owned = false;
+  refs.notifiedReady = false;
+  const cleanNext = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    callerLoader: refs.loader,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(nextRan, true);
+  cleanNext?.();
+});
