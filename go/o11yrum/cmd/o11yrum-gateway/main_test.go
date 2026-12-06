@@ -1264,7 +1264,7 @@ sinks:
 		untrustedMarker = "o11yrum-gateway: trusted ingress untrusted-cidr listening on "
 	)
 	addrs := waitForAddresses(t, tee, listeningMarker, trustedMarker, untrustedMarker)
-	primary, trusted, untrusted := "http://"+addrs[0], "http://"+addrs[1], "http://"+addrs[2]
+	primary, trusted := "http://"+addrs[0], "http://"+addrs[1]
 	if primary == trusted {
 		t.Fatalf("primary and trusted ingress share an address: %s", primary)
 	}
@@ -1304,7 +1304,6 @@ sinks:
 			t.Errorf("%s: status = %d, want %d", tc.name, got, tc.want)
 		}
 	}
-	_ = untrusted
 
 	postLog := func(base, secret, xff, country string) int {
 		t.Helper()

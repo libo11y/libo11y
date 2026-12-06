@@ -756,7 +756,7 @@ func (c *Config) validateTrustedIngresses() error {
 		if !validHeaderName(ing.SecretHeader) {
 			return fmt.Errorf("%s.secret_header %q is not a valid HTTP header name", prefix, ing.SecretHeader)
 		}
-		if strings.EqualFold(ing.SecretHeader, "Authorization") || strings.EqualFold(ing.SecretHeader, "Cookie") {
+		if isReservedSecretHeader(ing.SecretHeader) {
 			return fmt.Errorf("%s.secret_header %q is refused; use a dedicated header such as X-O11y-Edge-Secret", prefix, ing.SecretHeader)
 		}
 		if strings.EqualFold(ing.SecretHeader, ing.ForwardedHeader) {
@@ -770,6 +770,21 @@ func (c *Config) validateTrustedIngresses() error {
 		}
 	}
 	return nil
+}
+
+// isReservedSecretHeader reports whether h is an authentication, cookie, or
+// trace/baggage propagation header that must not be used as a trusted-ingress
+// secret header.
+func isReservedSecretHeader(h string) bool {
+	for _, reserved := range []string{
+		"Authorization", "Cookie",
+		"Traceparent", "Tracestate", "Baggage", "Server-Timing",
+	} {
+		if strings.EqualFold(h, reserved) {
+			return true
+		}
+	}
+	return false
 }
 
 // validHeaderName reports whether s is a non-empty RFC 9110 HTTP field name token.

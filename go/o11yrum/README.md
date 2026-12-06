@@ -914,7 +914,9 @@ on trusted listeners):
   country header and sets it strictly from platform-authenticated
   metadata (for example `request.cf.country`).
 
-`secret_header` refuses `Authorization` and `Cookie` (case-insensitively)
+`secret_header` refuses `Authorization`, `Cookie`, `Traceparent`,
+`Tracestate`, `Baggage`, and `Server-Timing` (case-insensitively) so
+credentials cannot collide with authentication or telemetry propagation,
 and must differ from `forwarded_header` and `country_header`;
 `forwarded_header` refuses `Forwarded`. `SIGHUP` reloads every
 `edge.trusted_ingresses[].secret_file` even when `replay.read_token_file`

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Position is an original source position.
@@ -87,13 +88,27 @@ type Map struct {
 
 type rawMap struct {
 	Version    int             `json:"version"`
-	File       string          `json:"file"`
-	DebugID    string          `json:"debugId"`
+	File       json.RawMessage `json:"file"`
+	DebugID    json.RawMessage `json:"debugId"`
 	SourceRoot string          `json:"sourceRoot"`
 	Sources    []string        `json:"sources"`
 	Names      []string        `json:"names"`
 	Mappings   string          `json:"mappings"`
 	Sections   json.RawMessage `json:"sections"`
+}
+
+// rawJSONString decodes raw as a JSON string, returning "" when raw is absent,
+// null, or a non-string JSON value (matching v0.8.0, which ignored non-string
+// file and debugId fields).
+func rawJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 type rawSection struct {
@@ -178,7 +193,12 @@ func parseRaw(data []byte, lim Limits) (parsedMap, error) {
 		if err != nil {
 			return parsedMap{}, err
 		}
-		return parsedMap{m: m, wasIndex: true, file: raw.File, debugID: raw.DebugID}, nil
+		return parsedMap{
+			m:        m,
+			wasIndex: true,
+			file:     rawJSONString(raw.File),
+			debugID:  rawJSONString(raw.DebugID),
+		}, nil
 	}
 	m := &Map{sources: make([]string, len(raw.Sources)), names: raw.Names}
 	if err := m.decodeMappings(raw.Mappings, lim.MaxSegments); err != nil {
@@ -188,7 +208,7 @@ func parseRaw(data []byte, lim Limits) (parsedMap, error) {
 		m.sources[i] = joinRoot(raw.SourceRoot, s)
 	}
 	m.finalize()
-	return parsedMap{m: m, wasIndex: false, file: raw.File, debugID: raw.DebugID}, nil
+	return parsedMap{m: m, wasIndex: false}, nil
 }
 
 type indexParseState struct {
@@ -587,15 +607,98 @@ func (b *boundedBuf) writeString(s string) error {
 	return nil
 }
 
+const hexDigits = "0123456789abcdef"
+
+// writeJSONString writes s as an RFC 8259 JSON string directly into b without
+// temporary allocations or HTML-escaping <, >, &. Invalid UTF-8 bytes are
+// replaced with \ufffd to match encoding/json.
 func (b *boundedBuf) writeJSONString(s string) error {
 	if len(b.buf)+len(s)+2 > b.max {
 		return ErrOutputTooLarge
 	}
-	enc, err := json.Marshal(s)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	if err := b.writeByte('"'); err != nil {
+		return err
 	}
-	return b.writeBytes(enc)
+	start := 0
+	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if c >= 0x20 && c != '"' && c != '\\' {
+				i++
+				continue
+			}
+			if start < i {
+				if err := b.writeString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			var err error
+			switch c {
+			case '"':
+				err = b.writeString(`\"`)
+			case '\\':
+				err = b.writeString(`\\`)
+			case '\b':
+				err = b.writeString(`\b`)
+			case '\f':
+				err = b.writeString(`\f`)
+			case '\n':
+				err = b.writeString(`\n`)
+			case '\r':
+				err = b.writeString(`\r`)
+			case '\t':
+				err = b.writeString(`\t`)
+			default:
+				var esc [6]byte
+				esc[0], esc[1], esc[2], esc[3] = '\\', 'u', '0', '0'
+				esc[4], esc[5] = hexDigits[c>>4], hexDigits[c&0xf]
+				err = b.writeBytes(esc[:])
+			}
+			if err != nil {
+				return err
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if start < i {
+				if err := b.writeString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			if err := b.writeString(`\ufffd`); err != nil {
+				return err
+			}
+			i++
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				if err := b.writeString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			esc := `\u2028`
+			if r == '\u2029' {
+				esc = `\u2029`
+			}
+			if err := b.writeString(esc); err != nil {
+				return err
+			}
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		if err := b.writeString(s[start:]); err != nil {
+			return err
+		}
+	}
+	return b.writeByte('"')
 }
 
 // encodeFlat serializes m into a canonical flat Source Map v3 JSON document

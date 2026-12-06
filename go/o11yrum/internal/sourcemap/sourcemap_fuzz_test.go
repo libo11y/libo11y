@@ -1,6 +1,7 @@
 package sourcemap
 
 import (
+	"errors"
 	"os"
 	"testing"
 )
@@ -32,6 +33,9 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		flat, wasIndex, err := Flatten(raw, lim)
+		if errors.Is(err, ErrOutputTooLarge) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("Flatten failed after Parse succeeded: %v", err)
 		}

@@ -306,6 +306,42 @@ func TestFlattenPassthroughForFlatMap(t *testing.T) {
 	}
 }
 
+func TestFlatMapNonStringFileAndDebugID(t *testing.T) {
+	// v0.8.0 ignored file and debugId on flat maps; non-string values must
+	// remain readable via both Parse and Flatten.
+	raw := []byte(`{"version":3,"file":123,"debugId":{"x":1},"sources":["a.ts"],"names":["fn"],"mappings":"AAAAA"}`)
+	m, err := Parse(raw, Limits{})
+	if err != nil {
+		t.Fatalf("Parse flat map with non-string file/debugId: %v", err)
+	}
+	p, ok := m.Lookup(1, 1)
+	if !ok || p != (Position{Source: "a.ts", Line: 1, Column: 1, Name: "fn"}) {
+		t.Fatalf("Lookup(1,1) = %+v %v", p, ok)
+	}
+	out, wasIndex, err := Flatten(raw, Limits{})
+	if err != nil || wasIndex || !bytes.Equal(out, raw) {
+		t.Fatalf("Flatten flat map: wasIndex=%v err=%v", wasIndex, err)
+	}
+}
+
+func TestFlattenJSONStringEscaping(t *testing.T) {
+	// Verify RFC 8259 escaping in writeJSONString preserves quotes, backslashes,
+	// control characters, and leaves <, >, & unescaped.
+	raw := []byte(`{"version":3,"file":"a\"b\\c<>&\n\t\u0001.js","sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["src/<anonymous>\"x\"\\y.ts"],"names":["fn\t\r\n\u0007"],"mappings":"AAAAA"}}]}`)
+	flatBytes, wasIndex, err := Flatten(raw, Limits{})
+	if err != nil || !wasIndex {
+		t.Fatalf("Flatten: wasIndex=%v err=%v", wasIndex, err)
+	}
+	if bytes.Contains(flatBytes, []byte(`\u003c`)) || bytes.Contains(flatBytes, []byte(`\u003e`)) || bytes.Contains(flatBytes, []byte(`\u0026`)) {
+		t.Fatalf("unexpected HTML escaping in flattened JSON: %s", flatBytes)
+	}
+	flat := parseFlatOnly(t, flatBytes)
+	p, ok := flat.Lookup(1, 1)
+	if !ok || p.Source != "src/<anonymous>\"x\"\\y.ts" || p.Name != "fn\t\r\n\x07" {
+		t.Fatalf("Lookup(1,1) = %+v %v", p, ok)
+	}
+}
+
 func TestEmptyIndexMap(t *testing.T) {
 	raw := []byte(`{"version":3,"file":"empty.js","sections":[]}`)
 	m, err := Parse(raw, Limits{})

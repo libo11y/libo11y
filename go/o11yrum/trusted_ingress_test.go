@@ -117,6 +117,22 @@ func TestTrustedIngressConfigValidation(t *testing.T) {
 			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"cookie\", secret_file: f}\n" + baseApp,
 			"secret_header \"cookie\" is refused",
 		},
+		"traceparent secret header": {
+			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"Traceparent\", secret_file: f}\n" + baseApp,
+			"secret_header \"Traceparent\" is refused",
+		},
+		"tracestate secret header": {
+			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"tracestate\", secret_file: f}\n" + baseApp,
+			"secret_header \"tracestate\" is refused",
+		},
+		"baggage secret header": {
+			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"Baggage\", secret_file: f}\n" + baseApp,
+			"secret_header \"Baggage\" is refused",
+		},
+		"server-timing secret header": {
+			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"Server-Timing\", secret_file: f}\n" + baseApp,
+			"secret_header \"Server-Timing\" is refused",
+		},
 		"secret header equals forwarded": {
 			"edge:\n  trusted_ingresses:\n    - {name: s, listen: \":8081\", trusted_proxies: [\"10.0.0.0/8\"], secret_header: \"x-forwarded-for\", secret_file: f}\n" + baseApp,
 			"must differ from forwarded_header",

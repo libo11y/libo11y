@@ -119,6 +119,8 @@ func (h *Handler) TrustedIngressMiddleware(name string) (func(http.Handler) http
 			r.Header.Del(ing.secretHeader)
 			ctx := context.WithValue(r.Context(), trustedIngressContextKey{}, ing)
 			req := r.WithContext(ctx)
+			// Copy the matched ServeMux pattern back onto r so outer o11yhttp
+			// middleware labels spans and metrics by route pattern.
 			defer func() {
 				if req.Pattern != "" {
 					r.Pattern = req.Pattern

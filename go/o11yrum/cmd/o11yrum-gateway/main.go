@@ -347,7 +347,9 @@ func serve(ctx context.Context, cfg *o11yrum.Config, sink *o11yrum.OTLPSink, sto
 		// Hop authentication wraps the ServeMux so mux path-cleaning redirects
 		// cannot answer before peer CIDR and secret checks, and
 		// DisableGeneralOptionsHandler prevents OPTIONS * from bypassing auth.
-		srv := newServer(instrument(mw(newTrustedIngressMux(h)), sdk, true), stderr)
+		// Pass ing.SecretHeader to instrument so it can never be extracted into
+		// telemetry even under custom propagators.
+		srv := newServer(instrument(mw(newTrustedIngressMux(h)), sdk, true, ing.SecretHeader), stderr)
 		srv.DisableGeneralOptionsHandler = true
 		listeners = append(listeners, &listener{
 			name: fmt.Sprintf("trusted ingress %s ", ing.Name),

@@ -25,7 +25,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   stripped before downstream handling) strictly before CORS preflight and
   legacy proxy trust, extracts and hashes the visitor IP from
   `forwarded_header` (400 if absent or invalid on non-`OPTIONS` requests), and
-  trusts `country_header` directly. `SIGHUP` reloads
+  trusts `country_header` directly. Exposes `Handler.TrustedIngressMiddleware`,
+  `Handler.TrustedIngressHandler`, and `Handler.ReloadTrustedIngressSecrets`
+  for library callers. `SIGHUP` reloads
   `edge.trusted_ingresses[].secret_file` even when `replay.read_token_file` is
   unset, keeping the previous secret on error. Off by default; primary `:8080`
   behavior is unchanged.
