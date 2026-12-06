@@ -194,8 +194,8 @@ forwards it to your collector. It also stores session replay from
 on request. Install the command or pull the image:
 
 ```sh
-go install github.com/libo11y/libo11y/go/o11yrum/cmd/o11yrum-gateway@v0.8.0
-docker pull ghcr.io/libo11y/o11yrum-gateway:0.8.0
+go install github.com/libo11y/libo11y/go/o11yrum/cmd/o11yrum-gateway@v0.9.0
+docker pull ghcr.io/libo11y/o11yrum-gateway:0.9.0
 ```
 
 [`go/o11yrum/README.md`](go/o11yrum/README.md) covers configuration and
@@ -209,8 +209,8 @@ Grafana, provision them, or install the whole pack with kustomize from the
 `libo11y-ops-vX.Y.Z.tar.gz` archive on its GitHub Release.
 
 The latest Go release, `go/v0.6.0`, and the TypeScript `ts/v0.8.0` release
-implement spec 1.4.0 and stamp that version's schema URL on every resource
-(the specification on `main` is at 1.5.0, unreleased).
+implement spec 1.4.0 and stamp that version's schema URL on every resource;
+`go/o11yrum/v0.9.0` validates against spec 1.5.0 (`spec/v1.5.0`).
 
 ## Quick start (Go)
 

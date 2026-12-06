@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-06
+
 ### Added
 
 - Source Map v3 index map (`sections`) support in `internal/sourcemap` and
@@ -453,7 +455,8 @@ v0.4.0 or later.
   store is configured, published by the release
   workflow with attested build provenance.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.8.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.9.0...HEAD
+[0.9.0]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.8.0...go/o11yrum/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.7.1...go/o11yrum/v0.8.0
 [0.7.1]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.7.0...go/o11yrum/v0.7.1
 [0.7.0]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.6.0...go/o11yrum/v0.7.0
