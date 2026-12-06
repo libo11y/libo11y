@@ -119,6 +119,40 @@ type EdgeConfig struct {
 	// clock and the client's send time that the gateway corrects
 	// timestamps for. Default 1s.
 	ClockSkewThreshold time.Duration `yaml:"clock_skew_threshold"`
+	// TrustedIngresses configures optional dedicated listeners that
+	// authenticate a trusted edge hop (such as a Cloudflare Worker over a
+	// private tunnel) by both peer CIDR and a per-ingress shared secret.
+	// Empty, the default, binds only the primary listen address.
+	TrustedIngresses []TrustedIngressConfig `yaml:"trusted_ingresses"`
+}
+
+// TrustedIngressConfig configures one dedicated trusted-edge listener.
+// Every request arriving on this listener must come from TrustedProxies
+// and present a single SecretHeader matching the secret in SecretFile.
+type TrustedIngressConfig struct {
+	// Name identifies the ingress. Must be non-empty and unique.
+	Name string `yaml:"name"`
+	// Listen is the address the o11yrum-gateway command serves this
+	// ingress on. Must not overlap listen, replay.read_listen,
+	// telemetry.pprof_listen, or another trusted ingress.
+	Listen string `yaml:"listen"`
+	// TrustedProxies lists the peer CIDRs allowed to connect to this
+	// listener. Must be non-empty; peers outside it receive 403.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// ForwardedHeader names the forwarding header carrying the visitor's
+	// IP address. Default X-Forwarded-For. RFC 7239 Forwarded is refused.
+	ForwardedHeader string `yaml:"forwarded_header"`
+	// CountryHeader names the optional header carrying the visitor's ISO
+	// 3166-1 alpha-2 country code (such as CF-IPCountry). Trusted directly
+	// once the peer CIDR and shared secret validate.
+	CountryHeader string `yaml:"country_header"`
+	// SecretHeader names the header carrying the shared secret. Default
+	// X-O11y-Edge-Secret. Authorization and Cookie are refused.
+	SecretHeader string `yaml:"secret_header"`
+	// SecretFile holds the shared secret (surrounding whitespace trimmed).
+	// A relative path resolves against the configuration file's directory.
+	// Reloaded on SIGHUP.
+	SecretFile string `yaml:"secret_file"`
 }
 
 // CountryConfig names the header carrying the client's country as an ISO
@@ -384,6 +418,15 @@ func (c *Config) applyDefaults() {
 	if e.ClockSkewThreshold == 0 {
 		e.ClockSkewThreshold = time.Second
 	}
+	for i := range e.TrustedIngresses {
+		ing := &e.TrustedIngresses[i]
+		if ing.ForwardedHeader == "" {
+			ing.ForwardedHeader = "X-Forwarded-For"
+		}
+		if ing.SecretHeader == "" {
+			ing.SecretHeader = "X-O11y-Edge-Secret"
+		}
+	}
 	d := defaultLimits()
 	l := &c.Limits
 	setDefault(&l.MaxAttributes, d.MaxAttributes)
@@ -482,6 +525,9 @@ func (c *Config) validate() error {
 	if err := c.Telemetry.validate(c.Listen, c.Replay.ReadListen); err != nil {
 		return err
 	}
+	if err := c.validateTrustedIngresses(); err != nil {
+		return err
+	}
 	seen := make(map[string]bool, len(c.Apps))
 	// The replay read API and erasure reach a recording through its
 	// service's namespace, so two services sharing one would reach each
@@ -554,6 +600,13 @@ func (c *Config) clone() *Config {
 	out := *c
 	out.Edge.TrustedProxies = slices.Clone(c.Edge.TrustedProxies)
 	out.Edge.Country.TrustedFrom = slices.Clone(c.Edge.Country.TrustedFrom)
+	if len(c.Edge.TrustedIngresses) > 0 {
+		out.Edge.TrustedIngresses = make([]TrustedIngressConfig, len(c.Edge.TrustedIngresses))
+		for i, ing := range c.Edge.TrustedIngresses {
+			ing.TrustedProxies = slices.Clone(ing.TrustedProxies)
+			out.Edge.TrustedIngresses[i] = ing
+		}
+	}
 	out.Sinks.OTLP.Headers = maps.Clone(c.Sinks.OTLP.Headers)
 	if c.ObjectStore.Filesystem != nil {
 		fsc := *c.ObjectStore.Filesystem
@@ -639,4 +692,99 @@ func validateAppSourcemaps(a AppConfig) error {
 		return errors.New("dsyms.enabled needs sourcemaps.upload_token_file, which authorises dSYM uploads")
 	}
 	return nil
+}
+
+// validateTrustedIngresses validates edge.trusted_ingresses: unique names,
+// valid non-overlapping listen addresses, valid non-empty proxy CIDRs,
+// non-empty secret_file, and safe header names.
+func (c *Config) validateTrustedIngresses() error {
+	if len(c.Edge.TrustedIngresses) == 0 {
+		return nil
+	}
+	seenNames := make(map[string]bool, len(c.Edge.TrustedIngresses))
+	usedListens := []struct{ name, addr string }{
+		{"listen", c.Listen},
+	}
+	if c.Replay.ReadListen != "" {
+		usedListens = append(usedListens, struct{ name, addr string }{"replay.read_listen", c.Replay.ReadListen})
+	}
+	if c.Telemetry.PprofListen != "" {
+		usedListens = append(usedListens, struct{ name, addr string }{"telemetry.pprof_listen", c.Telemetry.PprofListen})
+	}
+	for i, ing := range c.Edge.TrustedIngresses {
+		if ing.Name == "" || strings.TrimSpace(ing.Name) != ing.Name {
+			return fmt.Errorf("edge.trusted_ingresses[%d]: name must be non-empty without surrounding whitespace", i)
+		}
+		if seenNames[ing.Name] {
+			return fmt.Errorf("edge.trusted_ingresses: duplicate name %q", ing.Name)
+		}
+		seenNames[ing.Name] = true
+		prefix := fmt.Sprintf("edge.trusted_ingresses[%s]", ing.Name)
+		if ing.Listen == "" {
+			return fmt.Errorf("%s.listen is required", prefix)
+		}
+		if _, _, err := net.SplitHostPort(ing.Listen); err != nil {
+			return fmt.Errorf("%s.listen %q: %w", prefix, ing.Listen, err)
+		}
+		for _, other := range usedListens {
+			clash, err := listenOverlaps(ing.Listen, other.addr)
+			if err != nil {
+				return fmt.Errorf("%s %q: %w", other.name, other.addr, err)
+			}
+			if clash {
+				return fmt.Errorf("%s.listen %q overlaps %s %q: each trusted ingress must have its own address", prefix, ing.Listen, other.name, other.addr)
+			}
+		}
+		usedListens = append(usedListens, struct{ name, addr string }{prefix + ".listen", ing.Listen})
+		if len(ing.TrustedProxies) == 0 {
+			return fmt.Errorf("%s.trusted_proxies must not be empty", prefix)
+		}
+		for _, s := range ing.TrustedProxies {
+			if _, err := netip.ParsePrefix(s); err != nil {
+				return fmt.Errorf("%s.trusted_proxies: %q is not a CIDR", prefix, s)
+			}
+		}
+		if !validHeaderName(ing.ForwardedHeader) {
+			return fmt.Errorf("%s.forwarded_header %q is not a valid HTTP header name", prefix, ing.ForwardedHeader)
+		}
+		if strings.EqualFold(ing.ForwardedHeader, "Forwarded") {
+			return fmt.Errorf("%s.forwarded_header: the RFC 7239 Forwarded header is not supported; name an X-Forwarded-For style header", prefix)
+		}
+		if ing.CountryHeader != "" && !validHeaderName(ing.CountryHeader) {
+			return fmt.Errorf("%s.country_header %q is not a valid HTTP header name", prefix, ing.CountryHeader)
+		}
+		if !validHeaderName(ing.SecretHeader) {
+			return fmt.Errorf("%s.secret_header %q is not a valid HTTP header name", prefix, ing.SecretHeader)
+		}
+		if strings.EqualFold(ing.SecretHeader, "Authorization") || strings.EqualFold(ing.SecretHeader, "Cookie") {
+			return fmt.Errorf("%s.secret_header %q is refused; use a dedicated header such as X-O11y-Edge-Secret", prefix, ing.SecretHeader)
+		}
+		if strings.EqualFold(ing.SecretHeader, ing.ForwardedHeader) {
+			return fmt.Errorf("%s.secret_header must differ from forwarded_header", prefix)
+		}
+		if ing.CountryHeader != "" && strings.EqualFold(ing.SecretHeader, ing.CountryHeader) {
+			return fmt.Errorf("%s.secret_header must differ from country_header", prefix)
+		}
+		if strings.TrimSpace(ing.SecretFile) == "" {
+			return fmt.Errorf("%s.secret_file is required", prefix)
+		}
+	}
+	return nil
+}
+
+// validHeaderName reports whether s is a non-empty RFC 9110 HTTP field name token.
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		isTokenPunct := strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+		if !isAlpha && !isDigit && !isTokenPunct {
+			return false
+		}
+	}
+	return true
 }

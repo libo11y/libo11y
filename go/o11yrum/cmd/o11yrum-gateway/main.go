@@ -6,7 +6,8 @@
 //
 // It serves the gateway under /_o11y/v1/, liveness at /healthz and
 // readiness at /readyz, and drains in-flight requests on SIGINT or
-// SIGTERM. SIGHUP reloads replay.read_token_file. Once shutdown begins
+// SIGTERM. SIGHUP reloads replay.read_token_file and any
+// edge.trusted_ingresses[].secret_file. Once shutdown begins
 // /readyz answers 503, and the gateway keeps serving for the
 // configuration's shutdown_delay before it drains. When
 // the configuration sets no sinks.otlp.endpoint, batches go to
@@ -338,6 +339,17 @@ func serve(ctx context.Context, cfg *o11yrum.Config, sink *o11yrum.OTLPSink, sto
 	}
 	var draining atomic.Bool
 	listeners := []*listener{{name: "", addr: cfg.Listen, srv: newServer(instrument(newMux(h, &draining), sdk, true), stderr)}}
+	for _, ing := range cfg.Edge.TrustedIngresses {
+		ingHandler, err := h.TrustedIngressHandler(ing.Name)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, &listener{
+			name: fmt.Sprintf("trusted ingress %s ", ing.Name),
+			addr: ing.Listen,
+			srv:  newServer(instrument(newTrustedIngressMux(ingHandler), sdk, true), stderr),
+		})
+	}
 	if cfg.Replay.ReadListen != "" {
 		listeners = append(listeners, &listener{
 			name: "replay read API ", addr: cfg.Replay.ReadListen,
@@ -374,7 +386,9 @@ func serve(ctx context.Context, cfg *o11yrum.Config, sink *o11yrum.OTLPSink, sto
 	// closes and before run's caller reads stderr.
 	reloadCtx, stopReload := context.WithCancel(ctx)
 	var reloader sync.WaitGroup
-	reloader.Go(func() { reloadOnHangup(reloadCtx, hup, h, cfg.Replay.ReadTokenFile != "", stderr) })
+	reloader.Go(func() {
+		reloadOnHangup(reloadCtx, hup, h, cfg.Replay.ReadTokenFile != "", len(cfg.Edge.TrustedIngresses) > 0, stderr)
+	})
 	defer func() {
 		stopReload()
 		reloader.Wait()
@@ -398,23 +412,33 @@ func serve(ctx context.Context, cfg *o11yrum.Config, sink *o11yrum.OTLPSink, sto
 	return shutdown(ctx, servers)
 }
 
-// reloadOnHangup reloads the replay read API's tokens on each signal from
-// hup until ctx ends, and reports the result on stderr. A failed reload
-// keeps the tokens in use.
-func reloadOnHangup(ctx context.Context, hup <-chan os.Signal, h *o11yrum.Handler, tokenFile bool, stderr io.Writer) {
+// reloadOnHangup reloads the replay read API's tokens and trusted-ingress
+// secrets on each signal from hup until ctx ends, and reports the result on
+// stderr. A failed reload keeps the credentials in use.
+func reloadOnHangup(ctx context.Context, hup <-chan os.Signal, h *o11yrum.Handler, tokenFile, trustedIngresses bool, stderr io.Writer) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-hup:
 		}
-		switch err := h.ReloadReplayReadTokens(); {
-		case !tokenFile:
-			_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: no replay.read_token_file to reload")
-		case err != nil:
-			_, _ = fmt.Fprintf(stderr, "o11yrum-gateway: SIGHUP: keeping the tokens in use: %v\n", err)
-		default:
-			_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: reloaded replay.read_token_file")
+		if !tokenFile && !trustedIngresses {
+			_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: no replay.read_token_file or edge.trusted_ingresses to reload")
+			continue
+		}
+		if tokenFile {
+			if err := h.ReloadReplayReadTokens(); err != nil {
+				_, _ = fmt.Fprintf(stderr, "o11yrum-gateway: SIGHUP: keeping the tokens in use: %v\n", err)
+			} else {
+				_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: reloaded replay.read_token_file")
+			}
+		}
+		if trustedIngresses {
+			if err := h.ReloadTrustedIngressSecrets(); err != nil {
+				_, _ = fmt.Fprintf(stderr, "o11yrum-gateway: SIGHUP: keeping the trusted ingress secrets in use: %v\n", err)
+			} else {
+				_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: reloaded edge.trusted_ingresses secrets")
+			}
 		}
 	}
 }

@@ -1172,3 +1172,241 @@ apps:
 		t.Fatal("the gateway did not shut down")
 	}
 }
+
+// TestServeTrustedIngressAndSIGHUP runs the full o11yrum-gateway command with
+// an ainslies-shaped primary + trusted-edge ingress configuration (and no
+// replay.read_token_file) and verifies authentication, CORS preflight, country
+// enrichment, SIGHUP secret reload, failed-reload preservation, and dual-server
+// graceful shutdown.
+func TestServeTrustedIngressAndSIGHUP(t *testing.T) {
+	quietTelemetry(t)
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, syscall.SIGHUP)
+	defer signal.Stop(guard)
+
+	var mu sync.Mutex
+	var countries []string
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			gz, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, _ = io.ReadAll(gz)
+			_ = gz.Close()
+		}
+		req := plogotlp.NewExportRequest()
+		if err := req.UnmarshalProto(raw); err == nil {
+			rls := req.Logs().ResourceLogs()
+			for i := range rls.Len() {
+				c := ""
+				if v, ok := rls.At(i).Resource().Attributes().Get("geo.country.iso_code"); ok {
+					c = v.Str()
+				}
+				mu.Lock()
+				countries = append(countries, c)
+				mu.Unlock()
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer collector.Close()
+
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "teeming-staging-edge-secret")
+	writeTestFile(t, secretPath, "edge-secret-v1\n")
+	writeTestFile(t, filepath.Join(dir, "gateway.yaml"), fmt.Sprintf(`listen: 127.0.0.1:0
+environment: test
+edge:
+  trusted_proxies: ["127.0.0.0/8"]
+  country:
+    header: CF-IPCountry
+    trusted_from: ["173.245.48.0/20"]
+  trusted_ingresses:
+    - name: teeming-staging
+      listen: "127.0.0.1:0"
+      trusted_proxies: ["127.0.0.0/8"]
+      forwarded_header: X-Forwarded-For
+      country_header: CF-IPCountry
+      secret_header: X-O11y-Edge-Secret
+      secret_file: teeming-staging-edge-secret
+apps:
+  - service_name: shop-web
+    origins: ["https://shop.example"]
+sinks:
+  otlp:
+    endpoint: %s
+`, collector.URL))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	lines := make(chan string, 64)
+	tee := io.TeeReader(pr, lineWriter(lines))
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"-config", filepath.Join(dir, "gateway.yaml")}, io.Discard, pw) }()
+
+	const trustedMarker = "o11yrum-gateway: trusted ingress teeming-staging listening on "
+	addrs := waitForAddresses(t, tee, listeningMarker, trustedMarker)
+	primary, trusted := "http://"+addrs[0], "http://"+addrs[1]
+	if primary == trusted {
+		t.Fatalf("primary and trusted ingress share an address: %s", primary)
+	}
+
+	postLog := func(base, secret, xff, country string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/_o11y/v1/logs", strings.NewReader(viewSummaryBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://shop.example")
+		if secret != "" {
+			req.Header.Set("X-O11y-Edge-Secret", secret)
+		}
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		if country != "" {
+			req.Header.Set("CF-IPCountry", country)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Missing secret on trusted ingress -> 401 (no fallback to legacy proxy trust).
+	if code := postLog(trusted, "", "198.51.100.1", "US"); code != http.StatusUnauthorized {
+		t.Fatalf("trusted without secret: %d, want 401", code)
+	}
+	// Valid secret on trusted ingress -> 200 and country enriched.
+	if code := postLog(trusted, "edge-secret-v1", "198.51.100.1", "US"); code != http.StatusOK {
+		t.Fatalf("trusted with secret v1: %d, want 200", code)
+	}
+	// Authenticated OPTIONS preflight on trusted ingress without XFF -> 204 + CORS.
+	optReq, err := http.NewRequest(http.MethodOptions, trusted+"/_o11y/v1/logs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optReq.Header.Set("Origin", "https://shop.example")
+	optReq.Header.Set("X-O11y-Edge-Secret", "edge-secret-v1")
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent || optResp.Header.Get("Access-Control-Allow-Origin") != "https://shop.example" {
+		t.Fatalf("trusted OPTIONS: status %d ACAO %q", optResp.StatusCode, optResp.Header.Get("Access-Control-Allow-Origin"))
+	}
+	// Probes are not served on the trusted ingress listener.
+	hzReq, err := http.NewRequest(http.MethodGet, trusted+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hzResp, err := http.DefaultClient.Do(hzReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hzResp.Body.Close()
+	if hzResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("trusted /healthz without secret: %d, want 401", hzResp.StatusCode)
+	}
+	// Primary listener still ignores forged CF-IPCountry from 127.0.0.1.
+	if code := postLog(primary, "edge-secret-v1", "198.51.100.2", "US"); code != http.StatusOK {
+		t.Fatalf("primary logs: %d, want 200", code)
+	}
+	mu.Lock()
+	gotCountries := slices.Clone(countries)
+	mu.Unlock()
+	if !slices.Equal(gotCountries, []string{"US", ""}) {
+		t.Fatalf("collector countries = %v, want [US \"\"]", gotCountries)
+	}
+
+	// Rotate secret via SIGHUP even though replay.read_token_file is empty.
+	hangup := func(want string) {
+		t.Helper()
+		if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case line := <-lines:
+				if strings.Contains(line, want) {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("no %q line within 10s of SIGHUP", want)
+			}
+		}
+	}
+	writeTestFile(t, secretPath, "edge-secret-v2\n")
+	hangup("reloaded edge.trusted_ingresses secrets")
+	if code := postLog(trusted, "edge-secret-v1", "198.51.100.3", "CA"); code != http.StatusUnauthorized {
+		t.Errorf("old secret after SIGHUP: %d, want 401", code)
+	}
+	if code := postLog(trusted, "edge-secret-v2", "198.51.100.3", "CA"); code != http.StatusOK {
+		t.Errorf("new secret after SIGHUP: %d, want 200", code)
+	}
+	// Empty secret file on SIGHUP preserves v2.
+	writeTestFile(t, secretPath, "   \n")
+	hangup("keeping the trusted ingress secrets in use")
+	if code := postLog(trusted, "edge-secret-v2", "198.51.100.4", "CA"); code != http.StatusOK {
+		t.Errorf("v2 secret after failed SIGHUP reload: %d, want 200", code)
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the gateway did not shut down")
+	}
+	for _, base := range []string{primary, trusted} {
+		if _, err := http.Get(base + "/healthz"); err == nil {
+			t.Errorf("%s still serves after shutdown", base)
+		}
+	}
+}
+
+func TestTrustedIngressListenBindFailure(t *testing.T) {
+	quietTelemetry(t)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "edge-secret"), "edge-secret-v1\n")
+	writeTestFile(t, filepath.Join(dir, "gateway.yaml"), fmt.Sprintf(`listen: 127.0.0.1:0
+environment: test
+edge:
+  trusted_ingresses:
+    - name: teeming-staging
+      listen: %q
+      trusted_proxies: ["127.0.0.0/8"]
+      secret_file: edge-secret
+apps:
+  - service_name: shop-web
+    origins: ["https://shop.example"]
+`, taken.Addr().String()))
+	var errOut bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	code := run(ctx, []string{"-config", filepath.Join(dir, "gateway.yaml")}, io.Discard, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "trusted ingress teeming-staging") {
+		t.Fatalf("code %d, stderr %q, want exit 1 mentioning trusted ingress teeming-staging", code, errOut.String())
+	}
+}

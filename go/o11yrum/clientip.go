@@ -66,7 +66,14 @@ func (p proxyTrust) country(r *http.Request, receiver netip.Addr) string {
 	if p.countryHeader == "" || !receiver.IsValid() || !containsAddr(p.countryFrom, receiver) {
 		return ""
 	}
-	v := strings.ToUpper(strings.TrimSpace(r.Header.Get(p.countryHeader)))
+	return normalizeCountry(r.Header.Get(p.countryHeader))
+}
+
+// normalizeCountry normalizes an ISO 3166-1 alpha-2 country code header value.
+// XX (unknown) and values that are not two ASCII letters (such as Cloudflare's
+// T1 for Tor) return "".
+func normalizeCountry(raw string) string {
+	v := strings.ToUpper(strings.TrimSpace(raw))
 	if len(v) != 2 || v == "XX" || v[0] < 'A' || v[0] > 'Z' || v[1] < 'A' || v[1] > 'Z' {
 		return ""
 	}

@@ -16,17 +16,19 @@ const pathPrefix = "/_o11y/v1/"
 
 // Handler serves the gateway's endpoints under /_o11y/v1/.
 type Handler struct {
-	cfg     *Config
-	apps    map[string]*app
-	origins map[string]bool // union of every app's origins, for preflight
-	trust   proxyTrust
-	keyer   clientKeyer
-	limit   *limiter
-	sinks   []Sink
-	now     func() time.Time
-	log     *slog.Logger
-	tel     *telemetry
-	configs ConfigProvider
+	cfg                 *Config
+	apps                map[string]*app
+	origins             map[string]bool // union of every app's origins, for preflight
+	trust               proxyTrust
+	trustedIngresses    map[string]*trustedIngress
+	trustedIngressOrder []*trustedIngress
+	keyer               clientKeyer
+	limit               *limiter
+	sinks               []Sink
+	now                 func() time.Time
+	log                 *slog.Logger
+	tel                 *telemetry
+	configs             ConfigProvider
 	// store and symbols are nil without an object store.
 	store   ObjectStore
 	symbols *symbolicator
@@ -135,6 +137,9 @@ func NewHandler(opts ...Option) (*Handler, error) {
 	h.dsymSlots = make(chan struct{}, cfg.Dsyms.MaxConcurrent)
 	h.dsymBuildTimeout = defaultDsymBuildTimeout
 	if h.reader, err = newReplayReader(h, cfg.resolvePath(cfg.Replay.ReadTokenFile)); err != nil {
+		return nil, err
+	}
+	if err := h.initTrustedIngresses(); err != nil {
 		return nil, err
 	}
 	if h.store != nil {

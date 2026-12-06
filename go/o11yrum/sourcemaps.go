@@ -68,13 +68,19 @@ func (h *Handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 		refuseBody(w, err, "the source map", limit)
 		return
 	}
-	if _, err := sourcemap.Parse(body, sourcemap.Limits{}); err != nil {
+	flat, wasIndex, err := sourcemap.Flatten(body, sourcemap.Limits{})
+	if err != nil {
 		h.tel.upload(ctx, label, uploadInvalid)
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
+	if wasIndex && int64(len(flat)) > limit {
+		h.tel.upload(ctx, label, uploadBadRequest)
+		refuseBody(w, errTooLarge, "the flattened source map", limit)
+		return
+	}
 	key := sourcemapKey(a.namespace, version, updateID, script)
-	if err := h.store.Put(ctx, key, body); err != nil {
+	if err := h.store.Put(ctx, key, flat); err != nil {
 		h.log.WarnContext(ctx, "o11yrum: storing a source map failed",
 			slog.String(telApp, label), slog.Any("error", err))
 		h.tel.upload(ctx, label, uploadStoreError)

@@ -255,14 +255,31 @@ func (h *Handler) edge(r *http.Request) (netip.Addr, *rejection) {
 
 // clientKey resolves the client address and returns its rate-limit key
 // and the proxy hop that received the client's connection (invalid for a
-// direct connection). The client address never leaves this function, which
-// keeps the privacy invariant structural: no later stage can see it.
+// direct connection or a trusted-edge ingress). The client address never
+// leaves this function, which keeps the privacy invariant structural: no
+// later stage can see it.
 func (h *Handler) clientKey(r *http.Request) (key uint64, receiver netip.Addr, ok bool) {
+	if ing := trustedIngressFromContext(r.Context()); ing != nil {
+		client, ok := ing.resolveClient(r)
+		if !ok {
+			return 0, netip.Addr{}, false
+		}
+		return h.keyer.key(client), netip.Addr{}, true
+	}
 	client, receiver, ok := h.trust.resolve(r)
 	if !ok {
 		return 0, netip.Addr{}, false
 	}
 	return h.keyer.key(client), receiver, true
+}
+
+// country returns the normalized visitor country code from either an
+// authenticated trusted-edge ingress or the legacy proxy trust policy.
+func (h *Handler) country(r *http.Request, receiver netip.Addr) string {
+	if ing := trustedIngressFromContext(r.Context()); ing != nil {
+		return ing.country(r)
+	}
+	return h.trust.country(r, receiver)
 }
 
 var (

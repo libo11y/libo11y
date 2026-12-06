@@ -39,6 +39,21 @@ func newMux(h http.Handler, draining *atomic.Bool) *http.ServeMux {
 	return mux
 }
 
+// newTrustedIngressMux routes one trusted-edge listener. Each endpoint is
+// registered on its own so server spans and HTTP metrics name the endpoint,
+// while every path passes through h so peer CIDR and shared-secret
+// authentication run before any route decision. Probes stay on the primary
+// listener only.
+func newTrustedIngressMux(h http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, ep := range endpoints {
+		mux.Handle("/_o11y/v1/"+ep, h)
+	}
+	mux.Handle("/_o11y/", h)
+	mux.Handle("/", h)
+	return mux
+}
+
 // instrumentedHost is the Host the instrumentation sees. otelhttp records
 // the request's Host as server.address on every span and HTTP metric, and
 // a caller chooses it, so one constant keeps the series bounded.
