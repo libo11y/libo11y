@@ -11,6 +11,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
 import { type Carrier, isZeroCarrier, serializeCarrier } from "@libo11y/core";
 import { attachQueueCarrier } from "@libo11y/core/edge";
 import { ATTR_DURABLE_OBJECT_CLASS } from "@libo11y/spec";
@@ -334,4 +335,57 @@ test("withQueueBatchSpan emits SpanKind.CONSUMER, links deduplicated _o11y carri
     const histVal = dp.value as { count: number; sum: number };
     assert.equal(histVal.count, 1);
     assert.equal(histVal.sum, 4);
+  }));
+
+test("nested withLinkedContext preserves inner carrier baggage and restores outer baggage upon exit", () =>
+  withRecorder(async (rec) => {
+    const outerCarrier: Carrier = {
+      traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      baggage: "k=outer,a=1",
+    };
+    const innerCarrier: Carrier = {
+      traceparent: "00-5bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b7-01",
+      baggage: "k=inner,b=2",
+    };
+
+    const readBag = () => {
+      const bag = otelPropagation.getBaggage(otelContext.active());
+      return {
+        k: bag?.getEntry("k")?.value,
+        a: bag?.getEntry("a")?.value,
+        b: bag?.getEntry("b")?.value,
+      };
+    };
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const beforeInner = readBag();
+        const insideInner = yield* Effect.gen(function* () {
+          yield* Effect.sleep("5 millis");
+          return readBag();
+        }).pipe(withLinkedContext(innerCarrier, "inner.linked"));
+        yield* Effect.sleep("5 millis");
+        const afterInner = readBag();
+        return { beforeInner, insideInner, afterInner };
+      }).pipe(withLinkedContext(outerCarrier, "outer.linked"), Effect.provide(layer(rec.telemetry))),
+    );
+
+    assert.deepEqual(result.beforeInner, { k: "outer", a: "1", b: undefined });
+    assert.deepEqual(result.insideInner, { k: "inner", a: "1", b: "2" });
+    assert.deepEqual(result.afterInner, { k: "outer", a: "1", b: undefined });
+  }));
+
+test("captureContext preserves OtelTraceFlags and OtelTraceState annotations on ExternalSpan", () =>
+  withRecorder(async (rec) => {
+    const external = OtelTracer.makeExternalSpan({
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa0ba902b7",
+      traceFlags: 1,
+      traceState: "vendor=abc",
+    });
+    const captured = await Effect.runPromise(
+      captureContext.pipe(Effect.withParentSpan(external), Effect.provide(layer(rec.telemetry))),
+    );
+    assert.equal(captured.traceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    assert.equal(captured.tracestate, "vendor=abc");
   }));

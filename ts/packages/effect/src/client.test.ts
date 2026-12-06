@@ -42,6 +42,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
+import * as Tracer from "effect/Tracer";
 import {
   clientLayer,
   createTelemetryRef,
@@ -887,4 +888,114 @@ test("gateSocketRpcProtocol strips envelope trace fields at Protocol.send before
     assert.equal(typeof sentRequests[1]?.traceId, "string");
     assert.equal(typeof sentRequests[1]?.spanId, "string");
     assert.equal(sentRequests[1]?.sampled, true);
+  }));
+
+test("httpClientLayer honors Tracer.DisablePropagation, References.TracerEnabled=false, and HttpClient.TracerDisabledWhen", () =>
+  withRecorder(async (rec) => {
+    const seen: Array<{ readonly url: string; readonly headers: Headers }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      seen.push({ url, headers: new Headers(init?.headers) });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    const httpLayer = Layer.merge(
+      clientLayer(rec.telemetry),
+      httpClientLayer(rec.telemetry, { fetch: mockFetch }),
+    );
+    const staleHeaders = {
+      traceparent: "00-11111111111111111111111111111111-1111111111111111-01",
+    };
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const makeReq = (url: string) =>
+          HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(staleHeaders));
+
+        // 1. Tracer.DisablePropagation = true: strips stale traceparent and skips injection.
+        yield* client
+          .execute(makeReq("https://api.example.test/disabled-prop"))
+          .pipe(Effect.provideService(Tracer.DisablePropagation, true));
+
+        // 2. References.TracerEnabled = false: strips stale traceparent and skips injection.
+        yield* client
+          .execute(makeReq("https://api.example.test/tracer-off"))
+          .pipe(Effect.withTracerEnabled(false));
+
+        // 3. HttpClient.TracerDisabledWhen matching request: skips injection; non-matching injects.
+        yield* client
+          .execute(makeReq("https://api.example.test/no-trace"))
+          .pipe(Effect.provideService(HttpClient.TracerDisabledWhen, (req) => req.url.includes("/no-trace")));
+        yield* client
+          .execute(makeReq("https://api.example.test/yes-trace"))
+          .pipe(Effect.provideService(HttpClient.TracerDisabledWhen, (req) => req.url.includes("/no-trace")));
+      }).pipe(Effect.withSpan("caller"), Effect.provide(httpLayer)),
+    );
+
+    assert.equal(seen.length, 4);
+    assert.equal(seen[0]?.headers.get("traceparent"), null, "DisablePropagation must suppress traceparent");
+    assert.equal(seen[1]?.headers.get("traceparent"), null, "TracerEnabled=false must suppress traceparent");
+    assert.equal(seen[2]?.headers.get("traceparent"), null, "TracerDisabledWhen must suppress traceparent");
+    assert.ok(seen[3]?.headers.get("traceparent")?.startsWith("00-"), "non-matching request must inject");
+  }));
+
+test("server redirect loop strips custom propagator headers seen on earlier hops when ref clears or propagator swaps mid-redirect", () =>
+  withRecorder(async (rec) => {
+    const customPropagator: TextMapPropagator = {
+      inject(ctx: OtelContext, carrier: unknown, setter: TextMapSetter<unknown>) {
+        rec.telemetry.propagator.inject(ctx, carrier, setter);
+        const sc = trace.getSpanContext(ctx);
+        if (sc !== undefined) setter.set(carrier, "x-custom-trace", `${sc.traceId}/${sc.spanId}`);
+      },
+      extract(ctx: OtelContext, carrier: unknown, getter: TextMapGetter<unknown>) {
+        return rec.telemetry.propagator.extract(ctx, carrier, getter);
+      },
+      fields() {
+        return [...rec.telemetry.propagator.fields(), "x-custom-trace"];
+      },
+    };
+    const customTelemetry: Telemetry = Object.create(rec.telemetry, {
+      propagator: { value: customPropagator, enumerable: true },
+    });
+    attachPropagation(customTelemetry, {
+      runtime: "server",
+      isRecording: () => true,
+      shouldPropagate: () => true,
+      isIgnored: () => false,
+    });
+
+    const ref = createTelemetryRef(customTelemetry);
+    const hops: Array<{ readonly url: string; readonly headers: Headers }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      hops.push({ url, headers: new Headers(init?.headers) });
+      if (url === "https://api.example.test/hop0") {
+        // Clear ref between hop 0 and hop 1 (without propagatorFields configured on httpClientLayer).
+        ref.set(undefined);
+        return new Response(null, { status: 307, headers: { location: "https://api.example.test/hop1" } });
+      }
+      return new Response("done", { status: 200 });
+    }) as typeof fetch;
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const res = yield* client.get("https://api.example.test/hop0");
+        assert.equal(yield* res.text, "done");
+      }).pipe(
+        Effect.withSpan("redirect.swap"),
+        Effect.provide(Layer.merge(clientLayer(ref), httpClientLayer(ref, { fetch: mockFetch }))),
+      ),
+    );
+
+    assert.equal(hops.length, 2);
+    assert.ok(hops[0]?.headers.get("traceparent") !== null);
+    assert.ok(hops[0]?.headers.get("x-custom-trace") !== null);
+    assert.equal(hops[1]?.headers.get("traceparent"), null, "hop 1 must strip traceparent after ref clears");
+    assert.equal(
+      hops[1]?.headers.get("x-custom-trace"),
+      null,
+      "hop 1 must strip custom propagator header previously seen on hop 0",
+    );
   }));

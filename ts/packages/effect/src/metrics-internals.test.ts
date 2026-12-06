@@ -13,7 +13,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { constVoid } from "effect/Function";
 import * as Metric from "effect/Metric";
-import { layer } from "./index.ts";
+import { clientLayer, createTelemetryRef, layer } from "./index.ts";
 
 test("Effect MetricRegistry stores metadata via Map.set and reads hooks from metadata on first update", () => {
   const seenKeys: string[] = [];
@@ -208,5 +208,109 @@ test("metricsLayer isolates a throwing pull getter so healthy pull series still 
     assert.equal(mHealthy?.dataPoints[0]?.value, 7);
   } finally {
     await rec.shutdown();
+  }
+});
+
+test("metricsLayer batch observable callback invokes each pull getter once per collection (O(N), not O(N^2))", async () => {
+  const rec = await createRecorder();
+  try {
+    let callsA = 0;
+    let callsB = 0;
+    const gaugeA = Metric.gauge("batch.gauge.a");
+    const gaugeB = Metric.gauge("batch.gauge.b");
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ctx = yield* Effect.context<never>();
+        Metric.registerUnsafe(gaugeA, ctx, {
+          get: () => {
+            callsA++;
+            return { value: 11 };
+          },
+          update: constVoid,
+          modify: constVoid,
+        });
+        Metric.registerUnsafe(gaugeB, ctx, {
+          get: () => {
+            callsB++;
+            return { value: 22 };
+          },
+          update: constVoid,
+          modify: constVoid,
+        });
+      }).pipe(Effect.provide(layer(rec.telemetry))),
+    );
+
+    callsA = 0;
+    callsB = 0;
+    const collected = await rec.metrics();
+    const find = (name: string) =>
+      collected.scopeMetrics.flatMap((s) => s.metrics).find((m) => m.descriptor.name === name);
+    assert.equal(find("batch.gauge.a")?.dataPoints[0]?.value, 11);
+    assert.equal(find("batch.gauge.b")?.dataPoints[0]?.value, 22);
+    assert.equal(callsA, 1, "gaugeA getter must be called exactly once per collection");
+    assert.equal(callsB, 1, "gaugeB getter must be called exactly once per collection");
+  } finally {
+    await rec.shutdown();
+  }
+});
+
+test("clientLayer detaches observable callbacks on ref clear/switch and does not double-register on rebind", async () => {
+  const rec1 = await createRecorder();
+  const rec2 = await createRecorder();
+  try {
+    const ref = createTelemetryRef(rec1.telemetry);
+    const cLayer = clientLayer(ref);
+    let value = 10;
+    let reads = 0;
+    const g = Metric.gauge("rebind.gauge");
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ctx = yield* Effect.context<never>();
+        Metric.registerUnsafe(g, ctx, {
+          get: () => {
+            reads++;
+            return { value };
+          },
+          update: constVoid,
+          modify: constVoid,
+        });
+      }).pipe(Effect.provide(cLayer)),
+    );
+
+    const findGauge = (collected: Awaited<ReturnType<typeof rec1.metrics>>) =>
+      collected.scopeMetrics.flatMap((s) => s.metrics).find((m) => m.descriptor.name === "rebind.gauge")
+        ?.dataPoints[0]?.value;
+
+    reads = 0;
+    assert.equal(findGauge(await rec1.metrics()), 10);
+    assert.equal(reads, 1);
+
+    // Clear ref -> rec1 must stop invoking the callback.
+    ref.set(undefined);
+    value = 99;
+    reads = 0;
+    await rec1.metrics();
+    assert.equal(reads, 0, "detaching ref must remove batch observable callback from old meter");
+
+    // Rebind back to rec1 -> must register exactly ONE callback (not two).
+    ref.set(rec1.telemetry);
+    value = 42;
+    reads = 0;
+    assert.equal(findGauge(await rec1.metrics()), 42);
+    assert.equal(reads, 1, "rebinding to the same meter must not duplicate callbacks");
+
+    // Switch to rec2 -> rec1 stops reading, rec2 reads once.
+    ref.set(rec2.telemetry);
+    value = 77;
+    reads = 0;
+    await rec1.metrics();
+    assert.equal(reads, 0, "switching to rec2 must detach callback from rec1");
+    assert.equal(findGauge(await rec2.metrics()), 77);
+    assert.equal(reads, 1, "rec2 must invoke callback exactly once");
+  } finally {
+    await rec1.shutdown();
+    await rec2.shutdown();
   }
 });

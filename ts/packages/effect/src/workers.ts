@@ -128,19 +128,24 @@ function mergeCarrierBaggage(carriers: readonly (Carrier | null | undefined)[]):
   return otelPropagation.getBaggage(ctx);
 }
 
+const wrappedTracerToRoot = new WeakMap<Tracer.Tracer, Tracer.Tracer>();
+
 function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tracer {
-  return Tracer.make({
-    span: (options) => base.span(options),
+  const root = wrappedTracerToRoot.get(base) ?? base;
+  const wrapped = Tracer.make({
+    span: (options) => root.span(options),
     context(primitive, fiber) {
       const active = otelContext.active();
       const withBag = otelPropagation.setBaggage(active, baggage);
       return otelContext.with(withBag, () =>
-        base.context !== undefined
-          ? base.context(primitive, fiber)
+        root.context !== undefined
+          ? root.context(primitive, fiber)
           : primitive["~effect/Effect/evaluate"](fiber),
       );
     },
   });
+  wrappedTracerToRoot.set(wrapped, root);
+  return wrapped;
 }
 
 function applySpanToValue(value: unknown, name: string, options: Tracer.SpanOptionsNoTrace): unknown {

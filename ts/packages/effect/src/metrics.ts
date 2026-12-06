@@ -18,11 +18,24 @@
  * - Histogram / Summary: OpenTelemetry JS has no observable histogram or summary instrument, so
  *   pull-only Histogram and Summary registrations are not bridged.
  *
+ * All observable instruments share a single Meter.addBatchObservableCallback so Metric.snapshotUnsafe
+ * runs at most once per collection cycle (O(N) rather than O(N^2)), and callbacks are detached via
+ * Meter.removeBatchObservableCallback whenever a dynamic TelemetryRef clears or switches providers.
+ *
  * Measurements run on telemetry.meterProvider (the policy-wrapping provider), so attributes pass
  * the sensitivity policy and measurements inside sampled Effect spans carry exemplars.
  */
 import type { Telemetry } from "@libo11y/core";
-import type { Attributes, Counter, Histogram, Meter, UpDownCounter } from "@opentelemetry/api";
+import type {
+  Attributes,
+  BatchObservableCallback,
+  BatchObservableResult,
+  Counter,
+  Histogram,
+  Meter,
+  Observable,
+  UpDownCounter,
+} from "@opentelemetry/api";
 import * as Context from "effect/Context";
 import { constVoid } from "effect/Function";
 import * as Layer from "effect/Layer";
@@ -61,30 +74,69 @@ class BridgeRegistry extends Map<string, Metadata> {
   private meterInstance: Meter | undefined;
   private provider: Telemetry["meterProvider"] | undefined;
   private readonly instruments = new Map<string, Counter | UpDownCounter | Histogram>();
-  private readonly observables = new Set<string>();
+  private readonly observableHandles = new Map<string, Observable>();
   private readonly pullOnlyKeys = new Set<string>();
   private readonly wrappedMetadata = new WeakSet<Metadata>();
   private readonly snapshotContext: Context.Context<never>;
+  private activeBatchMeter: Meter | undefined;
+  private activeBatchCallback: BatchObservableCallback | undefined;
+  private activeBatchObservables: Observable[] = [];
 
   constructor() {
     super();
     this.snapshotContext = Context.make(Metric.MetricRegistry, this);
   }
 
+  private detachBatchCallback(): void {
+    if (
+      this.activeBatchMeter !== undefined &&
+      this.activeBatchCallback !== undefined &&
+      this.activeBatchObservables.length > 0
+    ) {
+      try {
+        this.activeBatchMeter.removeBatchObservableCallback(
+          this.activeBatchCallback,
+          this.activeBatchObservables,
+        );
+      } catch {
+        // Detaching from a shut-down meter must never throw.
+      }
+    }
+    this.activeBatchMeter = undefined;
+    this.activeBatchCallback = undefined;
+    this.activeBatchObservables = [];
+  }
+
+  private syncBatchCallback(meter: Meter): void {
+    this.detachBatchCallback();
+    if (this.observableHandles.size === 0) return;
+    const observables = [...this.observableHandles.values()];
+    const callback: BatchObservableCallback = (batchResult) => {
+      this.collectAllObservables(batchResult);
+    };
+    meter.addBatchObservableCallback(callback, observables);
+    this.activeBatchMeter = meter;
+    this.activeBatchCallback = callback;
+    this.activeBatchObservables = observables;
+  }
+
   bind(provider: Telemetry["meterProvider"] | undefined): this {
     if (this.provider === provider) return this;
+    this.detachBatchCallback();
     this.provider = provider;
     this.meterInstance = undefined;
     this.instruments.clear();
-    this.observables.clear();
-    if (provider !== undefined) {
+    this.observableHandles.clear();
+    const meter = this.meter();
+    if (meter !== undefined) {
       for (const [key, metadata] of this.entries()) {
         try {
-          this.bridgeObservable(key, metadata);
+          this.bridgeObservable(key, metadata, false);
         } catch {
           // A metric that cannot be bridged still works in Effect.
         }
       }
+      this.syncBatchCallback(meter);
     }
     return this;
   }
@@ -166,52 +218,94 @@ class BridgeRegistry extends Map<string, Metadata> {
     (metadata as { hooks: Hooks }).hooks = wrapped;
   }
 
-  /**
-   * Collects snapshots for a pull callback using Effect's documented Metric.snapshotUnsafe(context)
-   * when all matching series in the registry are eligible and readable, falling back to per-entry
-   * isolation if any sibling series throws or mixes push and pull-only registrations under one id.
-   */
-  private readPullSeries(
-    id: string,
+  private observeEntry(
+    batchResult: BatchObservableResult,
     type: Metric.Metric.Type,
-    onlyPullOnly: boolean,
-  ): readonly { readonly attributes: Attributes; readonly state: unknown }[] {
-    let hasMixed = false;
-    if (onlyPullOnly) {
-      for (const [key, series] of this.entries()) {
-        if (series.id === id && series.type === type && !this.pullOnlyKeys.has(key)) {
-          hasMixed = true;
+    id: string,
+    attributes: Attributes,
+    state: unknown,
+  ): void {
+    switch (type) {
+      case "Gauge": {
+        const handle = this.observableHandles.get(`gauge:${id}`);
+        const value = (state as { readonly value?: unknown } | undefined)?.value;
+        if (handle !== undefined && value !== undefined) {
+          batchResult.observe(handle, numberOf(value), attributes);
+        }
+        return;
+      }
+      case "Counter": {
+        const counterState = state as
+          | { readonly count?: unknown; readonly incremental?: boolean }
+          | undefined;
+        if (counterState === undefined || counterState.count === undefined) return;
+        const kind: PullKind = counterState.incremental === true ? "counter-inc" : "counter-updown";
+        const handle = this.observableHandles.get(`${kind}:${id}`);
+        if (handle !== undefined) {
+          batchResult.observe(handle, numberOf(counterState.count), attributes);
+        }
+        return;
+      }
+      case "Frequency": {
+        const handle = this.observableHandles.get(`frequency:${id}`);
+        const occurrences = (state as { readonly occurrences?: ReadonlyMap<string, number> } | undefined)
+          ?.occurrences;
+        if (handle === undefined || !(occurrences instanceof Map)) return;
+        for (const [word, count] of occurrences) {
+          batchResult.observe(handle, count, { ...attributes, key: word });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Collects all bridged observable instruments in a single O(N) pass using Effect's documented
+   * Metric.snapshotUnsafe(context) when no push+pull id conflict exists and all getters succeed,
+   * falling back to a single per-entry isolated pass if any getter throws or mixes push and pull.
+   */
+  private collectAllObservables(batchResult: BatchObservableResult): void {
+    let hasMixedPushAndPull = false;
+    for (const [key, series] of this.entries()) {
+      if (series.type === "Counter") {
+        const hasPullHandle =
+          this.observableHandles.has(`counter-inc:${series.id}`) ||
+          this.observableHandles.has(`counter-updown:${series.id}`);
+        if (hasPullHandle && !this.pullOnlyKeys.has(key)) {
+          hasMixedPushAndPull = true;
+          break;
+        }
+      } else if (series.type === "Frequency") {
+        if (this.observableHandles.has(`frequency:${series.id}`) && !this.pullOnlyKeys.has(key)) {
+          hasMixedPushAndPull = true;
           break;
         }
       }
     }
-    if (!hasMixed) {
+
+    if (!hasMixedPushAndPull) {
       try {
         const snapshots = Metric.snapshotUnsafe(this.snapshotContext);
-        const out: { readonly attributes: Attributes; readonly state: unknown }[] = [];
         for (const snap of snapshots) {
-          if (snap.id !== id || snap.type !== type) continue;
-          out.push({ attributes: attributesOf(snap.attributes), state: snap.state });
+          this.observeEntry(batchResult, snap.type, snap.id, attributesOf(snap.attributes), snap.state);
         }
-        return out;
+        return;
       } catch {
         // One throwing getter must not drop healthy series; fall back to per-series isolation.
       }
     }
-    const out: { readonly attributes: Attributes; readonly state: unknown }[] = [];
+
     for (const [key, series] of this.entries()) {
-      if (series.id !== id || series.type !== type) continue;
-      if (onlyPullOnly && !this.pullOnlyKeys.has(key)) continue;
+      if (series.type !== "Gauge" && !this.pullOnlyKeys.has(key)) continue;
       try {
-        out.push({
-          attributes: attributesOf(series.attributes),
-          state: series.hooks.get(this.snapshotContext),
-        });
+        const state = series.hooks.get(this.snapshotContext);
+        this.observeEntry(batchResult, series.type, series.id, attributesOf(series.attributes), state);
       } catch {
         // A series that cannot be read is left out of this collection.
       }
     }
-    return out;
   }
 
   private registerObservable(
@@ -219,67 +313,36 @@ class BridgeRegistry extends Map<string, Metadata> {
     id: string,
     description: string | undefined,
     meter: Meter,
+    sync: boolean,
   ): void {
     const key = `${kind}:${id}`;
-    if (this.observables.has(key)) return;
-    this.observables.add(key);
+    if (this.observableHandles.has(key)) return;
     const options = description === undefined ? {} : { description };
+    let observable: Observable;
     switch (kind) {
-      case "gauge": {
-        meter.createObservableGauge(id, options).addCallback((result) => {
-          for (const entry of this.readPullSeries(id, "Gauge", false)) {
-            const state = entry.state as { readonly value?: unknown } | undefined;
-            if (state === undefined || state.value === undefined) continue;
-            result.observe(numberOf(state.value), entry.attributes);
-          }
-        });
-        return;
-      }
-      case "counter-inc": {
-        meter.createObservableCounter(id, options).addCallback((result) => {
-          for (const entry of this.readPullSeries(id, "Counter", true)) {
-            const state = entry.state as
-              | { readonly count?: unknown; readonly incremental?: boolean }
-              | undefined;
-            if (state === undefined || state.count === undefined || state.incremental !== true) continue;
-            result.observe(numberOf(state.count), entry.attributes);
-          }
-        });
-        return;
-      }
-      case "counter-updown": {
-        meter.createObservableUpDownCounter(id, options).addCallback((result) => {
-          for (const entry of this.readPullSeries(id, "Counter", true)) {
-            const state = entry.state as
-              | { readonly count?: unknown; readonly incremental?: boolean }
-              | undefined;
-            if (state === undefined || state.count === undefined || state.incremental === true) continue;
-            result.observe(numberOf(state.count), entry.attributes);
-          }
-        });
-        return;
-      }
-      case "frequency": {
-        meter.createObservableCounter(id, options).addCallback((result) => {
-          for (const entry of this.readPullSeries(id, "Frequency", true)) {
-            const state = entry.state as { readonly occurrences?: ReadonlyMap<string, number> } | undefined;
-            if (state === undefined || !(state.occurrences instanceof Map)) continue;
-            for (const [word, count] of state.occurrences) {
-              result.observe(count, { ...entry.attributes, key: word });
-            }
-          }
-        });
-        return;
-      }
+      case "gauge":
+        observable = meter.createObservableGauge(id, options);
+        break;
+      case "counter-inc":
+      case "frequency":
+        observable = meter.createObservableCounter(id, options);
+        break;
+      case "counter-updown":
+        observable = meter.createObservableUpDownCounter(id, options);
+        break;
+    }
+    this.observableHandles.set(key, observable);
+    if (sync) {
+      this.syncBatchCallback(meter);
     }
   }
 
-  private bridgeObservable(key: string, metadata: Metadata): void {
+  private bridgeObservable(key: string, metadata: Metadata, sync: boolean): void {
     const meter = this.meter();
     if (meter === undefined) return;
     const pullOnly = this.pullOnlyKeys.has(key);
     if (metadata.type === "Gauge") {
-      this.registerObservable("gauge", metadata.id, metadata.description, meter);
+      this.registerObservable("gauge", metadata.id, metadata.description, meter, sync);
       return;
     }
     if (!pullOnly) return;
@@ -292,11 +355,12 @@ class BridgeRegistry extends Map<string, Metadata> {
         metadata.id,
         metadata.description,
         meter,
+        sync,
       );
       return;
     }
     if (metadata.type === "Frequency") {
-      this.registerObservable("frequency", metadata.id, metadata.description, meter);
+      this.registerObservable("frequency", metadata.id, metadata.description, meter, sync);
     }
   }
 
@@ -306,11 +370,11 @@ class BridgeRegistry extends Map<string, Metadata> {
     const attrs = attributesOf(metadata.attributes);
     if (metadata.type === "Gauge") {
       const meter = this.meter();
-      if (meter !== undefined) this.registerObservable("gauge", id, description, meter);
+      if (meter !== undefined) this.registerObservable("gauge", id, description, meter, true);
       return;
     }
     if (pullOnly) {
-      this.bridgeObservable(key, metadata);
+      this.bridgeObservable(key, metadata, true);
       return;
     }
     switch (metadata.type) {

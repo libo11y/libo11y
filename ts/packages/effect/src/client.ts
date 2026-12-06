@@ -31,13 +31,16 @@ import {
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as References from "effect/References";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
+import * as Tracer from "effect/Tracer";
 import * as Version from "effect/Version";
 import { makeDynamicLogger } from "./logger.ts";
 import { dynamicMetricsLayer } from "./metrics.ts";
@@ -319,6 +322,7 @@ function makeGatedFetch(
   options: HttpClientLayerOptions,
   browserDefaultRedirect: RedirectMode | undefined,
   fallbackFetch: typeof fetch | undefined,
+  requestTracerDisabled: boolean,
 ): typeof fetch {
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const predicates: GatePredicates = {
@@ -334,23 +338,29 @@ function makeGatedFetch(
     const requestObj = input instanceof Request ? input : undefined;
     const rawUrl =
       requestObj !== undefined ? requestObj.url : input instanceof URL ? input.href : String(input);
-    const url = parseUrlSafe(rawUrl);
-    if (url === undefined) {
-      return baseFetch(input, init);
-    }
-
-    const runtime: ClientRuntime =
-      options.runtime ?? propagation?.runtime ?? (telemetry === undefined ? "browser" : "server");
-
     const stripFields = carrierHeaderNames(telemetry, options.propagatorFields);
     const headers = new Headers(init?.headers ?? requestObj?.headers);
     for (const name of stripFields) {
       headers.delete(name);
     }
 
+    const url = parseUrlSafe(rawUrl);
+    if (url === undefined) {
+      return baseFetch(input, { ...init, headers });
+    }
+
+    const runtime: ClientRuntime =
+      options.runtime ?? propagation?.runtime ?? (telemetry === undefined ? "browser" : "server");
+
+    const currentFiber = Fiber.getCurrent();
+    const tracerDisabled =
+      requestTracerDisabled ||
+      (currentFiber !== undefined &&
+        (!currentFiber.getRef(References.TracerEnabled) || currentFiber.getRef(Tracer.DisablePropagation)));
+
     const activeCtx = activeInjectionContext();
     let injected = false;
-    if (canPropagate(telemetry, propagation, url, predicates) && telemetry !== undefined) {
+    if (!tracerDisabled && canPropagate(telemetry, propagation, url, predicates) && telemetry !== undefined) {
       try {
         telemetry.propagator.inject(activeCtx, headers, HEADERS_SETTER);
         injected = true;
@@ -373,6 +383,7 @@ function makeGatedFetch(
       injected &&
       (effectiveRedirect === undefined || effectiveRedirect === "follow")
     ) {
+      const seenStripFields = new Set(stripFields);
       let currentUrl = url;
       let currentMethod = (init?.method ?? requestObj?.method ?? "GET").toUpperCase();
       let currentBody: RequestInit["body"] | undefined =
@@ -442,13 +453,16 @@ function makeGatedFetch(
         const hopPropagation = getPropagationConfig(hopTelemetry);
         const hopStripFields = carrierHeaderNames(hopTelemetry, options.propagatorFields);
         for (const name of hopStripFields) {
+          seenStripFields.add(name);
+        }
+        for (const name of seenStripFields) {
           nextHeaders.delete(name);
         }
         if (canPropagate(hopTelemetry, hopPropagation, nextUrl, predicates) && hopTelemetry !== undefined) {
           try {
             hopTelemetry.propagator.inject(activeCtx, nextHeaders, HEADERS_SETTER);
           } catch {
-            for (const name of hopStripFields) {
+            for (const name of seenStripFields) {
               nextHeaders.delete(name);
             }
           }
@@ -484,20 +498,31 @@ function buildHttpClientLayer(
       const baseClient = yield* HttpClient.HttpClient;
       const buildContext = yield* Effect.context<never>();
       const buildTimeFetch = Context.getOrUndefined(buildContext, FetchHttpClient.Fetch);
-      return HttpClient.transformResponse(baseClient, (effect) =>
-        Effect.withFiber((fiber) => {
-          const explicitFiberFetch = Context.getOrUndefined(fiber.context, FetchHttpClient.Fetch);
-          const gated = makeGatedFetch(
-            telemetryOrRef,
-            options,
-            browserDefaultRedirect,
-            explicitFiberFetch ?? buildTimeFetch,
-          );
-          return effect.pipe(
-            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            Effect.provideService(FetchHttpClient.Fetch, gated),
-          );
-        }),
+      return HttpClient.makeWith(
+        (requestEffect) =>
+          Effect.flatMap(requestEffect, (request) =>
+            Effect.withFiber((fiber) => {
+              const tracerDisabled =
+                !fiber.getRef(References.TracerEnabled) ||
+                fiber.getRef(Tracer.DisablePropagation) ||
+                fiber.getRef(HttpClient.TracerDisabledWhen)(request);
+              const explicitFiberFetch = Context.getOrUndefined(fiber.context, FetchHttpClient.Fetch);
+              const gated = makeGatedFetch(
+                telemetryOrRef,
+                options,
+                browserDefaultRedirect,
+                explicitFiberFetch ?? buildTimeFetch,
+                tracerDisabled,
+              );
+              return baseClient
+                .execute(request)
+                .pipe(
+                  Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+                  Effect.provideService(FetchHttpClient.Fetch, gated),
+                );
+            }),
+          ),
+        Effect.succeed as HttpClient.HttpClient.Preprocess<never, never>,
       );
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer));
