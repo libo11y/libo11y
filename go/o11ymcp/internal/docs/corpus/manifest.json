@@ -277,8 +277,8 @@
       "path": "docs/DESIGN.md",
       "title": "libo11y design contract",
       "category": "docs",
-      "sha256": "adeb3ed0af601559c84797762bc359dfff834a42b47f412400260161fb8e9bb8",
-      "bytes": 25905
+      "sha256": "43726f9d2f6b7a353746141b3f07109bd09bc39842ca074768f5f3b970bfad0b",
+      "bytes": 26527
     },
     {
       "path": "docs/PARITY.md",
@@ -445,8 +445,8 @@
       "path": "ts/packages/effect/README.md",
       "title": "@libo11y/effect",
       "category": "readme",
-      "sha256": "149516e31fc8c07de1aa5b6a09ad9b5e2f5467b3ea04836961f7a0af6743fd0a",
-      "bytes": 8516
+      "sha256": "e6db45a50c1bae4f1d8ae9eca4ce13d77d6629f20618d20918a080fd35c83684",
+      "bytes": 8874
     },
     {
       "path": "ts/packages/mcp/README.md",
@@ -557,8 +557,8 @@
       "path": "ts/packages/workers/README.md",
       "title": "@libo11y/workers",
       "category": "readme",
-      "sha256": "960eed5b36b08f0b85d068fe82db20a3fa3c65b757f5c1c135b8c8ba63119ea4",
-      "bytes": 11512
+      "sha256": "47d4d9a684e9a48eddb07856a752e2c9bf2b945accf0cd588af84682ad93acb3",
+      "bytes": 11912
     },
     {
       "path": "zig/README.md",

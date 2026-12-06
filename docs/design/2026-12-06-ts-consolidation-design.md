@@ -1158,9 +1158,10 @@ Two focused changes only, requiring zero edits to the parent `go/` module:
      when per-request RED metrics are enabled, overridable, while `queue`/`scheduled` and plain
      `setup()` flush changed metrics within the event), warn that calling `setup()` with
      `instrumentServe` without setting an explicit `metricsFlushIntervalMillis` sends one metrics
-     POST per HTTP request, note that `DELTA` snapshots with observables and time-varying cumulative
-     gauges change on every collection and export once per event, and document that failed `DELTA`
-     exports cannot be re-collected; isolate `service.instance.id` reuses existing rules (random
+     POST per HTTP request, distinguish collection eligibility (throttled `fetch` returns before
+     collection) from export eligibility (non-empty `DELTA` snapshots always export on eligible
+     collections; `CUMULATIVE` snapshots including observables export only when values or pending
+     exemplars changed), and document that failed `DELTA` exports cannot be re-collected; isolate `service.instance.id` reuses existing rules (random
      UUIDv4 fallback when no pod identity); cumulative series reset per isolate (reconciliation
      sums per-instance series rather than relying on `increase()`/`rate()` across cold starts).
    - Add section **OTLP export guarantees and retry**: standard retryable status codes,
@@ -1334,9 +1335,9 @@ with rounds and scores recorded in the PR description.
 ### Release order
 
 0. **Spec release (`spec/v1.5.0`):** before tagging any package that stamps
-   `https://schemas.o11y.ing/libo11y/1.5.0`, tag `spec/v1.5.0` per `docs/SPEC.md` so the schema
-   file is published at `https://schemas.o11y.ing/libo11y/1.5.0` and verify `make schema-published`
-   returns HTTP 200.
+   `https://schemas.o11y.ing/libo11y/1.5.0`, publish `spec/schemas/1.5.0` to the schema host
+   repository per `docs/SPEC.md`, run `make schema-published` to verify a byte-for-byte match at
+   `https://schemas.o11y.ing/libo11y/1.5.0`, and then tag `spec/v1.5.0`.
 1. **Gateway release (`go/o11yrum/v0.9.0`):** bump `O11YRUM_RELEASE_VERSION`,
    `scripts/o11yrum-release-check.sh`, `go/o11yrum/CHANGELOG.md`; verify `GOWORK=off`,
    `make o11yrum-release-check`, `make o11yrum-image`; merge, tag `go/o11yrum/v0.9.0`, wait for

@@ -4493,15 +4493,20 @@ rules:
    - **Warning**: calling plain `setup()` together with `instrumentServe`
      without setting an explicit `metricsFlushIntervalMillis` flushes changed
      HTTP metrics on every request, sending one metrics POST per HTTP request.
-   - **Delta temporality and time-varying instruments**: on any eligible flush
-     (when `metricsFlushIntervalMillis: 0` or on a forced `queue` or
-     `scheduled` flush), `DELTA` snapshots (under `delta` or `lowmemory`
-     temporality preferences) with data points, as well as observables and
-     time-varying cumulative gauges, change on every collection and export once
-     per event. Under a throttled `fetch` handler (`metricsFlushIntervalMillis
-     > 0`), the throttle returns before collection, so these instruments follow
-     the configured batching window and measurements recorded before the next
-     eligible flush can be lost if the isolate is evicted. Because collecting a
+   - **Collection vs. export eligibility (delta and time-varying instruments)**:
+     collection is eligible when `metricsFlushIntervalMillis` is `0`, when the
+     configured interval has elapsed (`due()`), or on a forced `queue` or
+     `scheduled` flush; under a throttled `fetch` handler
+     (`metricsFlushIntervalMillis > 0`), the throttle returns before collection,
+     so all instruments (including `DELTA` and observables) follow the
+     configured batching window and measurements recorded before the next
+     eligible collection can be lost if the isolate is evicted. Once a snapshot
+     is collected, export eligibility depends on temporality: any `DELTA`
+     snapshot (under `delta` or `lowmemory`) with data points always exports on
+     that eligible collection, whereas a `CUMULATIVE` snapshot exports only when
+     collected values (including changing cumulative observables/gauges) or
+     pending exemplars differ from the last confirmed or dispatched snapshot (an
+     unchanged cumulative observable is suppressed). Because collecting a
      `DELTA` snapshot drains the accumulator, a failed `DELTA` export cannot be
      re-collected on a later flush and is reported as dropped.
 3. **Isolate `service.instance.id`**: isolate runtimes reuse the existing
@@ -4517,12 +4522,15 @@ rules:
 OTLP/HTTP exporters follow a shared export and retry contract while preserving
 runtime compatibility profiles where host physics differ:
 
-- **Retryable status codes**: as the OTLP-spec baseline, HTTP `429`, `502`,
-  `503`, and `504` (plus transient network errors) are retryable, while
-  non-retryable `4xx` responses fail immediately. Browser and mobile transports
-  also retry `408` (Request Timeout) and may persist failed batches to an
-  offline queue. Upstream native SDKs may follow their own OTLP-spec
-  classifiers; any deviation is recorded in [PARITY.md](PARITY.md).
+- **Retryable status codes**: the OTLP/HTTP specification lists HTTP `408`,
+  `429`, `502`, `503`, and `504` (plus transient network errors) as retryable,
+  while other `4xx` responses fail immediately. Browser and mobile transports
+  retry all five codes (`408`, `429`, `502`, `503`, `504`) and may persist
+  failed batches to an offline queue. As a compatibility choice matching
+  upstream `@opentelemetry/otlp-exporter-base` and Go's `otlptracehttp`,
+  TypeScript `@libo11y/server` (and `@libo11y/workers`) omits `408` and retries
+  `429`, `502`, `503`, and `504`. Other upstream native SDKs follow their own
+  OTLP-spec classifiers; any deviation is recorded in [PARITY.md](PARITY.md).
 - **`Retry-After` handling**: retryable responses carrying a `Retry-After`
   header (delta-seconds or HTTP-date) adjust the next retry delay according to
   the runtime's profile (strict RFC 9110 parsing on browser, mobile, and edge
@@ -11222,9 +11230,17 @@ npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
 The package first ships in `ts/v0.8.0`. Until its first npm publish,
-install it from the tarball on the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0):
-`npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz`.
+install it from the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+together with the matching `0.8.0` dependency tarballs (and pin them in
+`package.json` `overrides`, alongside your chosen `0.8.0` platform tarball):
+
+```sh
+npm install \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz \
+  effect @effect/opentelemetry
+```
 
 `effect` and `@effect/opentelemetry` (both `^4.2.0`) and
 `@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
@@ -14503,9 +14519,17 @@ npm install @libo11y/workers
 ```
 
 The package first ships in `ts/v0.8.0`. Until its first npm publish,
-install it from the tarball on the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0):
-`npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz`.
+install it from the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+together with the matching `0.8.0` dependency tarballs (and pin them in
+`package.json` `overrides`, because `0.8.0` is not on npm):
+
+```sh
+npm install \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
+  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
+```
 
 `@opentelemetry/api` is a peer dependency. npm 7 and later and Bun install
 it automatically. If your application already depends on it, use a version

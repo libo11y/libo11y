@@ -445,6 +445,10 @@ func TestVectorsDetachedCarrier(t *testing.T) {
 			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,a=2,===,b=3"}}.Encode(),
 		},
 		{
+			name: "duplicate baggage key recovery keeps first raw segment matching canonical winner",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,b=2,a=%31,==="}}.Encode(),
+		},
+		{
 			name: "all-invalid baggage dropped keeping traceparent and tracestate",
 			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&baggage=%3D%3D%3D",
 		},

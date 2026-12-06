@@ -277,6 +277,19 @@
       "want_trace_flags": 1
     },
     {
+      "name": "duplicate baggage key recovery keeps first raw segment matching canonical winner",
+      "in": "traceparent=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01&baggage=a%3D1%2Cb%3D2%2Ca%3D%2531%2C%3D%3D%3D",
+      "want_error": false,
+      "want_zero": false,
+      "want_text": "baggage=a%3D1%2Cb%3D2&traceparent=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      "want_traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      "want_tracestate": "",
+      "want_baggage": "a=1,b=2",
+      "want_trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "want_span_id": "b7ad6b7169203331",
+      "want_trace_flags": 1
+    },
+    {
       "name": "all-invalid baggage dropped keeping traceparent and tracestate",
       "in": "traceparent=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01&tracestate=vendor%3Dabc&baggage=%3D%3D%3D",
       "want_error": false,

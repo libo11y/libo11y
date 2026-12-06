@@ -154,10 +154,10 @@ func TestSpecReleaseMatchesManifest(t *testing.T) {
 	}
 }
 
-// versionRef matches a version pinned in an install line or note: a Go
-// module query (@v1.2.3), a container or Maven tag (:1.2.3), a git ref
-// (#zig/v1.2.3) or an archive name (-v1.2.3.tar.gz).
-var versionRef = regexp.MustCompile(`(?:@v|:|#[a-z/]+/v|-v)(\d+\.\d+\.\d+)`)
+// versionRef matches a version pinned in an install line or note: a Go or npm
+// module query (@v1.2.3 or @1.2.3), a container or Maven tag (:1.2.3), a git
+// ref (#zig/v1.2.3), or an archive name (-v1.2.3.tar.gz / -1.2.3.tgz).
+var versionRef = regexp.MustCompile(`(?:@v?|:|#[a-z/]+/v|-v)(\d+\.\d+\.\d+)`)
 
 func TestPackagesMatchFamilyRelease(t *testing.T) {
 	ids := map[string]bool{}

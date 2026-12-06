@@ -167,13 +167,16 @@ The rules the cases pin down:
 - When `baggage` parses cleanly under W3C baggage rules, parsing preserves the
   original `baggage` text verbatim (including clean duplicate keys such as
   `a=1,a=2`). When W3C baggage parsing reports an error (for example a
-  malformed member or a member/size limit breach), the recovery path skips
-  malformed members while keeping valid members in original order (retaining
-  the last valid member for duplicate keys), stops at 64 members, and drops
-  baggage over 8192 bytes whole while keeping valid `traceparent` and
-  `tracestate`.
+  malformed member or a member/size limit breach), the recovery path walks the
+  raw comma-separated segments left to right, skipping malformed members and
+  keeping the first raw segment whose canonical member equals the W3C parsed
+  winner for its key (at most once per key, in the order those winning segments
+  first appeared; for example `a=1,b=2,a=%31,===` recovers `a=1,b=2`), stops at
+  64 members, and drops baggage over 8192 bytes whole while keeping valid
+  `traceparent` and `tracestate`.
 - Parsing re-canonicalizes the surviving `traceparent`, `tracestate`, and
-  query encoding and re-applies the 32 KiB bound.
+  query encoding and re-applies the 32 KiB bound using the same drop order as
+  encoding (`tracestate` first, then `baggage`).
 
 ### `rum-view-summary-metrics.json`
 
