@@ -13,7 +13,7 @@ everything else the telemetry exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
-The package first ships in `ts/v0.8.0` and is published on npm at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
 (and attached as a tarball to the
 [`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
 
