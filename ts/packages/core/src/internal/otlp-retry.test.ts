@@ -76,6 +76,18 @@ test("parseRetryAfter supports both strict-rfc9110 and upstream-lenient modes", 
   assert.equal(parseRetryAfter("Wednesday, 25-Nov-26 12:00:30 GMT", NOW, "strict-rfc9110"), 30_000);
   assert.equal(parseRetryAfter("Wed Nov 25 12:00:30 2026", NOW, "strict-rfc9110"), 30_000);
   assert.equal(parseRetryAfter("Sun Nov  6 08:49:37 1994", NOW, "strict-rfc9110"), 0);
+  // RFC 9110 Section 5.6.7 50-year rollover compares the full UTC timestamp, not just year.
+  const jan1_2024 = Date.UTC(2024, 0, 1, 0, 0, 0);
+  assert.equal(parseRetryAfter("Tuesday, 31-Dec-74 00:00:00 GMT", jan1_2024, "strict-rfc9110"), 0);
+  assert.equal(
+    parseRetryAfter("Monday, 01-Jan-74 00:00:00 GMT", jan1_2024, "strict-rfc9110"),
+    Date.UTC(2074, 0, 1, 0, 0, 0) - jan1_2024,
+  );
+  assert.equal(parseRetryAfter("Monday, 01-Jan-74 00:00:01 GMT", jan1_2024, "strict-rfc9110"), 0);
+  assert.equal(
+    parseRetryAfter("Saturday, 01-Jan-00 00:00:00 GMT", Date.UTC(1999, 11, 31, 23, 59, 59), "strict-rfc9110"),
+    1000,
+  );
   for (const bad of [
     "",
     "  ",

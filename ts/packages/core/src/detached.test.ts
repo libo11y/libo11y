@@ -392,11 +392,12 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
   const T = "0af7651916cd43dd8448eb211c80319c";
   const S = "b7ad6b7169203331";
 
-  // Strict v00 traceparent rejects flags >= 04, extra fields, ff version, uppercase hex, whitespace.
+  // Strict v00 traceparent rejects flags >= 04, non-empty extra fields, ff version, uppercase hex, whitespace.
   for (const bad of [
     `traceparent=00-${T}-${S}-ff`,
     `traceparent=00-${T}-${S}-04`,
     `traceparent=00-${T}-${S}-01-ff`,
+    `traceparent=00-${T}-${S}-01--`,
     `traceparent=ff-${T}-${S}-01`,
     `traceparent=+00-${T}-${S}-01`,
     `traceparent=00-${T}-${S}-01+`,
@@ -411,9 +412,11 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
     );
   }
 
-  // v00 accepts flags 00..03; future versions 01..fe allow extra fields and mask flags to & 0x03.
+  // v00 accepts flags 00..03 and an exact trailing "-" (empty 5th field, matching Go strings.Cut);
+  // future versions 01..fe allow extra fields and mask flags to & 0x03.
   assert.equal(parseCarrierStrict(`traceparent=00-${T}-${S}-02`).traceparent, `00-${T}-${S}-02`);
   assert.equal(parseCarrierStrict(`traceparent=00-${T}-${S}-03`).traceparent, `00-${T}-${S}-03`);
+  assert.equal(parseCarrierStrict(`traceparent=00-${T}-${S}-01-`).traceparent, `00-${T}-${S}-01`);
   assert.equal(parseCarrierStrict(`traceparent=01-${T}-${S}-ff-xyz`).traceparent, `00-${T}-${S}-03`);
   assert.equal(parseCarrierStrict(`traceparent=01-${T}-${S}-04-xyz`).traceparent, `00-${T}-${S}-00`);
 
@@ -439,15 +442,55 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
   assert.equal(carrierSpanContext(longTsCarrier)?.traceState?.serialize(), ts615);
   assert.equal(carrierSpanContext(longTsCarrier)?.traceState?.get("v2"), "c".repeat(150));
 
-  // Tracestate is all-or-nothing: any invalid member or duplicate key drops the entire tracestate.
+  // FullTraceState.set on a 32-entry tracestate prepends the new key and drops the rightmost entry.
+  const ts32Raw = Array.from({ length: 32 }, (_, i) => `k${String(i).padStart(2, "0")}=v`).join(",");
+  const ts32Carrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&tracestate=${encodeURIComponent(ts32Raw)}`,
+  );
+  const ts32 = carrierSpanContext(ts32Carrier)?.traceState;
+  assert.ok(ts32 !== undefined);
+  const ts33 = ts32.set("newk", "nv");
+  const ts33Parts = ts33.serialize().split(",");
+  assert.equal(ts33Parts.length, 32);
+  assert.equal(ts33Parts[0], "newk=nv");
+  assert.equal(ts33Parts[31], "k30=v");
+  assert.equal(ts33.get("k31"), undefined);
+
+  // Tracestate is all-or-nothing: invalid members, duplicate keys, or whitespace-only members drop all.
   const badMemberTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2CBAD+KEY%3D2`);
   assert.equal(badMemberTs.tracestate, undefined);
   const dupKeyTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2Ca%3D2`);
   assert.equal(dupKeyTs.tracestate, undefined);
+  for (const wsTs of ["a=1, ,b=2", "a=1, ", "a=1,\t,b=2"]) {
+    const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=${encodeURIComponent(wsTs)}`);
+    assert.equal(c.tracestate, undefined, wsTs);
+  }
 
-  // Baggage rejects malformed percent-escapes in properties.
+  // Baggage rejects malformed percent-escapes and whitespace-only property segments.
   const badPropPct = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D1%3Bbad%3D%25zz%2Cb%3D2`);
   assert.equal(badPropPct.baggage, "b=2");
+  const wsProp = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent("a=1; ,b=2")}`);
+  assert.equal(wsProp.baggage, "b=2");
+
+  // Baggage canonical identity preserves raw non-empty property text verbatim (matching Go Member.String()).
+  for (const [input, want] of [
+    ["a=1;p=1,a=1;p=%31,!!", "a=1;p=%31"],
+    ["a=1;p=%31,b=2,a=1;p=1,broken", "b=2,a=1;p=1"],
+    ["a=1;p=x ,a=1;p=x,!!", "a=1;p=x"],
+    ["a=1;p=x,a=1; p=x,!!", "a=1; p=x"],
+    ["a=1;p=1;q=2,a=1;p=1;;q=2,!!", "a=1;p=1;q=2"],
+  ] as const) {
+    const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(input)}`);
+    assert.equal(c.baggage, want, input);
+  }
+
+  // Property containing many %FF escapes keeps raw 3-byte %FF byte accounting (not 9-byte %EF%BF%BD).
+  const bigPropBag = `a=1;p=${"%FF".repeat(2700)},b=2`;
+  assert.equal(bigPropBag.length, 8110);
+  const bigPropCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(bigPropBag)}`,
+  );
+  assert.equal(bigPropCarrier.baggage, bigPropBag);
 
   // Baggage preserves invalid UTF-8 percent-escapes (decoded to U+FFFD on restore, matching Go).
   const invalidUtf8 = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D%25FF%2Cb%3D2`);

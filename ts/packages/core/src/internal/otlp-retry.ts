@@ -78,6 +78,32 @@ function buildStrictUtcMillis(
   return Date.UTC(year, monthIndex, day, hour, minute, second);
 }
 
+function compareUtcTimestamp(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  refYear: number,
+  refMonthIndex: number,
+  refDay: number,
+  refHour: number,
+  refMinute: number,
+  refSecond: number,
+  refMillisecond: number,
+): number {
+  return (
+    year - refYear ||
+    monthIndex - refMonthIndex ||
+    day - refDay ||
+    hour - refHour ||
+    minute - refMinute ||
+    second - refSecond ||
+    -refMillisecond
+  );
+}
+
 function parseStrictRfc9110Date(value: string, now: number): number | undefined {
   let m = IMF_FIXDATE.exec(value);
   if (m !== null) {
@@ -92,13 +118,64 @@ function parseStrictRfc9110Date(value: string, now: number): number | undefined 
   }
   m = RFC850_DATE.exec(value);
   if (m !== null) {
+    const monthName = m[2] as string;
+    const monthIndex = MONTH_INDEX[monthName];
+    if (monthIndex === undefined) return undefined;
+    const day = Number(m[1]);
     const twoDigit = Number(m[3]);
-    const nowYear = new Date(now).getUTCFullYear();
+    const hour = Number(m[4]);
+    const minute = Number(m[5]);
+    const second = Number(m[6]);
+    const nowDate = new Date(now);
+    const nowYear = nowDate.getUTCFullYear();
+    const limitYear = nowYear + 50;
+    const limitMonth = nowDate.getUTCMonth();
+    const limitDay = nowDate.getUTCDate();
+    const limitHour = nowDate.getUTCHours();
+    const limitMinute = nowDate.getUTCMinutes();
+    const limitSecond = nowDate.getUTCSeconds();
+    const limitMs = nowDate.getUTCMilliseconds();
     const century = Math.floor(nowYear / 100) * 100;
     let year = century + twoDigit;
-    if (year - nowYear > 50) year -= 100;
-    else if (nowYear - year > 50) year += 100;
-    return buildStrictUtcMillis(year, m[2] as string, Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]));
+    // RFC 9110 Section 5.6.7: compare the full timestamp against now + 50 years.
+    if (
+      compareUtcTimestamp(
+        year + 100,
+        monthIndex,
+        day,
+        hour,
+        minute,
+        second,
+        limitYear,
+        limitMonth,
+        limitDay,
+        limitHour,
+        limitMinute,
+        limitSecond,
+        limitMs,
+      ) <= 0
+    ) {
+      year += 100;
+    } else if (
+      compareUtcTimestamp(
+        year,
+        monthIndex,
+        day,
+        hour,
+        minute,
+        second,
+        limitYear,
+        limitMonth,
+        limitDay,
+        limitHour,
+        limitMinute,
+        limitSecond,
+        limitMs,
+      ) > 0
+    ) {
+      year -= 100;
+    }
+    return buildStrictUtcMillis(year, monthName, day, hour, minute, second);
   }
   m = ASCTIME_DATE.exec(value);
   if (m !== null) {

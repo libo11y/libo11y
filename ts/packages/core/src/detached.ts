@@ -97,8 +97,10 @@ function parseTraceStateEntries(raw: string | undefined): [string, string][] | u
   const entries: [string, string][] = [];
   const seen = new Set<string>();
   for (const seg of raw.split(",")) {
+    // Match Go trace.ParseTraceState: skip only exact empty segments (""), not whitespace-only ones.
+    if (seg === "") continue;
     const trimmed = seg.replace(/^[ \t]+|[ \t]+$/g, "");
-    if (trimmed === "") continue;
+    if (trimmed === "") return undefined;
     const eq = trimmed.indexOf("=");
     if (eq <= 0) return undefined;
     const key = trimmed.slice(0, eq);
@@ -123,8 +125,7 @@ class FullTraceState implements TraceState {
   set(key: string, value: string): TraceState {
     if (!isValidTraceStateKey(key) || !isValidTraceStateValue(value)) return this;
     const rest = this.entries.filter(([k]) => k !== key);
-    if (rest.length >= MAX_TRACESTATE_MEMBERS) return this;
-    return new FullTraceState([[key, value], ...rest]);
+    return new FullTraceState([[key, value], ...rest.slice(0, MAX_TRACESTATE_MEMBERS - 1)]);
   }
 
   unset(key: string): TraceState {
@@ -163,7 +164,11 @@ function parseTraceparent(
   const flagsHex = parts[3] as string;
 
   if (!HEX_2.test(version) || version === "ff") return undefined;
-  if (version === "00" && parts.length !== 4) return undefined;
+  // Match Go propagation.TraceContext.extract (strings.Cut): v00 rejects non-empty extra fields
+  // while accepting an exact trailing "-" with an empty 5th field.
+  if (version === "00" && !(parts.length === 4 || (parts.length === 5 && parts[4] === ""))) {
+    return undefined;
+  }
   if (!HEX_32.test(traceId) || traceId === ALL_ZERO_32) return undefined;
   if (!HEX_16.test(spanId) || spanId === ALL_ZERO_16) return undefined;
   if (!HEX_2.test(flagsHex)) return undefined;
@@ -372,7 +377,7 @@ interface ParsedBaggageMember {
   readonly key: string;
   readonly decodedValue: string;
   readonly metadataRaw: string | undefined;
-  /** Canonical identity matching Go's baggage.Member.String() (decoded value + decoded properties). */
+  /** Canonical identity matching Go's baggage.Member.String() (re-encoded value + normalized raw properties). */
   readonly canonical: string;
   readonly canonicalBytes: number;
 }
@@ -419,31 +424,33 @@ function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined 
   if (propsRaw !== undefined) {
     const propParts = propsRaw.split(";");
     const cleanProps: string[] = [];
-    const canonicalPropParts: string[] = [];
+    const rawProps: string[] = [];
     for (const p of propParts) {
+      // Match Go otel/baggage normalizeMetadata: skip only exact empty segments (""),
+      // never whitespace-only segments like " ".
+      if (p === "") continue;
       const trimmed = p.trim();
-      // Go otel/baggage skips empty property segments (e.g. trailing ";").
-      if (trimmed === "") continue;
+      if (trimmed === "") return undefined;
       const peq = trimmed.indexOf("=");
       if (peq < 0) {
         if (!BAGGAGE_TOKEN.test(trimmed)) return undefined;
         cleanProps.push(trimmed);
-        canonicalPropParts.push(trimmed);
       } else {
         const pk = trimmed.slice(0, peq).trim();
         const pv = trimmed.slice(peq + 1).trim();
         if (pk === "" || !BAGGAGE_TOKEN.test(pk)) return undefined;
         if (!isValidBaggageOctets(pv)) return undefined;
         // Validate percent-escapes in property values too (Go rejects malformed %zz in properties).
-        const decodedPv = goPathUnescape(pv);
-        if (decodedPv === undefined) return undefined;
+        if (goPathUnescape(pv) === undefined) return undefined;
         cleanProps.push(`${pk}=${pv}`);
-        canonicalPropParts.push(`${pk}=${encodeBaggageValue(decodedPv)}`);
       }
+      // Preserve raw non-empty property text verbatim (no trimming or percent re-encoding)
+      // to match Go v1.47 otel/baggage Member.String() identity and byte accounting.
+      rawProps.push(p);
     }
-    if (cleanProps.length > 0) {
+    if (rawProps.length > 0) {
       metadataRaw = cleanProps.join(";");
-      canonicalProps = `;${canonicalPropParts.join(";")}`;
+      canonicalProps = `;${rawProps.join(";")}`;
     }
   }
 
