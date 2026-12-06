@@ -16,6 +16,7 @@ export type O11yErrorCode =
   | "UNSUPPORTED_PROTOCOL"
   | "UNSUPPORTED_PROPAGATOR"
   | "INVALID_OPTION"
+  | "INVALID_CARRIER"
   | "EXPORTER";
 
 /** An error from libo11y setup or configuration. */
@@ -228,4 +229,9 @@ export function invalidOptionError(
 /** Go's "o11y: building <span exporter|metric reader|log exporter>: %w". */
 export function exporterError(kind: ExporterKind, cause: unknown): O11yError {
   return new O11yError("EXPORTER", `o11y: building ${kind}: ${causeText(cause)}`, { cause });
+}
+
+/** Go ErrInvalidCarrier wrapped with detail. */
+export function invalidCarrierError(detail: string): O11yError {
+  return new O11yError("INVALID_CARRIER", `o11y: invalid carrier: ${detail}`);
 }

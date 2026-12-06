@@ -4,7 +4,6 @@
  * attributes, resolving the tracer, meter and propagator from a Telemetry or the globals, and
  * reporting a failure of the instrumentation itself.
  */
-import type { Telemetry } from "@libo11y/core";
 import {
   type Attributes,
   type Histogram,
@@ -19,9 +18,13 @@ import {
   trace,
 } from "@opentelemetry/api";
 import { globalErrorHandler } from "@opentelemetry/core";
-import { VERSION } from "./version.ts";
+import type { Telemetry } from "../telemetry.ts";
+import { VERSION } from "../version.ts";
 
-/** The instrumentation scope of the HTTP spans and metrics. */
+/**
+ * The instrumentation scope of the HTTP spans and metrics. Kept as "@libo11y/server" after moving
+ * to @libo11y/core/edge so wire scope name and version stay unchanged across dashboards and queries.
+ */
 export const SCOPE = "@libo11y/server";
 
 /** The stable HTTP semconv duration buckets, in seconds, which otelhttp also uses. */

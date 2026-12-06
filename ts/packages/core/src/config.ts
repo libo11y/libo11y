@@ -225,7 +225,7 @@ export function resolveConfig(options: TelemetryOptions, ambient: Env): Resolved
   }
 
   const endpoint = (name: string): string | undefined => {
-    const raw = env[name] ?? "";
+    const raw = envString(env, name);
     return raw === "" ? undefined : sanitizeEndpoint(raw);
   };
 

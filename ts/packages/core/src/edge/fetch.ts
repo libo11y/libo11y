@@ -3,7 +3,6 @@
  * It wraps a fetch function and returns a new one; it never patches globalThis.fetch, and it works
  * on Bun, whose fetch publishes none of the undici diagnostics channels Node's instrumentation reads.
  */
-import type { Telemetry } from "@libo11y/core";
 import {
   type Attributes,
   type Context,
@@ -16,6 +15,7 @@ import {
   type TextMapPropagator,
   trace,
 } from "@opentelemetry/api";
+import type { Telemetry } from "../telemetry.ts";
 import {
   asException,
   HEADERS_SETTER,

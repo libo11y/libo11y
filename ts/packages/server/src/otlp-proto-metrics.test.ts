@@ -5,7 +5,8 @@ import { decodeOtlpProtobuf, normalizeOtlp } from "@libo11y/test";
 import { ROOT_CONTEXT, trace, ValueType } from "@opentelemetry/api";
 import { ProtobufMetricsSerializer } from "@opentelemetry/otlp-transformer";
 import { AggregationType, type DataPoint } from "@opentelemetry/sdk-metrics";
-import { encodeMetricsRequest, OtlpProtobufMetricsSerializer } from "./otlp-proto-metrics.ts";
+import { encodeMetricsRequest } from "../../core/src/edge/otlp-proto-metrics.ts";
+import { OtlpProtobufMetricsSerializer } from "./edge.ts";
 import { type MetricsRig, metricsRig } from "./test-support/metrics.ts";
 
 async function withRig(fn: (rec: MetricsRig) => Promise<void>): Promise<void> {

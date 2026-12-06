@@ -20,8 +20,8 @@ import {
 } from "@opentelemetry/api";
 import type { DataPoint, Histogram } from "@opentelemetry/sdk-metrics";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace";
-import { instrumentFetch } from "./fetch.ts";
-import { DURATION_BUCKETS } from "./http-common.ts";
+import { DURATION_BUCKETS } from "../../core/src/edge/http-common.ts";
+import { instrumentFetch } from "./edge.ts";
 import { capturingDiag } from "./test-support/diag.ts";
 import { capturingErrors } from "./test-support/errors.ts";
 import { close, listen } from "./test-support/http.ts";

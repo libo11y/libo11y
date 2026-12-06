@@ -24,9 +24,8 @@ import {
 } from "@opentelemetry/api";
 import type { DataPoint, Histogram } from "@opentelemetry/sdk-metrics";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace";
-import { instrumentFetch } from "./fetch.ts";
-import { DURATION_BUCKETS, normalizeMethod } from "./http-common.ts";
-import { instrumentServe, type ServeOptions, setRoute } from "./serve.ts";
+import { DURATION_BUCKETS, normalizeMethod } from "../../core/src/edge/http-common.ts";
+import { instrumentFetch, instrumentServe, type ServeOptions, setRoute } from "./edge.ts";
 import { capturingDiag } from "./test-support/diag.ts";
 import { capturingErrors } from "./test-support/errors.ts";
 import { bun, close, IS_BUN, listen, nodeListener } from "./test-support/http.ts";

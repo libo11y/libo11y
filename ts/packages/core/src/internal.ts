@@ -1,0 +1,56 @@
+/**
+ * @libo11y/core/internal: shared OTLP transport policy and propagation metadata contracts for
+ * workspace runtime packages (@libo11y/server, @libo11y/web, @libo11y/react-native, @libo11y/rum,
+ * @libo11y/workers, @libo11y/effect). Internal entry point with no public SemVer promise.
+ */
+
+export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
+export { canGzip, gzipBytes } from "./internal/otlp-compress.ts";
+export {
+  DEFAULT_OTLP_TIMEOUT_MILLIS,
+  joinOtlpSignalPath,
+  type OtlpCompression,
+  type OtlpCompressionParseMode,
+  type OtlpEnv,
+  type OtlpEnvProfile,
+  type OtlpHeaderParseMode,
+  type OtlpSignal,
+  type OtlpSignalOptions,
+  type OtlpSignalOverride,
+  type OtlpTemporalityPreference,
+  parseOtlpHeaders,
+  type ResolvedOtlpSignalConfig,
+  resolveOtlpSignalConfig,
+} from "./internal/otlp-env.ts";
+export {
+  inspectPartialSuccess,
+  MAX_PARTIAL_SUCCESS_BODY_BYTES,
+  type PartialSuccessInfo,
+  readBoundedResponseBytes,
+} from "./internal/otlp-response.ts";
+export {
+  type BackoffPolicy,
+  clampTimerMillis,
+  classifyHttpStatus,
+  computeBackoff,
+  type HttpStatusClassification,
+  type HttpStatusPolicy,
+  MAX_TIMER_MILLIS,
+  nextRetryDelay,
+  type OtlpAttemptResult,
+  type OtlpRetryPolicy,
+  parseRetryAfter,
+  type RetryAfterParseMode,
+  type RetryTimers,
+  retryOtlpSend,
+} from "./internal/otlp-retry.ts";
+export {
+  getPropagationConfig,
+  PROPAGATION_SYMBOL,
+  type PropagationConfig,
+  type PropagationRuntime,
+  setPropagationConfig,
+} from "./internal/propagation.ts";
+export type { LogAttributes, LogLevel, LogValue } from "./log-values.ts";
+export type { Logger } from "./logger.ts";
+export type { LifecycleOptions, Signal, SignalReport, Telemetry } from "./telemetry.ts";
