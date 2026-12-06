@@ -1,6 +1,6 @@
 {
   "name": "@libo11y/workers",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "The libo11y platform for Cloudflare Workers and Durable Objects (workerd): setup memoized per isolate, OTLP/HTTP export with bounded retry over fetch or a service binding, AsyncLocalStorage context, dirty-aware snapshot-diffing metrics exported on flush, waitUntil flushing, composable DO/alarm/scheduled/queue tracing adapters, and an authenticated RUM gateway proxy.",
   "license": "Apache-2.0",

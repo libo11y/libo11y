@@ -43,13 +43,10 @@ in `ts/v0.4.0`, and `@libo11y/rum-react-native` and
 never published). `@libo11y/workers` and `@libo11y/effect` first ship in
 `ts/v0.8.0`. `@libo11y/react-native`, `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` are previews: their
-APIs can change in a minor release. On npm, `0.7.0` is the latest published version for the 15 existing packages.
-`ts/v0.8.0` (all 17 packages, including `@libo11y/workers` and
-`@libo11y/effect`) is distributed as tarballs attached to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-(npm publishing for `0.8.0` hit npm/cli#9969).
-Every package on `main` implements spec 1.5.0 (`ts/v0.7.0` and `ts/v0.8.0`
-implement spec 1.4.0).
+APIs can change in a minor release. All seventeen packages are published on
+npm at `0.9.0` and attached as tarballs to the
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0).
+Every package implements spec 1.5.0.
 [docs/PARITY.md](../docs/PARITY.md) compares every capability with Go.
 
 ## Install
@@ -74,19 +71,8 @@ For a Cloudflare Worker or Durable Object, install the Workers platform,
 and for an Effect application the Effect bridge beside its platform:
 
 ```sh
-# Not on npm yet (and 0.8.0 is distributed as GitHub Release tarballs only):
-# install with the matching ts/v0.8.0 tarballs for @libo11y/spec, @libo11y/core,
-# and @libo11y/server (plus package.json overrides pinning those tarballs):
-npm install \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
-npm install \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz \
-  https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz \
-  effect @effect/opentelemetry
+npm install @libo11y/workers                                  # Cloudflare Workers and Durable Objects
+npm install @libo11y/effect effect @effect/opentelemetry      # Effect 4, over any platform package
 ```
 
 The [workers README](packages/workers/README.md) covers the compatibility

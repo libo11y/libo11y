@@ -166,8 +166,8 @@ web and native; `@libo11y/rum-react-native` for native).
 ## Status
 
 A preview. The package first ships in `ts/v0.6.0`, with
-`@libo11y/rum-react-native` at the same version. `0.8.0` is attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0) (`0.7.0` is the latest version on npm):
+`@libo11y/rum-react-native` at the same version. `0.9.0` is published on npm and attached as a tarball to the
+[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0):
 
 ```sh
 npm install @libo11y/rum-react-native @libo11y/rum-expo-router
