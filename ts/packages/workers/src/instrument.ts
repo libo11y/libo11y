@@ -1,54 +1,46 @@
 /**
- * instrument: a thin wrapper for a plain Worker's handler object. Each invocation sets telemetry up
- * (once per isolate), runs the handler inside a span, and flushes through waitUntil.
+ * instrument: a thin wrapper for a Worker's handler object. Each invocation sets telemetry up (once
+ * per isolate), runs the handler inside a span, and flushes through waitUntil.
  *
- * - fetch runs through instrumentServe from @libo11y/server/edge: a SERVER span named
- *   "<METHOD> <route>" that continues an inbound W3C traceparent, the stable HTTP semantic
- *   conventions, and http.server.request.duration with exemplars.
- * - queue gets a CONSUMER span "process <queue>" with the messaging attributes.
- * - scheduled gets a SERVER span "scheduled <cron>" with the FaaS timer attributes.
+ * - fetch runs through instrumentServe from @libo11y/core/edge unless `serve: false` is set (for
+ *   framework HTTP servers such as Effect's HttpRouter that emit their own server spans while
+ *   keeping isolate setup and waitUntil flushing).
+ * - queue gets a CONSUMER span "process <queue>" via traceQueueBatch, automatically linking
+ *   detached _o11y Carriers from batch messages, and flushes with forceMetrics: true.
+ * - scheduled gets a SERVER span "scheduled <cron>" via traceScheduled and flushes with
+ *   forceMetrics: true.
  *
- * Any other member of the handler (email, tail, a Durable Object class export) passes through
- * unchanged. An application that builds its own server spans, as Effect's HttpServer does, calls
- * setup and scheduleFlush itself instead.
+ * When wrapping fetch with instrumentServe (serve !== false) and options.metricsFlushIntervalMillis
+ * is unset, instrument defaults metricsFlushIntervalMillis to 15000 ms (batched HTTP RED metrics),
+ * while queue and scheduled flushes force changed metrics immediately so mixed Workers never lose
+ * queue or cron counts to the fetch throttle. When serve is false or the handler has no fetch,
+ * setup()'s flush-on-change default (0) applies.
  *
  * The telemetry never fails an invocation: when setup fails, the handler runs without telemetry
  * and the failure is written once per isolate to console.warn.
  */
-import type { LifecycleOptions, Telemetry } from "@libo11y/core";
-import { instrumentServe, type ServeOptions } from "@libo11y/server/edge";
-import { type Attributes, type Span, SpanKind, SpanStatusCode } from "@opentelemetry/api";
-import { scheduleFlush, type WaitUntil } from "./flush.ts";
+import type { Telemetry } from "@libo11y/core";
+import { instrumentServe, type ServeOptions } from "@libo11y/core/edge";
+import {
+  traceQueueBatch,
+  traceScheduled,
+  type WorkerMessageBatch,
+  type WorkerScheduledController,
+} from "./adapters.ts";
+import { scheduleFlush, type WaitUntil, type WorkersFlushOptions } from "./flush.ts";
+import { DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS } from "./platform.ts";
 import { setup, type WorkersOptions } from "./setup.ts";
-import { VERSION } from "./version.ts";
 
-/** The instrumentation scope of the queue and scheduled spans. */
-const SCOPE = "@libo11y/workers";
-
-/** The fields of a queue MessageBatch the span reads. */
-export interface WorkerMessageBatch {
-  /** The queue's name: messaging.destination.name. */
-  readonly queue: string;
-  /** The messages: their count is messaging.batch.message_count. */
-  readonly messages: readonly unknown[];
-}
-
-/** The fields of a ScheduledController the span reads. */
-export interface WorkerScheduledController {
-  /** The cron pattern that fired: faas.cron. */
-  readonly cron: string;
-  /** When the invocation was scheduled, in milliseconds since the epoch: faas.time. */
-  readonly scheduledTime: number;
-}
+export type { WorkerMessageBatch, WorkerScheduledController } from "./adapters.ts";
 
 /**
  * The handlers instrument wraps, as a Worker's default export declares them. Every member is
  * optional; members it does not know pass through.
  */
 export interface WorkerHandler<Env> {
-  /** An HTTP request: a SERVER span through instrumentServe. */
+  /** An HTTP request: a SERVER span through instrumentServe unless `serve: false`. */
   fetch?(request: Request, env: Env, ctx: WaitUntil): Response | Promise<Response>;
-  /** A queue batch: a CONSUMER span "process <queue>". */
+  /** A queue batch: a CONSUMER span "process <queue>" with extracted carrier links. */
   queue?(batch: WorkerMessageBatch, env: Env, ctx: WaitUntil): void | Promise<void>;
   /** A Cron Trigger: a SERVER span "scheduled <cron>". */
   scheduled?(controller: WorkerScheduledController, env: Env, ctx: WaitUntil): void | Promise<void>;
@@ -67,64 +59,16 @@ export interface InstrumentOptions<Env> {
    * It beats options.
    */
   readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
-  /** instrumentServe's options for fetch, such as route and publicEndpoint. */
-  readonly serve?: Omit<ServeOptions, "telemetry">;
-  /** The deadline of the flush after each invocation. Default core's, 5000 ms. */
-  readonly flush?: LifecycleOptions;
+  /**
+   * instrumentServe's options for fetch, such as route and publicEndpoint, or `false` to skip
+   * instrumentServe when a framework (such as Effect HttpRouter) owns its own HTTP server spans.
+   */
+  readonly serve?: Omit<ServeOptions, "telemetry"> | false;
+  /** Options for the flush after each invocation (default deadline 5000 ms). */
+  readonly flush?: WorkersFlushOptions;
 }
 
 type Fetch<Env> = (request: Request, env: Env, ctx: WaitUntil) => Promise<Response>;
-
-function errorType(err: unknown): string {
-  if (err instanceof Error && err.name !== "") return err.name;
-  return "_OTHER";
-}
-
-function fail(span: Span, err: unknown): void {
-  try {
-    if (err instanceof Error) span.recordException(err);
-    else span.recordException(String(err));
-    span.setAttribute("error.type", errorType(err));
-    span.setStatus({ code: SpanStatusCode.ERROR });
-  } catch {
-    // A span that cannot record changes nothing the caller sees.
-  }
-}
-
-/**
- * Runs fn inside a span of telemetry's tracer and ends it, recording a throw and rethrowing it.
- * A span that cannot start leaves fn uninstrumented.
- */
-async function inSpan<T>(
-  telemetry: Telemetry,
-  name: string,
-  kind: SpanKind,
-  attributes: Attributes,
-  fn: () => T | Promise<T>,
-): Promise<T> {
-  let started: ((run: (span: Span) => Promise<T>) => Promise<T>) | undefined;
-  try {
-    const tracer = telemetry.tracerProvider.getTracer(SCOPE, VERSION);
-    started = (run) => tracer.startActiveSpan(name, { kind, attributes }, run);
-  } catch {
-    started = undefined;
-  }
-  if (started === undefined) return fn();
-  return started(async (span) => {
-    try {
-      return await fn();
-    } catch (err) {
-      fail(span, err);
-      throw err;
-    } finally {
-      try {
-        span.end();
-      } catch {
-        // As above.
-      }
-    }
-  });
-}
 
 /**
  * Wraps a Worker's handler object: fetch, queue and scheduled run inside spans and flush through
@@ -144,11 +88,17 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
 ): H & WorkerHandler<Env> {
   let warned = false;
   const served = new WeakMap<Telemetry, Fetch<Env>>();
+  const usesInstrumentServe = handler.fetch !== undefined && opts.serve !== false;
 
   const telemetryFor = async (env: Env): Promise<Telemetry | undefined> => {
     try {
       if (opts.telemetry !== undefined) return await opts.telemetry(env);
-      return await setup(opts.options?.(env) ?? {});
+      const userOptions = opts.options?.(env) ?? {};
+      const resolvedOptions: WorkersOptions =
+        usesInstrumentServe && userOptions.metricsFlushIntervalMillis === undefined
+          ? { ...userOptions, metricsFlushIntervalMillis: DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS }
+          : userOptions;
+      return await setup(resolvedOptions);
     } catch (err) {
       if (!warned) {
         warned = true;
@@ -168,12 +118,20 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
   if (fetchHandler !== undefined) {
     const run = (request: Request, env: Env, ctx: WaitUntil): Response | Promise<Response> =>
       fetchHandler.call(handler, request, env, ctx);
+    const serveOptions = opts.serve;
     wrapped.fetch = async (request, env, ctx) => {
       const telemetry = await telemetryFor(env);
       if (telemetry === undefined) return run(request, env, ctx);
+      if (serveOptions === false) {
+        try {
+          return await run(request, env, ctx);
+        } finally {
+          scheduleFlush(ctx, telemetry, opts.flush);
+        }
+      }
       let serve = served.get(telemetry);
       if (serve === undefined) {
-        serve = instrumentServe(run, { ...opts.serve, telemetry });
+        serve = instrumentServe(run, { ...serveOptions, telemetry });
         served.set(telemetry, serve);
       }
       try {
@@ -186,44 +144,38 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
 
   const queueHandler = handler.queue;
   if (queueHandler !== undefined) {
+    const queueFlush: WorkersFlushOptions = {
+      ...opts.flush,
+      forceMetrics: opts.flush?.forceMetrics ?? true,
+    };
     wrapped.queue = async (batch, env, ctx) => {
       const telemetry = await telemetryFor(env);
       if (telemetry === undefined) return queueHandler.call(handler, batch, env, ctx);
-      const attributes: Attributes = {
-        "messaging.system": "cloudflare_queues",
-        "messaging.operation.type": "process",
-        "messaging.operation.name": "process",
-        "messaging.destination.name": batch.queue,
-        "messaging.batch.message_count": batch.messages.length,
-        "faas.trigger": "pubsub",
-      };
       try {
-        return await inSpan(telemetry, `process ${batch.queue}`, SpanKind.CONSUMER, attributes, () =>
-          queueHandler.call(handler, batch, env, ctx),
-        );
+        return await traceQueueBatch(batch, () => queueHandler.call(handler, batch, env, ctx), {
+          telemetry,
+        });
       } finally {
-        scheduleFlush(ctx, telemetry, opts.flush);
+        scheduleFlush(ctx, telemetry, queueFlush);
       }
     };
   }
 
   const scheduledHandler = handler.scheduled;
   if (scheduledHandler !== undefined) {
+    const scheduledFlush: WorkersFlushOptions = {
+      ...opts.flush,
+      forceMetrics: opts.flush?.forceMetrics ?? true,
+    };
     wrapped.scheduled = async (controller, env, ctx) => {
       const telemetry = await telemetryFor(env);
       if (telemetry === undefined) return scheduledHandler.call(handler, controller, env, ctx);
-      const attributes: Attributes = { "faas.trigger": "timer", "faas.cron": controller.cron };
       try {
-        attributes["faas.time"] = new Date(controller.scheduledTime).toISOString();
-      } catch {
-        // An invalid time leaves the attribute out.
-      }
-      try {
-        return await inSpan(telemetry, `scheduled ${controller.cron}`, SpanKind.SERVER, attributes, () =>
-          scheduledHandler.call(handler, controller, env, ctx),
-        );
+        return await traceScheduled(controller, () => scheduledHandler.call(handler, controller, env, ctx), {
+          telemetry,
+        });
       } finally {
-        scheduleFlush(ctx, telemetry, opts.flush);
+        scheduleFlush(ctx, telemetry, scheduledFlush);
       }
     };
   }

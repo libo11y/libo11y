@@ -19,7 +19,7 @@ import {
   type MetricData,
   type ResourceMetrics,
 } from "@opentelemetry/sdk-metrics";
-import { ExemplarStore, exemplarsOf, scopeKey } from "./exemplars.ts";
+import { ExemplarStore, exemplarsOf, hasPendingExemplars, scopeKey } from "./exemplars.ts";
 
 const TRACE_ID = "0af7651916cd43dd8448eb211c80319c";
 const SPAN_ID = "b7ad6b7169203331";
@@ -560,4 +560,40 @@ test("attribute sets that differ only past the token's bounds stay separate seri
     pointsOf(out).map((p) => exemplarsOf(p).map((e) => e.value)),
     [[1], [2]],
   );
+});
+
+test("hasPendingExemplars reports eligible samples without consuming them", () => {
+  const s = new ExemplarStore({ filter: "always_on" });
+  const rm = rmOf(sumMetric("jobs", [{ attrs: { env: "test" }, end: 20 }]));
+  assert.equal(hasPendingExemplars(s, rm), false);
+
+  // Sample newer than point endTime is not yet eligible.
+  s.offer({
+    scope: KEY,
+    instrument: "jobs",
+    kind: "sum",
+    value: 1,
+    attributes: { env: "test" },
+    context: ROOT_CONTEXT,
+    time: at(30),
+  });
+  assert.equal(hasPendingExemplars(s, rm), false);
+
+  // Eligible sample at t=15 reports true without consuming it.
+  s.offer({
+    scope: KEY,
+    instrument: "jobs",
+    kind: "sum",
+    value: 2,
+    attributes: { env: "test" },
+    context: ROOT_CONTEXT,
+    time: at(15),
+  });
+  assert.equal(hasPendingExemplars(s, rm), true);
+  assert.equal(hasPendingExemplars(s, rm), true);
+
+  // After attach consumes t=15, only t=30 remains (> endTime 20), so hasPendingExemplars is false.
+  const attached = s.attach(rm);
+  assert.equal(exemplarsOf(pointsOf(attached)[0] as DataPoint<unknown>).length, 1);
+  assert.equal(hasPendingExemplars(s, rm), false);
 });

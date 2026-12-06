@@ -409,8 +409,11 @@ Key structural changes from `ts/v0.8.0`:
   - `@libo11y/core/internal` (internal, matched by `api-reports.test.ts`'s internal-boundary regex):
     shared OTLP policy (`resolveOtlpSignalConfig`, `parseOtlpHeaders`, `classifyHttpStatus`,
     `parseRetryAfter`, `computeBackoff`, `nextRetryDelay`, `retryOtlpSend`, `inspectPartialSuccess`,
-    `gzipBytes`, `combineAbortSignals`, `clampTimerMillis`) and `PROPAGATION_SYMBOL` metadata
-    contract.
+    `gzipBytes`, `combineAbortSignals`, `clampTimerMillis`), `PROPAGATION_SYMBOL` metadata
+    contract, and `LOG_PROCESSOR_SYMBOL` (`LogProcessorFactory`, allowing `isolatedFlushes`
+    platforms like `@libo11y/workers` to supply an invocation-isolated batching log record
+    processor instead of core's cross-flush `CoalescingLogRecordProcessor` without adding bytes
+    to browser bundles).
 - `@libo11y/core` root gains the family-standard detached context API (`Carrier`, `captureContext`,
   `parseCarrier`, `serializeCarrier`, `startLinkedSpan`, `linksFromCarriers`, `MAX_CARRIER_BYTES`).
 - `@libo11y/rum-expo-router` gains conditional subpath export `./universal` with optional peer

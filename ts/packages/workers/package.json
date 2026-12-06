@@ -2,7 +2,7 @@
   "name": "@libo11y/workers",
   "version": "0.8.0",
   "private": true,
-  "description": "The libo11y platform for Cloudflare Workers and Durable Objects (workerd): setup memoized per isolate, OTLP/HTTP export over fetch or a service binding, the AsyncLocalStorage context, cumulative metrics exported on flush, flushing through waitUntil, and spans for fetch, queue and scheduled handlers.",
+  "description": "The libo11y platform for Cloudflare Workers and Durable Objects (workerd): setup memoized per isolate, OTLP/HTTP export with bounded retry over fetch or a service binding, AsyncLocalStorage context, dirty-aware snapshot-diffing metrics exported on flush, waitUntil flushing, composable DO/alarm/scheduled/queue tracing adapters, and an authenticated RUM gateway proxy.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "@libo11y/core": "workspace:*",
-    "@libo11y/server": "workspace:*",
     "@libo11y/spec": "workspace:*",
     "@opentelemetry/core": "3.1.1",
     "@opentelemetry/otlp-transformer": "0.301.1",

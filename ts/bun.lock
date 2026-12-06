@@ -354,7 +354,6 @@
       "version": "0.8.0",
       "dependencies": {
         "@libo11y/core": "workspace:*",
-        "@libo11y/server": "workspace:*",
         "@libo11y/spec": "workspace:*",
         "@opentelemetry/core": "3.1.1",
         "@opentelemetry/otlp-transformer": "0.301.1",

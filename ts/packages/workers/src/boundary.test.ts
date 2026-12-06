@@ -11,11 +11,12 @@ import { valueImports } from "../../../scripts/import-graph.ts";
 const SRC = import.meta.dirname;
 const ENTRY = join(SRC, "index.ts");
 
-/** The packages the package imports. @libo11y/server is reached only through ./edge. */
+/** The packages the package imports. @libo11y/server is never imported. */
 const ALLOWED_PACKAGES = new Set([
   "node:async_hooks",
   "@libo11y/core",
-  "@libo11y/server/edge",
+  "@libo11y/core/edge",
+  "@libo11y/core/internal",
   "@opentelemetry/api",
   "@opentelemetry/core",
   "@opentelemetry/otlp-transformer",

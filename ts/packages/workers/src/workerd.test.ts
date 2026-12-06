@@ -1,18 +1,24 @@
 /**
- * The smoke test under a real workerd: it bundles test-support/worker.ts for the browser target
- * with node:async_hooks external (test-support/bundle.ts), as wrangler would, and runs two copies of it under the workerd
- * the package pins. One exports through an OTLP service binding to the in-process sink of
- * @libo11y/test, gzip-compressed, under nodejs_compat, and holds the Counter Durable Object. The
- * other exports through the global fetch to OTEL_EXPORTER_OTLP_ENDPOINT as OTLP/JSON, under
- * nodejs_als alone. The test checks that every signal arrives, that the server span continues the
- * inbound traceparent, that logs carry their span's IDs, that the Durable Object's span is a child
- * of the Worker's client span, and that timestamps are wall-clock times.
+ * The smoke test under a real workerd: it bundles test-support/worker.ts and
+ * test-support/effect-worker.ts for the browser target with node:async_hooks external, as wrangler
+ * would, and runs them under the workerd the package pins.
+ *
+ * Covers:
+ * - Correlated traces, logs, and metrics via OTLP service binding (gzip protobuf, nodejs_compat)
+ *   and global fetch (JSON, nodejs_als), with Durable Object traceDurableObjectStub/Method spans
+ *   and queue traceQueueBatch linked CONSUMER spans.
+ * - Authenticated RUM proxy (createRumProxy) stripping spoofed headers and adding trustedEdge
+ *   secret + X-Forwarded-For over a service binding.
+ * - Effect HttpRouter app via instrument({ serve: false }) with snapshot-diffing metrics proving
+ *   read-only invocations skip redundant /v1/metrics POSTs.
+ * - Bounded OTLP retry inside waitUntil against a flapping collector (503 -> 200).
  *
  * Bundling uses Bun.build, so Node skips it, as the Bun.serve example does.
  */
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,7 +79,7 @@ function resourcesOf(requests: readonly unknown[], resource: string): Record<str
   );
 }
 
-function config(sinkPort: number, bindingPort: number, globalPort: number): string {
+function config(sinkPort: number, rumPort: number, bindingPort: number, globalPort: number): string {
   return `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
@@ -81,6 +87,7 @@ const config :Workerd.Config = (
     (name = "binding", worker = .bindingWorker),
     (name = "global", worker = .globalWorker),
     (name = "sink", external = (address = "127.0.0.1:${sinkPort}", http = ())),
+    (name = "rum", external = (address = "127.0.0.1:${rumPort}", http = ())),
     (name = "loopback", network = (allow = ["public", "private", "local"])),
   ],
   sockets = [
@@ -97,6 +104,8 @@ const bindingWorker :Workerd.Worker = (
     (name = "SERVICE_NAME", text = "workerd-binding"),
     (name = "OTEL_EXPORTER_OTLP_ENDPOINT", text = "http://otlp.internal"),
     (name = "OTLP", service = "sink"),
+    (name = "RUM_GATEWAY", service = "rum"),
+    (name = "RUM_EDGE_SECRET", text = "workerd-edge-secret"),
     (name = "COUNTER", durableObjectNamespace = "Counter"),
   ],
   durableObjectNamespaces = [(className = "Counter", uniqueKey = "libo11y-smoke-counter")],
@@ -142,14 +151,58 @@ async function waitFor(check: () => boolean, what: string, sink: OtlpSink): Prom
   }
 }
 
-test("a Worker under workerd exports correlated traces, logs and metrics", { skip: !underBun }, async () => {
+function startMockRumGateway(): Promise<{
+  readonly port: number;
+  readonly received: {
+    readonly path: string;
+    readonly headers: IncomingMessage["headers"];
+    readonly body: string;
+  }[];
+  close(): Promise<void>;
+}> {
+  const received: {
+    readonly path: string;
+    readonly headers: IncomingMessage["headers"];
+    readonly body: string;
+  }[] = [];
+  const server = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      received.push({
+        path: req.url ?? "",
+        headers: req.headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      res.writeHead(200, { "content-type": "application/json", "x-rum-gw": "ok" });
+      res.end('{"ok":true}');
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      resolve({
+        port,
+        received,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+test("a Worker under workerd exports correlated traces, logs, metrics, DO/queue spans, and proxies RUM", {
+  skip: !underBun,
+}, async () => {
   const dir = mkdtempSync(join(tmpdir(), "libo11y-workerd-"));
   const code = bundle(WORKER, join(dir, "worker.js"));
   assert.doesNotMatch(code, /from\s*["']node:(?!async_hooks)/, "the bundle imports a Node builtin");
   const sink = await startOtlpSink();
+  const rumGw = await startMockRumGateway();
   const sinkPort = Number(new URL(sink.url).port);
   const [bindingPort, globalPort] = [await freePort(), await freePort()];
-  writeFileSync(join(dir, "config.capnp"), config(sinkPort, bindingPort, globalPort));
+  writeFileSync(join(dir, "config.capnp"), config(sinkPort, rumGw.port, bindingPort, globalPort));
   let output = "";
   const child = spawn(WORKERD, ["serve", join(dir, "config.capnp"), "--verbose"], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -167,24 +220,49 @@ test("a Worker under workerd exports correlated traces, logs and metrics", { ski
     await waitUntilServing(`${global}/work/ready`, child, () => output);
     const started = Date.now();
 
-    // Concurrent requests on one isolate, one continuing an inbound trace.
+    // Concurrent requests on one isolate, one continuing an inbound trace, plus DO, queue, and RUM proxy.
     const responses = await Promise.all([
       fetch(`${binding}/work/traced`, { headers: { traceparent: `00-${TRACE_ID}-${PARENT_ID}-01` } }),
       ...[1, 2, 3, 4].map((i) => fetch(`${binding}/work/${i}`)),
       fetch(`${binding}/do/alpha`),
+      fetch(`${binding}/queue`),
       fetch(`${global}/work/json`),
+      fetch(`${binding}/_o11y/v1/logs?sent_at=99`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: "session=secret",
+          authorization: "Bearer leak",
+          "cf-connecting-ip": "203.0.113.9",
+          "cf-ipcountry": "RU",
+          "x-o11y-edge-secret": "spoofed",
+        },
+        body: '{"resourceLogs":[]}',
+      }),
     ]);
     for (const res of responses) assert.equal(res.status, 200, `${await res.clone().text()}\n${output}`);
     const traced = (await (responses[0] as Response).json()) as { traceId: string; now: number };
     assert.equal(traced.traceId, TRACE_ID, "the handler's span joined the inbound trace");
     assert.ok(Math.abs(traced.now - started) < 60_000, "Date.now is wall-clock time");
 
+    // Verify RUM proxy stripped spoofed headers and injected trustedEdge secret + X-Forwarded-For.
+    assert.equal(rumGw.received.length, 1);
+    const rumReq = rumGw.received[0];
+    assert.equal(rumReq?.path, "/_o11y/v1/logs?sent_at=99");
+    assert.equal(rumReq?.headers["x-o11y-edge-secret"], "workerd-edge-secret");
+    assert.equal(rumReq?.headers["x-forwarded-for"], "203.0.113.9");
+    assert.equal(rumReq?.headers["cf-ipcountry"], undefined, "spoofed cf-ipcountry stripped");
+    assert.equal(rumReq?.headers.cookie, undefined);
+    assert.equal(rumReq?.headers.authorization, undefined);
+    assert.equal(rumReq?.body, '{"resourceLogs":[]}');
+
     const spans = (): Json[] => flat(sink.traces(), "resourceSpans", "scopeSpans", "spans");
     const logs = (): Json[] => flat(sink.logs(), "resourceLogs", "scopeLogs", "logRecords");
     const metricsNamed = (name: string): Json[] =>
       flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter((m) => m.name === name);
     await waitFor(() => spans().filter((s) => s.name === "work").length >= 6, "six work spans", sink);
-    await waitFor(() => spans().some((s) => s.name === "GET /counter"), "the Durable Object span", sink);
+    await waitFor(() => spans().some((s) => s.name === "Counter/increment"), "DO method span", sink);
+    await waitFor(() => spans().some((s) => s.name === "process projection"), "queue consumer span", sink);
     await waitFor(
       () => logs().filter((l) => (l.body as Json)?.stringValue === "working").length >= 6,
       "the logs",
@@ -200,8 +278,8 @@ test("a Worker under workerd exports correlated traces, logs and metrics", { ski
     await waitFor(() => logs().some((l) => attrs(l)["work.id"] === "later3"), "the later logs", sink);
     await waitFor(() => spans().filter((s) => s.name === "work").length >= 9, "the later work spans", sink);
     await waitFor(
-      () => spans().filter((s) => s.name === "GET /counter").length >= 4,
-      "the later spans",
+      () => spans().filter((s) => s.name === "Counter/increment").length >= 4,
+      "the later DO spans",
       sink,
     );
     await waitFor(
@@ -228,12 +306,26 @@ test("a Worker under workerd exports correlated traces, logs and metrics", { ski
       assert.equal(span.traceId, log.traceId);
     }
 
-    // The Durable Object's server span is a child of the Worker's client span.
+    // Durable Object: Worker CLIENT span (Counter/fetch) -> DO server span (GET /counter) -> DO method (Counter/increment).
     const counterSpan = spans().find((s) => s.name === "GET /counter");
     const client = spans().find((s) => s.spanId === counterSpan?.parentSpanId);
-    assert.equal(client?.name, "GET");
+    assert.equal(client?.name, "Counter/fetch");
+    assert.equal(attrs(client as Json)["rpc.system.name"], "cloudflare_durable_object");
+    assert.equal(attrs(client as Json)["o11y.durable_object.class"], "Counter");
+    const doMethod = spans().find((s) => s.name === "Counter/increment");
+    assert.equal(attrs(doMethod as Json)["rpc.method"], "Counter/increment");
+    assert.equal(attrs(doMethod as Json)["o11y.durable_object.class"], "Counter");
     const counted = logs().find((l) => (l.body as Json)?.stringValue === "counted");
-    assert.equal(counted?.spanId, counterSpan?.spanId);
+    assert.equal(counted?.spanId, doMethod?.spanId);
+
+    // Queue consumer span links back to the originating enqueue span via _o11y Carrier.
+    const enqueueSpan = spans().find((s) => s.name === "enqueue");
+    const queueSpan = spans().find((s) => s.name === "process projection");
+    assert.ok(enqueueSpan && queueSpan);
+    const links = (queueSpan.links ?? []) as { traceId: string; spanId: string }[];
+    assert.equal(links.length, 1);
+    assert.equal(links[0]?.traceId, enqueueSpan.traceId);
+    assert.equal(links[0]?.spanId, enqueueSpan.spanId);
 
     // The counter is cumulative, and timestamps are wall-clock times.
     const counter = metricsNamed("smoke.work")[0] as Json;
@@ -257,23 +349,60 @@ test("a Worker under workerd exports correlated traces, logs and metrics", { ski
     assert.ok(requests.some((r) => r.encoding === "gzip" && r.contentType === "application/x-protobuf"));
     assert.ok(requests.some((r) => r.encoding === undefined && r.contentType === "application/json"));
     assert.doesNotMatch(output, /Uncaught|Disallowed operation/, "workerd reported an error");
-    // A flush that waited on another invocation's promise would leave work queued in a dead context.
     assert.doesNotMatch(output, /dropped queued cross-context actions/, "a flush crossed invocations");
   } finally {
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r).once("error", r));
+    await rumGw.close();
     await sink.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("an Effect HttpRouter app under workerd continues the inbound trace through @libo11y/effect", {
+test("Effect HttpRouter with instrument({ serve: false }) skips redundant metrics on read-only requests and retries 503", {
   skip: !underBun,
 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "libo11y-workerd-effect-"));
   const code = bundle(EFFECT_WORKER, join(dir, "effect.js"));
   assert.doesNotMatch(code, /from\s*["']node:(?!async_hooks)/, "the bundle imports a Node builtin");
   const sink = await startOtlpSink();
+
+  // Put a tiny flapping proxy in front of sink that returns 503 on the very first /v1/traces POST
+  // to prove bounded retry inside workerd's waitUntil delivers the span on retry!
+  let trace503s = 0;
+  const proxyServer = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", async () => {
+      if (req.url === "/v1/traces" && trace503s === 0) {
+        trace503s++;
+        res.writeHead(503, { "content-type": "text/plain" });
+        res.end("try again");
+        return;
+      }
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === "string" && k.toLowerCase() !== "host") headers[k] = v;
+      }
+      const forwarded = await fetch(`${sink.url}${req.url ?? ""}`, {
+        method: req.method ?? "POST",
+        headers,
+        body: Buffer.concat(chunks),
+      });
+      res.writeHead(forwarded.status, {
+        "content-type": forwarded.headers.get("content-type") ?? "application/json",
+      });
+      res.end(Buffer.from(await forwarded.arrayBuffer()));
+    });
+  });
+  const proxyPort = await new Promise<number>((resolve, reject) => {
+    proxyServer.once("error", reject);
+    proxyServer.listen(0, "127.0.0.1", () => {
+      const addr = proxyServer.address();
+      resolve(typeof addr === "object" && addr !== null ? addr.port : 0);
+    });
+  });
+
   const port = await freePort();
   writeFileSync(
     join(dir, "config.capnp"),
@@ -291,7 +420,7 @@ const effectWorker :Workerd.Worker = (
   modules = [(name = "effect.js", esModule = embed "effect.js")],
   compatibilityDate = "${COMPATIBILITY_DATE}",
   globalOutbound = "loopback",
-  bindings = [(name = "OTEL_EXPORTER_OTLP_ENDPOINT", text = "${sink.url}")],
+  bindings = [(name = "OTEL_EXPORTER_OTLP_ENDPOINT", text = "http://127.0.0.1:${proxyPort}")],
 );
 `,
   );
@@ -331,6 +460,23 @@ const effectWorker :Workerd.Worker = (
       "the Effect counter",
       sink,
     );
+    assert.equal(trace503s, 1, "first /v1/traces POST got 503 and was retried successfully");
+
+    // Snapshot-diffing metrics check: two sequential read-only requests emit spans but 0 new /v1/metrics POSTs!
+    const metricPostsBefore = sink.requests().filter((r) => r.path === "/v1/metrics").length;
+    assert.equal((await fetch(`${base}/readonly`)).status, 200);
+    assert.equal((await fetch(`${base}/readonly`)).status, 200);
+    await waitFor(
+      () => spans().filter((s) => s.name === "items.readonly").length >= 2,
+      "two readonly spans",
+      sink,
+    );
+    const metricPostsAfter = sink.requests().filter((r) => r.path === "/v1/metrics").length;
+    assert.equal(
+      metricPostsAfter,
+      metricPostsBefore,
+      "read-only requests must not emit redundant /v1/metrics POSTs",
+    );
 
     // Effect's HttpServer span (SPAN_KIND_SERVER is 2) continues the inbound traceparent.
     const server = spans().find((s) => s.traceId === TRACE_ID && s.kind === 2);
@@ -345,6 +491,7 @@ const effectWorker :Workerd.Worker = (
   } finally {
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r).once("error", r));
+    await new Promise<void>((done) => proxyServer.close(() => done()));
     await sink.close();
     rmSync(dir, { recursive: true, force: true });
   }

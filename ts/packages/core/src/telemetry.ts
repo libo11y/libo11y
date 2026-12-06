@@ -67,6 +67,7 @@ import {
 import { buildResource } from "./identity.ts";
 import { DISABLED_SYMBOL } from "./internal/disabled.ts";
 import { registerExemplarViews } from "./internal/exemplar-views.ts";
+import { getLogProcessorFactory } from "./internal/log-processor.ts";
 import { errorClass, REPORT_KEY } from "./internal/report.ts";
 import { seams } from "./internal/seams.ts";
 import { registerExemplarStore } from "./internal/stores.ts";
@@ -936,12 +937,16 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
           gate === undefined
             ? exporters.logExporter
             : gatedLogExporter(exporters.logExporter, gate, records?.has, records?.stop);
-        const batch = new CoalescingLogRecordProcessor(
-          new BatchLogRecordProcessor({
-            exporter: watches.logs.watch(exporter),
-            ...config.batch.logs,
-          }),
-        );
+        const customLogProcessor = getLogProcessorFactory(platform);
+        const batch =
+          customLogProcessor !== undefined
+            ? customLogProcessor(watches.logs.watch(exporter), config.batch.logs)
+            : new CoalescingLogRecordProcessor(
+                new BatchLogRecordProcessor({
+                  exporter: watches.logs.watch(exporter),
+                  ...config.batch.logs,
+                }),
+              );
         processors.push(gate === undefined ? batch : gatedLogRecordProcessor(batch, gate, records?.add));
       }
       loggerProvider = new LoggerProvider({ resource, processors });

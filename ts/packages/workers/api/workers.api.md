@@ -4,29 +4,80 @@
 
 ```ts
 
+import { attachQueueCarrier } from '@libo11y/core/edge';
+import { AttachQueueCarrierOptions } from '@libo11y/core/edge';
+import { Attributes } from '@opentelemetry/api';
+import { batchQueueMessages } from '@libo11y/core/edge';
+import { BatchQueueMessagesOptions } from '@libo11y/core/edge';
+import { Carrier } from '@libo11y/core';
 import { ContextManager } from '@opentelemetry/api';
-import { FetchOptions } from '@libo11y/server/edge';
-import { instrumentFetch } from '@libo11y/server/edge';
-import { instrumentServe } from '@libo11y/server/edge';
+import { DEFAULT_CARRIER_FIELD } from '@libo11y/core/edge';
+import { DEFAULT_QUEUE_BATCH_MAX_BYTES } from '@libo11y/core/edge';
+import { DEFAULT_QUEUE_MESSAGE_MAX_BYTES } from '@libo11y/core/edge';
+import { extractQueueCarrier } from '@libo11y/core/edge';
+import { ExtractQueueCarrierOptions } from '@libo11y/core/edge';
+import { FetchOptions } from '@libo11y/core/edge';
+import { instrumentFetch } from '@libo11y/core/edge';
+import { instrumentServe } from '@libo11y/core/edge';
 import { LifecycleOptions } from '@libo11y/core';
+import { Link } from '@opentelemetry/api';
 import { Logger } from '@libo11y/core';
 import { O11yError } from '@libo11y/core';
 import { O11yErrorCode } from '@libo11y/core';
 import type { Platform } from '@libo11y/core';
-import { ServeOptions } from '@libo11y/server/edge';
-import { setRoute } from '@libo11y/server/edge';
+import { ServeOptions } from '@libo11y/core/edge';
+import { setRoute } from '@libo11y/core/edge';
 import { SignalReport } from '@libo11y/core';
+import { Span } from '@opentelemetry/api';
 import { Telemetry } from '@libo11y/core';
 import { TelemetryOptions } from '@libo11y/core';
+
+export { attachQueueCarrier }
+
+export { AttachQueueCarrierOptions }
+
+export { batchQueueMessages }
+
+export { BatchQueueMessagesOptions }
+
+// @public
+export function buildRumUpstreamRequest(request: Request, options: RumProxyOptions): Request;
+
+export { Carrier }
 
 // @public
 export function createContextManager(): ContextManager;
 
 // @public
-export function createTelemetry(options?: WorkersOptions): Promise<Telemetry>;
+export function createRumProxy(options: RumProxyOptions): (request: Request) => Promise<Response>;
 
 // @public
-export const DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS = 15000;
+export function createTelemetry(options?: WorkersOptions): Promise<Telemetry>;
+
+export { DEFAULT_CARRIER_FIELD }
+
+// @public
+export const DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS = 15000;
+
+// @public
+export const DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS = 0;
+
+export { DEFAULT_QUEUE_BATCH_MAX_BYTES }
+
+export { DEFAULT_QUEUE_MESSAGE_MAX_BYTES }
+
+// @public
+export const DEFAULT_RUM_PROXY_PREFIX = "/_o11y";
+
+// @public
+export const DEFAULT_TRUSTED_EDGE_HEADER = "x-o11y-edge-secret";
+
+// @public
+export function enrichDurableObjectSpan(span: Span | undefined, className: string): void;
+
+export { extractQueueCarrier }
+
+export { ExtractQueueCarrierOptions }
 
 export { FetchOptions }
 
@@ -37,13 +88,16 @@ export { instrumentFetch }
 
 // @public
 export interface InstrumentOptions<Env> {
-    readonly flush?: LifecycleOptions;
+    readonly flush?: WorkersFlushOptions;
     readonly options?: (env: Env) => WorkersOptions;
-    readonly serve?: Omit<ServeOptions, "telemetry">;
+    readonly serve?: Omit<ServeOptions, "telemetry"> | false;
     readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
 }
 
 export { instrumentServe }
+
+// @public
+export function isRumProxyPath(pathname: string, prefix?: string): boolean;
 
 export { LifecycleOptions }
 
@@ -54,7 +108,25 @@ export { O11yError }
 export { O11yErrorCode }
 
 // @public
-export function scheduleFlush(ctx: WaitUntil, telemetry: Telemetry | Promise<Telemetry>, options?: LifecycleOptions): Promise<SignalReport>;
+export function proxyRum(request: Request, options: RumProxyOptions): Promise<Response>;
+
+// @public
+export interface RumProxyOptions {
+    readonly fetch?: WorkersFetch;
+    readonly gatewayOrigin: string;
+    readonly onError?: (error: unknown) => void;
+    readonly prefix?: string;
+    readonly trustedEdge?: RumTrustedEdgeOptions;
+}
+
+// @public
+export interface RumTrustedEdgeOptions {
+    readonly header?: string;
+    readonly secret: string;
+}
+
+// @public
+export function scheduleFlush(ctx: WaitUntil, telemetry: Telemetry | Promise<Telemetry>, options?: WorkersFlushOptions): Promise<SignalReport>;
 
 export { ServeOptions }
 
@@ -68,6 +140,52 @@ export { SignalReport }
 export { Telemetry }
 
 export { TelemetryOptions }
+
+// @public
+export function traceAlarm<R>(className: string, callbackName: string, fn: (span: Span) => R, options?: TraceAlarmOptions): R;
+
+// @public
+export interface TraceAlarmOptions extends TraceSpanOptions {
+    readonly carriers?: Iterable<Carrier | null | undefined>;
+}
+
+// @public
+export function traceDurableObjectCall<R>(className: string, method: string, fn: (span: Span) => R, options?: TraceSpanOptions): R;
+
+// @public
+export function traceDurableObjectMethod<This, Args extends unknown[], R>(className: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceSpanOptions): (this: This, ...args: Args) => R;
+
+// @public
+export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceSpanOptions): T;
+
+// @public
+export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceSpanOptions): T;
+
+// @public
+export function traceQueueBatch<R>(batch: WorkerMessageBatch | string, fn: (span: Span) => R, options?: TraceQueueBatchOptions): R;
+
+// @public
+export interface TraceQueueBatchOptions extends TraceSpanOptions {
+    readonly carrierField?: string;
+    readonly carriers?: Iterable<Carrier | null | undefined>;
+    readonly messageCount?: number;
+}
+
+// @public
+export function traceScheduled<R>(cron: string | WorkerScheduledController, fn: (span: Span) => R, options?: TraceScheduledOptions): R;
+
+// @public
+export interface TraceScheduledOptions extends TraceSpanOptions {
+    readonly job?: string;
+    readonly scheduledTime?: number;
+}
+
+// @public
+export interface TraceSpanOptions {
+    readonly attributes?: Attributes;
+    readonly links?: readonly Link[];
+    readonly telemetry?: Telemetry;
+}
 
 // @public
 export const VERSION = "0.8.0";
@@ -110,6 +228,11 @@ export interface WorkersExporterOptions {
 
 // @public
 export type WorkersFetch = (request: Request) => Promise<Response>;
+
+// @public
+export interface WorkersFlushOptions extends LifecycleOptions {
+    readonly forceMetrics?: boolean;
+}
 
 // @public
 export interface WorkersOptions extends TelemetryOptions, WorkersPlatformOptions {
