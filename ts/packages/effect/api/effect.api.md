@@ -4,15 +4,54 @@
 
 ```ts
 
+import { Carrier } from '@libo11y/core';
 import type * as Cause from 'effect/Cause';
 import * as Context from 'effect/Context';
+import type * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import * as HttpClient from 'effect/http/HttpClient';
 import * as Layer from 'effect/Layer';
 import type { LifecycleOptions } from '@libo11y/core';
 import * as Logger from 'effect/Logger';
 import * as OtelTracer from '@effect/opentelemetry/OtelTracer';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcSerialization from 'effect/rpc/RpcSerialization';
+import { ScheduledSpanOptions } from '@libo11y/core/edge';
 import type { SignalReport } from '@libo11y/core';
+import * as Socket from 'effect/socket/Socket';
+import * as Stream from 'effect/Stream';
 import type { Telemetry } from '@libo11y/core';
+import * as Tracer from 'effect/Tracer';
+
+// @public
+export interface AlarmSpanOptions {
+    readonly attributes?: Readonly<Record<string, unknown>>;
+    readonly links?: CarrierInput;
+}
+
+// @public
+export const captureContext: Effect.Effect<Carrier>;
+
+// @public
+export type CarrierInput = Carrier | null | undefined | Iterable<Carrier | null | undefined>;
+
+// @public
+export function clientLayer(telemetryOrRef: TelemetrySource, options?: ClientLayerOptions): Layer.Layer<OtelTracer.OtelTracer>;
+
+// @public
+export interface ClientLayerOptions {
+    readonly logger?: "replace" | "merge" | "none";
+    readonly metrics?: boolean;
+}
+
+// @public
+export type ClientRuntime = "browser" | "react-native" | "server";
+
+// @public
+export function createTelemetryRef(initial?: Telemetry): TelemetryRef;
+
+// @public
+export function enrichDurableObjectRpc<T extends Record<string, unknown>>(className: string, handlers: T): T;
 
 // @public
 export const flush: Effect.Effect<SignalReport, never, Libo11yTelemetry>;
@@ -21,12 +60,33 @@ export const flush: Effect.Effect<SignalReport, never, Libo11yTelemetry>;
 export function flushWith(options?: LifecycleOptions): Effect.Effect<SignalReport, never, Libo11yTelemetry>;
 
 // @public
+export function gateSocketRpcProtocol<E, R>(protocolLayer: Layer.Layer<RpcClient.Protocol, E, R>, telemetryOrRef: TelemetrySource, options: SocketRpcProtocolGateOptions): Layer.Layer<RpcClient.Protocol, E, R>;
+
+// @public
+export function gateWebSocketConstructor(ctor: WebSocketConstructorFn, telemetryOrRef: TelemetrySource, options?: WebSocketGateOptions): WebSocketConstructorFn;
+
+// @public
+export function httpClientLayer(telemetryOrRef: TelemetrySource, options?: HttpClientLayerOptions): Layer.Layer<HttpClient.HttpClient>;
+
+// @public
+export interface HttpClientLayerOptions {
+    readonly fetch?: typeof fetch;
+    readonly isIgnored?: (url: URL) => boolean;
+    readonly maxRedirects?: number;
+    readonly propagatorFields?: readonly string[];
+    readonly redirect?: RedirectMode;
+    readonly runtime?: ClientRuntime;
+    readonly shouldPropagate?: (url: URL) => boolean;
+}
+
+// @public
 export function layer(telemetry: Telemetry, options?: LayerOptions): Layer.Layer<Libo11yServices>;
 
 // @public
 export interface LayerOptions {
     readonly logger?: "replace" | "merge" | "none";
     readonly metrics?: boolean;
+    readonly sql?: SqlLayerOptions;
 }
 
 // @public
@@ -45,6 +105,12 @@ export interface Libo11yTelemetry {
 export const Libo11yTelemetry: Context.Service<Libo11yTelemetry, Telemetry>;
 
 // @public
+export function linkCarriers(carriers: CarrierInput): Effect.Effect<void>;
+
+// @public
+export type LinkedContextOptions = Omit<Tracer.SpanOptionsNoTrace, "root">;
+
+// @public
 export function loggerLayer(telemetry: Telemetry, options?: LoggerLayerOptions): Layer.Layer<never>;
 
 // @public
@@ -59,15 +125,118 @@ export function makeLogger(telemetry: Telemetry): Logger.Logger<unknown, void>;
 export function metricsLayer(telemetry: Telemetry): Layer.Layer<never>;
 
 // @public
+export interface QueueBatchSpanOptions<M = unknown> {
+    readonly carrierField?: string;
+    readonly extractCarrier?: (message: M) => Carrier | null | undefined;
+    readonly onBatchCount?: (count: number) => Effect.Effect<void> | void;
+}
+
+// @public
+export type RedirectMode = "error" | "follow" | "manual";
+
+// @public
+export function rpcProtocolHttpLayer<E = never, R = never>(telemetryOrRef: TelemetrySource, options: RpcProtocolHttpLayerOptions<E, R>): Layer.Layer<RpcClient.Protocol, E, R>;
+
+// @public
+export interface RpcProtocolHttpLayerOptions<E = never, R = never> extends HttpClientLayerOptions {
+    readonly batch?: {
+        readonly window: Duration.Input;
+        readonly maxSize?: number | undefined;
+    };
+    readonly serialization?: Layer.Layer<RpcSerialization.RpcSerialization, E, R>;
+    readonly transformClient?: <CE, CR>(client: HttpClient.HttpClient.With<CE, CR>) => HttpClient.HttpClient.With<CE, CR>;
+    readonly url: string;
+}
+
+// @public
 export interface ScopedLayerOptions extends LayerOptions {
     readonly shutdown?: LifecycleOptions;
 }
 
 // @public
-export function tracerLayer(telemetry: Telemetry): Layer.Layer<OtelTracer.OtelTracer>;
+export interface SocketRpcProtocolGateOptions extends WebSocketGateOptions {
+    readonly url: string | URL | (() => string | URL);
+}
+
+// @public
+export interface SqlLayerOptions {
+    readonly parentConnectSpans?: boolean;
+}
+
+// @public
+export function stripHttpRpcSerialization<E, R>(serializationLayer: Layer.Layer<RpcSerialization.RpcSerialization, E, R>): Layer.Layer<RpcSerialization.RpcSerialization, E, R>;
+
+// @public
+export interface TelemetryRef {
+    // (undocumented)
+    get(): Telemetry | undefined;
+    // (undocumented)
+    set(telemetry: Telemetry | undefined): void;
+}
+
+// @public
+export type TelemetrySource = Telemetry | TelemetryRef;
+
+// @public
+export const traceDurableObjectCall: {
+    (className: string, method: string): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, className: string, method: string): Effect.Effect<A, E, R>;
+};
+
+// @public
+export function traceDurableObjectMethods<T extends Record<string, unknown>>(className: string, methods: T): T;
+
+// @public
+export function traceDurableObjectStub<T extends object>(className: string, stub: T): T;
+
+// @public
+export function tracerLayer(telemetry: Telemetry, options?: TracerLayerOptions): Layer.Layer<OtelTracer.OtelTracer>;
+
+// @public
+export interface TracerLayerOptions {
+    readonly sql?: SqlLayerOptions;
+}
 
 // @public
 export const VERSION = "0.8.0";
+
+// @public
+export type WebSocketConstructorFn = Socket.WebSocketConstructor["Service"];
+
+// @public
+export function webSocketConstructorLayer(telemetryOrRef: TelemetrySource, options?: WebSocketConstructorLayerOptions): Layer.Layer<Socket.WebSocketConstructor>;
+
+// @public
+export interface WebSocketConstructorLayerOptions extends WebSocketGateOptions {
+    readonly webSocketConstructor?: WebSocketConstructorFn;
+}
+
+// @public
+export interface WebSocketGateOptions {
+    readonly isIgnored?: (url: URL) => boolean;
+    readonly shouldPropagate?: (url: URL) => boolean;
+}
+
+// @public
+export const withAlarmSpan: {
+    (className: string, callback: string, linksOrOptions?: CarrierInput | AlarmSpanOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, className: string, callback: string, linksOrOptions?: CarrierInput | AlarmSpanOptions): Effect.Effect<A, E, R>;
+};
+
+// @public
+export const withCronSpan: {
+    (cron: string, jobOrOptions?: string | ScheduledSpanOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, cron: string, jobOrOptions?: string | ScheduledSpanOptions): Effect.Effect<A, E, R>;
+};
+
+// @public
+export const withLinkedContext: {
+    (carrier: CarrierInput, name: string, options?: LinkedContextOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, carrier: CarrierInput, name: string, options?: LinkedContextOptions): Effect.Effect<A, E, R>;
+};
+
+// @public
+export function withQueueBatchSpan<M = unknown>(queue: string, options?: QueueBatchSpanOptions<M>): <SE, SR, A, E, R>(consume: (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>) => (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>;
 
 // (No @packageDocumentation comment for this package)
 

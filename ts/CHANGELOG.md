@@ -38,6 +38,18 @@ adhere to [Semantic Versioning](https://semver.org/).
   to opt into per-signal reading of `OTEL_EXPORTER_OTLP_*_HEADERS`, `COMPRESSION`,
   `TIMEOUT`, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` from
   `options.env`.
+- `@libo11y/effect`: client single-carrier propagation and late-bound client layers
+  (`createTelemetryRef`, `clientLayer`, `httpClientLayer`, `stripHttpRpcSerialization`,
+  `rpcProtocolHttpLayer`, `gateWebSocketConstructor`, `webSocketConstructorLayer`,
+  `gateSocketRpcProtocol`), server and Cloudflare Workers Effect combinators over
+  `@libo11y/core` detached `Carrier` and `@libo11y/core/edge` (`captureContext`,
+  `withLinkedContext`, `linkCarriers`, `traceDurableObjectMethods`,
+  `traceDurableObjectCall`, `traceDurableObjectStub`, `enrichDurableObjectRpc`,
+  `withAlarmSpan`, `withCronSpan`, `withQueueBatchSpan`), opt-in
+  `sql: { parentConnectSpans: true }` on `layer()` and `tracerLayer()`, and
+  `Metric.registerUnsafe` pull-only `Counter` and `Frequency` bridging via
+  `ObservableCounter` and `ObservableUpDownCounter` (backed by
+  `metrics-internals.test.ts` Effect 4.2.0 upgrade canary tests).
 - `@libo11y/web`, `@libo11y/webext`, `@libo11y/react-native`, `@libo11y/rum`: attach
   non-enumerable `PROPAGATION_SYMBOL` metadata (`runtime`, `isRecording`,
   `shouldPropagate`, `isIgnored`, and untraced/pristine `fetch`) onto returned
@@ -68,6 +80,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 - `@libo11y/core`: trim whitespace before checking whether `OTEL_EXPORTER_OTLP_*_ENDPOINT`
   is blank in `resolveConfig`.
+- `@libo11y/effect`: `makeLogger` and `loggerLayer` now walk past
+  `Tracer.DisablePropagation`-annotated spans and skip invalid span contexts when
+  attaching trace correlation to log records (matching `@effect/opentelemetry`
+  `OtelTracer`).
 - `@libo11y/rum`: remote config kill switch (`enabled: false`) now stops outbound trace
   context propagation on RUM's fetch and XHR instrumentations as well as
   `PropagationConfig.isRecording()` (`!sdkDisabled && gate.recording() && !killed`),

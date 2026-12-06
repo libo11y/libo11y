@@ -2,7 +2,7 @@
   "name": "@libo11y/effect",
   "version": "0.8.0",
   "private": true,
-  "description": "The libo11y bridge for Effect 4: layers that install an Effect Tracer over a libo11y telemetry's tracer provider, an Effect Logger that writes through the libo11y logger with trace correlation and redaction, and Effect metrics on its meter provider. Runtime-neutral: over @libo11y/server, @libo11y/workers or @libo11y/web.",
+  "description": "The libo11y bridge for Effect 4: Tracer, Logger, and Metrics layers, late-bound client layers with gated single-carrier HTTP/WebSocket RPC propagation, and server/Workers combinators. Runtime-neutral over @libo11y/server, @libo11y/workers, @libo11y/web, @libo11y/rum, and @libo11y/react-native.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
