@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-11-29
 
+Renames `Libo11y::Proc` to `Libo11y::ChildProcess`, removes `sdk_provider`,
+and makes shutdown hold to its deadline across all three OTLP signals.
+
 This release ships the Ruby council hardening fixes from Rounds 2 through 30, including breaking renames (`Libo11y::Proc` -> `Libo11y::ChildProcess`, removal of `sdk_provider`) and strict sensitivity, encoding, ownership, and shutdown guarantees across all three OTLP signals.
 
 ### Changed
@@ -174,6 +177,10 @@ This release ships the Ruby council hardening fixes from Rounds 2 through 30, in
 
 ## [0.2.0] - 2026-11-28
 
+Fixes most of what the first review of 0.1.0 found, renames `console_level`
+to `log_level` and moves `Detached::Carrier` to the text form other
+implementations use.
+
 This release fixes most of what the first review of 0.1.0 found. It changes an option name, a return type and the text form of a carrier, so read the "Changed" list before upgrading.
 
 ### Changed
@@ -225,6 +232,9 @@ This release fixes most of what the first review of 0.1.0 found. It changes an o
 - `Recorder#assert_conforms!` passed after the code under test emitted a secret, because the secret had been redacted. It now fails on any counted redaction of a secret, as Go's `AssertConforms` does, looks at metric data points too, and lists every problem it finds.
 
 ## [0.1.0] - 2026-11-28
+
+Ships the first Ruby gem, with the core SDK, one sensitivity policy,
+Rack, HTTP client and DB integrations and the `Testing::Recorder` harness.
 
 ### Added
 

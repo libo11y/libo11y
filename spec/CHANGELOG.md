@@ -10,6 +10,9 @@ at its schema URL.
 
 ## [1.5.0] - 2026-12-06
 
+Adds `o11y.durable_object.class`, which names the Cloudflare Durable
+Object class behind RPC, method and alarm spans.
+
 Tagged `spec/v1.5.0`. Its schema file is served at
 `https://schemas.o11y.ing/libo11y/1.5.0`.
 
@@ -20,6 +23,10 @@ Tagged `spec/v1.5.0`. Its schema file is served at
   or invoked by an operation across RPC, method, and alarm spans.
 
 ## [1.4.0] - 2026-12-03
+
+Adds native crash and hang attributes to `o11y.rum.error`, the native
+`exception.stacktrace` format and the rules for a report delivered on a
+later launch.
 
 Tagged `spec/v1.4.0`. Its schema file is served at
 `https://schemas.o11y.ing/libo11y/1.4.0`.
@@ -42,6 +49,9 @@ Tagged `spec/v1.4.0`. Its schema file is served at
   view summary of that view.
 
 ## [1.3.0] - 2026-11-27
+
+Adds the `o11y.rum.view.summary` event that the gateway derives the nine
+RUM metrics from, with vital rating thresholds and RUM detail attributes.
 
 Tagged `spec/v1.3.0`. Its schema file is served at
 `https://schemas.o11y.ing/libo11y/1.3.0`.
@@ -77,6 +87,9 @@ Tagged `spec/v1.3.0`. Its schema file is served at
 
 ## [1.2.0] - 2026-11-24
 
+Adds `o11y.log.source`, which marks log records an implementation captured
+from console output.
+
 Tagged `spec/v1.2.0`. Its schema file is served at
 `https://schemas.o11y.ing/libo11y/1.2.0`.
 
@@ -87,6 +100,9 @@ Tagged `spec/v1.2.0`. Its schema file is served at
   log record group as conditionally required on captured records.
 
 ## [1.1.0] - 2026-11-18
+
+Adds the `o11y.rum.*` RUM conventions, the application attribute registry,
+one schema file per version and a TypeScript codegen target.
 
 Tagged `spec/v1.1.0`. Its schema file is served at
 `https://schemas.o11y.ing/libo11y/1.1.0`.
@@ -109,5 +125,9 @@ Tagged `spec/v1.1.0`. Its schema file is served at
 - The manifest's `schema_url` may not carry a query or a fragment.
 
 ## [1.0.0] - 2026-10-12
+
+Publishes the first registry, which extends OpenTelemetry semantic
+conventions 1.41.0 with `o11y.*` attributes, resource identity tiers,
+events and metrics.
 
 First released version, tagged `spec/v1.0.0`.

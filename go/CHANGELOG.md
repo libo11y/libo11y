@@ -10,6 +10,9 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.6.0] - 2026-12-03
 
+Adds the spec 1.4.0 attribute names for native crashes and hangs to
+`spec`, and moves every resource to the spec 1.4.0 schema URL.
+
 ### Added
 
 - `spec`: the spec 1.4.0 names for native crashes and hangs:
@@ -21,6 +24,9 @@ adhere to [Semantic Versioning](https://semver.org/).
   resource carries the spec 1.4.0 schema URL.
 
 ## [0.5.1] - 2026-11-29
+
+Fixes `ForceFlush` and `Shutdown` hangs and leaks, panics on `math.NaN()`
+map keys, and nondeterministic PII hashing of colliding map keys.
 
 ### Fixed
 
@@ -91,6 +97,10 @@ adhere to [Semantic Versioning](https://semver.org/).
   `TABLESAMPLE` clauses before table-list commas.
 
 ## [0.5.0] - 2026-11-29
+
+Moves the module paths to `github.com/libo11y/libo11y/go` and fixes
+classified slog groups that leaked their members and `Shutdown` waiting
+past its deadline.
 
 ### Changed
 
@@ -225,6 +235,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.4.0] - 2026-11-27
 
+Adds the spec 1.3.0 RUM names to `spec` and `WithServerTiming` in
+`o11yhttp` and `o11ygin`, which lets a page's first load join the
+backend trace.
+
 ### Added
 
 - `spec`: the spec 1.3.0 names. They are the view summary event
@@ -252,6 +266,10 @@ adhere to [Semantic Versioning](https://semver.org/).
   handler puts a child span in `c.Request`.
 
 ## [0.3.0] - 2026-11-27
+
+Adds `OTEL_PROPAGATORS` and `OTEL_SDK_DISABLED` support, the spec 1.2.0
+`o11y.log.source` key and SDK-bound `o11yproc` options, and makes nil
+options and handles safe.
 
 ### Added
 
@@ -415,6 +433,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.2.0] - 2026-11-18
 
+Adds the new `o11yconnect` and `o11ysql` modules, spec 1.1.0 RUM names,
+application attribute registries, and detached work through `Capture`
+and `StartLinked`.
+
 ### Added
 
 - `spec`: key constants and enums for the spec 1.1.0 RUM conventions
@@ -483,6 +505,10 @@ adhere to [Semantic Versioning](https://semver.org/).
   same commit, and each requires the core module at that version.
 
 ## [0.1.0] - 2026-10-12
+
+Ships the first Go core module and `o11ygin` release, with one-call
+OpenTelemetry setup, spec enforcement, a correlated slog pipeline and
+PII protection.
 
 First release of both modules: `github.com/libo11y/libo11y/go`,
 tagged `go/v0.1.0`, and `github.com/libo11y/libo11y/go/o11ygin`,

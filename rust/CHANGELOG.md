@@ -14,6 +14,10 @@ Workspace MSRV is Rust 1.88 (Rust 1.94 for `libo11y-sqlx`).
 
 ## [0.2.0] - 2026-11-29
 
+Moves the crates to spec 1.3.0, ends HTTP server spans when the response
+body ends, and makes `libo11y-sqlx` omit query text it cannot sanitize
+safely.
+
 ### Added
 
 - `libo11y`: `Builder::span_level(tracing::Level)` to configure the minimum
@@ -231,6 +235,10 @@ Workspace MSRV is Rust 1.88 (Rust 1.94 for `libo11y-sqlx`).
   doctests, and align `docs/PARITY.md` with the Rust implementation.
 
 ## [0.1.0] - 2026-11-27
+
+Ships the first Rust crates on OpenTelemetry Rust 0.33 and `tracing`,
+with the core SDK, `#[derive(Redact)]` and Tower, reqwest, tonic, Connect
+and sqlx integrations.
 
 ### Added
 

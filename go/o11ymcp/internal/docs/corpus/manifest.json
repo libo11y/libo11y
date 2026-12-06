@@ -270,8 +270,8 @@
       "path": "docs/CONVENTIONS.md",
       "title": "libo11y conventions",
       "category": "docs",
-      "sha256": "130d6d10d8bdcabd95adc11f257192fff1e3d8eff670b10bae6f58b8927ee23e",
-      "bytes": 59974
+      "sha256": "f222c7eb572dec4947ac42d5dcaf2d516e9b3bcda8fd5ad6916155ba92924044",
+      "bytes": 60543
     },
     {
       "path": "docs/DESIGN.md",
@@ -382,8 +382,8 @@
       "path": "spec/CHANGELOG.md",
       "title": "Changelog",
       "category": "spec",
-      "sha256": "e39c1fec22aee77952ee69f5f6090ca7a2c10bfdb27abf4929c8899f13e5096d",
-      "bytes": 4629
+      "sha256": "480bc42efd5eeec50b399b1bb3d98a9401a5badf7a540aeb7f7b66299581aa73",
+      "bytes": 5445
     },
     {
       "path": "spec/schemas/1.0.0",
