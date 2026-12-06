@@ -86,8 +86,8 @@ All shipped browser, extension, replay, source-map, and React Native
 packages (`@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
 `@libo11y/rum-connect`, `@libo11y/sourcemaps`, `@libo11y/rum-replay`,
 `@libo11y/react-native`, `@libo11y/rum-react-native` and
-`@libo11y/rum-expo-router`) are published on npm at `0.7.0` and also
-attached as tarballs to the `ts/v0.7.0` GitHub Release.
+`@libo11y/rum-expo-router`) are published on npm at `0.8.0` and also
+attached as tarballs to the `ts/v0.8.0` GitHub Release.
 
 ## Data model
 

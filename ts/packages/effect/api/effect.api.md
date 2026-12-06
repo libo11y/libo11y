@@ -67,7 +67,7 @@ export interface ScopedLayerOptions extends LayerOptions {
 export function tracerLayer(telemetry: Telemetry): Layer.Layer<OtelTracer.OtelTracer>;
 
 // @public
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 // (No @packageDocumentation comment for this package)
 

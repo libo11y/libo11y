@@ -106,9 +106,8 @@ in the app directory: groups such as `(tabs)` are left out, a trailing
 ## Status
 
 A preview. The package first ships in `ts/v0.6.0`, with
-`@libo11y/rum-react-native` at the same version. It is published on npm at
-`0.7.0` (and attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)):
+`@libo11y/rum-react-native` at the same version. It is published on npm at `0.8.0` (and attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)):
 
 ```sh
 npm install @libo11y/rum-react-native @libo11y/rum-expo-router

@@ -45,7 +45,7 @@ func Releases() []Release {
 		{Family: "spec", Tag: "spec/v1.4.0", Version: "1.4.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "go", Tag: "go/v0.6.0", Version: "0.6.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "go/o11yrum", Tag: "go/o11yrum/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
-		{Family: "ts", Tag: "ts/v0.7.0", Version: "0.7.0", SpecVersion: "1.4.0", Status: "released"},
+		{Family: "ts", Tag: "ts/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "rust", Tag: "rust/v0.2.0", Version: "0.2.0", SpecVersion: "1.3.0", Status: "released"},
 		{Family: "python", Tag: "python/v0.1.0", Version: "0.1.0", SpecVersion: "1.2.0", Status: "released"},
 		{Family: "zig", Tag: "zig/v0.2.0", Version: "0.2.0", SpecVersion: "1.3.0", Status: "released"},
@@ -93,10 +93,10 @@ func Catalog() []Entry {
 			Runtime:  "Bun 1.3.13, Node 24",
 			DocPath:  "ts/packages/server/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/server", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/server"},
-				{Name: "@libo11y/core", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/core"},
-				{Name: "@libo11y/spec", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/spec"},
-				{Name: "@libo11y/test", Product: "test", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/test"},
+				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/server"},
+				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/core"},
+				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/spec"},
+				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/test"},
 			},
 		},
 		{
@@ -107,13 +107,13 @@ func Catalog() []Entry {
 			Runtime:  "Modern browsers",
 			DocPath:  "ts/packages/rum/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/web", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/web"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum"},
-				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react", Notes: "React error boundary and hooks"},
-				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-tanstack-router", Notes: "TanStack Router view tracking"},
-				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-connect", Notes: "Connect RPC request naming"},
-				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-replay", Notes: "Session replay collector over rrweb"},
-				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/sourcemaps", Notes: "Build-time source map uploader CLI and library"},
+				{Name: "@libo11y/web", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/web"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum"},
+				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react", Notes: "React error boundary and hooks"},
+				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-tanstack-router", Notes: "TanStack Router view tracking"},
+				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-connect", Notes: "Connect RPC request naming"},
+				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-replay", Notes: "Session replay collector over rrweb"},
+				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/sourcemaps", Notes: "Build-time source map uploader CLI and library"},
 			},
 		},
 		{
@@ -124,8 +124,8 @@ func Catalog() []Entry {
 			Runtime:  "Chrome / Chromium MV3",
 			DocPath:  "ts/packages/webext/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/webext", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/webext"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum", Notes: "Pairs with @libo11y/webext for extension pages"},
+				{Name: "@libo11y/webext", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/webext"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum", Notes: "Pairs with @libo11y/webext for extension pages"},
 			},
 		},
 		{
@@ -136,9 +136,9 @@ func Catalog() []Entry {
 			Runtime:  "React Native / Expo (Hermes)",
 			DocPath:  "ts/packages/react-native/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/react-native", Product: "core", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/react-native", Notes: "Preview; first shipped in ts/v0.4.0"},
-				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react-native", Notes: "Preview; pairs with @libo11y/react-native"},
-				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.7.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-expo-router", Notes: "Expo Router screen naming for @libo11y/rum-react-native"},
+				{Name: "@libo11y/react-native", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/react-native", Notes: "Preview; first shipped in ts/v0.4.0"},
+				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react-native", Notes: "Preview; pairs with @libo11y/react-native"},
+				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-expo-router", Notes: "Expo Router screen naming for @libo11y/rum-react-native"},
 			},
 		},
 		{

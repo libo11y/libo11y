@@ -26,7 +26,7 @@ browsers, Manifest V3 extensions and React Native apps.
 | Language | Status | Location |
 |----------|--------|----------|
 | Go | Implemented | [`go/`](go/) |
-| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) are unreleased | [`ts/`](ts/) |
+| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) in `ts/v0.8.0` | [`ts/`](ts/) |
 | Zig | Implemented for Zig 0.17.1 (`zig/v0.2.0`) | [`zig/`](zig/) |
 | Python | Implemented for Python 3.12, 3.13, and 3.14 (`python/v0.1.0`) | [`python/`](python/) |
 | C | Implemented for C11 (`c/v0.2.0`, pure C11 ABI backed by `zig/`) | [`c/`](c/) |
@@ -138,7 +138,7 @@ telemetry.consent.grant();
 token for it. `@libo11y/rum`, its adapters, `@libo11y/rum-replay`, and
 `@libo11y/sourcemaps` install directly from npm (and are also attached as
 tarballs to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 The gateway installs with `go install` or as the
 `ghcr.io/libo11y/o11yrum-gateway` image, as
 [Installation (Go)](#installation-go) shows. Every RUM group in the
@@ -218,7 +218,7 @@ Grafana, provision them, or install the whole pack with kustomize from the
 
 The latest Go release, `go/v0.6.0`, implements spec 1.4.0 and stamps that
 version's schema URL on every resource. The TypeScript packages at
-`ts/v0.7.0` implement spec 1.4.0 too.
+`ts/v0.8.0` implement spec 1.4.0 too.
 
 ## Quick start (Go)
 
@@ -302,8 +302,8 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
-npm install @libo11y/workers         # Cloudflare Workers and Durable Objects (unreleased)
-npm install @libo11y/effect          # Effect 4 over any of the platforms above (unreleased)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz # Cloudflare Workers and Durable Objects (not on npm yet)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz  # Effect 4 over any platform above (not on npm yet)
 ```
 
 The packages release together at one version, and they are built on
@@ -321,10 +321,12 @@ RUM for React Native apps over `@libo11y/react-native`, and
 that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
 `@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
 and `@libo11y/effect`, which reports Effect 4 programs through any of the
-platform packages, are not released yet.
-The fifteen released packages are published on npm at `0.7.0` and attached as
-tarballs to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0).
+platform packages, first ship in `ts/v0.8.0`.
+Fifteen packages are published on npm at `0.8.0`, and all seventeen are
+attached as tarballs to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(including `@libo11y/workers` and `@libo11y/effect`, which install from there
+until their first npm publish).
 
 ## Quick start (TypeScript)
 
@@ -949,7 +951,7 @@ Each language and product versions independently using path-prefixed semver tags
 | `spec` | `spec/v1.4.0` | `1.4.0` | released |
 | `go` | `go/v0.6.0` | `1.4.0` | released |
 | `go/o11yrum` | `go/o11yrum/v0.8.0` | `1.4.0` | released |
-| `ts` | `ts/v0.7.0` | `1.4.0` | released |
+| `ts` | `ts/v0.8.0` | `1.4.0` | released |
 | `rust` | `rust/v0.2.0` | `1.3.0` | released |
 | `python` | `python/v0.1.0` | `1.2.0` | released |
 | `zig` | `zig/v0.2.0` | `1.3.0` | released |
@@ -1020,10 +1022,10 @@ Each language and product versions independently using path-prefixed semver tags
 | Platform | Products | Packages | Version |
 |---|---|---|---|
 | Go (`go`) | core, gateway | `github.com/libo11y/libo11y/go`, `github.com/libo11y/libo11y/go/o11ygin`, `github.com/libo11y/libo11y/go/o11yconnect`, `github.com/libo11y/libo11y/go/o11ysql`, `github.com/libo11y/libo11y/go/o11yrum` | `0.6.0` |
-| TypeScript (Bun and Node) (`ts-server`) | core | `@libo11y/server`, `@libo11y/core`, `@libo11y/spec`, `@libo11y/test` | `0.7.0` |
-| Browser (Web and RUM) (`browser`) | core, rum | `@libo11y/web`, `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`, `@libo11y/rum-replay`, `@libo11y/sourcemaps` | `0.7.0` |
-| Manifest V3 Browser Extension (`webext`) | core, rum | `@libo11y/webext`, `@libo11y/rum` | `0.7.0` |
-| React Native (Hermes / Expo) (`react-native`) | core, rum | `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router` | `0.7.0` |
+| TypeScript (Bun and Node) (`ts-server`) | core | `@libo11y/server`, `@libo11y/core`, `@libo11y/spec`, `@libo11y/test` | `0.8.0` |
+| Browser (Web and RUM) (`browser`) | core, rum | `@libo11y/web`, `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`, `@libo11y/rum-replay`, `@libo11y/sourcemaps` | `0.8.0` |
+| Manifest V3 Browser Extension (`webext`) | core, rum | `@libo11y/webext`, `@libo11y/rum` | `0.8.0` |
+| React Native (Hermes / Expo) (`react-native`) | core, rum | `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router` | `0.8.0` |
 | Rust (`rust`) | core | `libo11y`, `libo11y-http`, `libo11y-reqwest`, `libo11y-tonic`, `libo11y-connect`, `libo11y-sqlx`, `libo11y-test`, `libo11y-cli` | `0.2.0` |
 | Python (`python`) | core | `libo11y` | `0.1.0` |
 | Java (`java`) | core | `ing.o11y:libo11y`, `ing.o11y:libo11y-spring-boot-starter`, `ing.o11y:libo11y-micrometer`, `ing.o11y:libo11y-test`, `ing.o11y:libo11y-bom` | `0.2.0` |
@@ -1176,10 +1178,10 @@ libo11y provides one opinionated setup call per language built purely on OpenTel
 | Platform | Products | Packages | Version |
 |---|---|---|---|
 | Go (`go`) | core, gateway | `github.com/libo11y/libo11y/go`, `github.com/libo11y/libo11y/go/o11ygin`, `github.com/libo11y/libo11y/go/o11yconnect`, `github.com/libo11y/libo11y/go/o11ysql`, `github.com/libo11y/libo11y/go/o11yrum` | `0.6.0` |
-| TypeScript (Bun and Node) (`ts-server`) | core | `@libo11y/server`, `@libo11y/core`, `@libo11y/spec`, `@libo11y/test` | `0.7.0` |
-| Browser (Web and RUM) (`browser`) | core, rum | `@libo11y/web`, `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`, `@libo11y/rum-replay`, `@libo11y/sourcemaps` | `0.7.0` |
-| Manifest V3 Browser Extension (`webext`) | core, rum | `@libo11y/webext`, `@libo11y/rum` | `0.7.0` |
-| React Native (Hermes / Expo) (`react-native`) | core, rum | `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router` | `0.7.0` |
+| TypeScript (Bun and Node) (`ts-server`) | core | `@libo11y/server`, `@libo11y/core`, `@libo11y/spec`, `@libo11y/test` | `0.8.0` |
+| Browser (Web and RUM) (`browser`) | core, rum | `@libo11y/web`, `@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`, `@libo11y/rum-replay`, `@libo11y/sourcemaps` | `0.8.0` |
+| Manifest V3 Browser Extension (`webext`) | core, rum | `@libo11y/webext`, `@libo11y/rum` | `0.8.0` |
+| React Native (Hermes / Expo) (`react-native`) | core, rum | `@libo11y/react-native`, `@libo11y/rum-react-native`, `@libo11y/rum-expo-router` | `0.8.0` |
 | Rust (`rust`) | core | `libo11y`, `libo11y-http`, `libo11y-reqwest`, `libo11y-tonic`, `libo11y-connect`, `libo11y-sqlx`, `libo11y-test`, `libo11y-cli` | `0.2.0` |
 | Python (`python`) | core | `libo11y` | `0.1.0` |
 | Java (`java`) | core | `ing.o11y:libo11y`, `ing.o11y:libo11y-spring-boot-starter`, `ing.o11y:libo11y-micrometer`, `ing.o11y:libo11y-test`, `ing.o11y:libo11y-bom` | `0.2.0` |
@@ -4633,7 +4635,7 @@ capabilities row by row. All three pass the full shared `conformance/` suite
 (instance-id, endpoint-sanitize, PII hash, and all 46 application registry
 cases).
 
-The matrix describes the latest releases: `go/v0.6.0`, `ts/v0.7.0`,
+The matrix describes the latest releases: `go/v0.6.0`, `ts/v0.8.0`,
 `zig/v0.2.0`, `python/v0.1.0`, `c/v0.2.0`, and `rust/v0.2.0`.
 
 A status describes how a capability is designed and built. It does not say
@@ -4716,12 +4718,12 @@ differs.
 | Unclassified record body | gap | the policy classifies attributes by key, never a log record's body. Go has the same gap |
 | No environment-resource shadowing | idiom | the JS providers do not merge the environment resource themselves, so a key the policy drops from `OTEL_RESOURCE_ATTRIBUTES` cannot return. Go shadows such keys with empty values because its SDK reads the environment again. A test proves a PII key from the environment is absent from exported spans |
 | Kubernetes identity through `OTEL_RESOURCE_ATTRIBUTES` | idiom | the server platform has no Downward API detector. A detector would need environment variable names of its own, and libo11y reads only `OTEL_*`. Go has no detector either. The server README has the manifest snippet |
-| Cloudflare Workers and Durable Objects | idiom | `@libo11y/workers` (unreleased) is the platform for workerd. A Worker has no process environment, so the standard `OTEL_*` variables come from the string-valued keys of the env bindings object passed as `env`, never from `process.env`. `setup` is memoized per isolate and called inside a handler, because workerd lets no timer or I/O start in a module's global scope. Exports are OTLP/HTTP over `fetch`, or over a service or Workers VPC binding's `fetch`, with no retries. `scheduleFlush` hands a flush to `waitUntil` after each invocation. The only Node builtin is `node:async_hooks`, for the `AsyncLocalStorage` context, which needs the `nodejs_compat` or `nodejs_als` flag. A smoke test runs it under a real workerd. Go has no counterpart |
+| Cloudflare Workers and Durable Objects | idiom | `@libo11y/workers` (from `ts/v0.8.0`) is the platform for workerd. A Worker has no process environment, so the standard `OTEL_*` variables come from the string-valued keys of the env bindings object passed as `env`, never from `process.env`. `setup` is memoized per isolate and called inside a handler, because workerd lets no timer or I/O start in a module's global scope. Exports are OTLP/HTTP over `fetch`, or over a service or Workers VPC binding's `fetch`, with no retries. `scheduleFlush` hands a flush to `waitUntil` after each invocation. The only Node builtin is `node:async_hooks`, for the `AsyncLocalStorage` context, which needs the `nodejs_compat` or `nodejs_als` flag. A smoke test runs it under a real workerd. Go has no counterpart |
 | Metrics exported on flush in workerd | idiom | a timer runs only while an invocation is alive, so `@libo11y/workers` has no periodic metric reader. Its reader exports CUMULATIVE metrics when the telemetry flushes, at most once per `metricsFlushIntervalMillis` (15 s), and at shutdown. Traces and logs export on every flush |
 | Flushes isolated per invocation | idiom | workerd ties a promise to the invocation that made it, so a flush that waits on another invocation's export can be cut off when that invocation ends. The workers platform sets core's `Platform.isolatedFlushes`, and a flush then waits only for the exports it starts itself |
 | workerd clock | gap | `Date.now()` and `performance.now()` advance only across I/O in workerd, so a span that does only CPU work has a duration of 0 |
 | Cumulative series per isolate | gap | every isolate has its own `service.instance.id` and cumulative series, so a metrics backend sees a new series per isolate, and an evicted isolate's measurements since its last metric export are lost |
-| Effect 4 | idiom | `@libo11y/effect` (unreleased) wraps setup: `layer(telemetry)` installs `@effect/opentelemetry`'s Effect Tracer over the telemetry's tracer provider, an Effect Logger over the libo11y logger (annotations as attributes, log spans as `effect.log_span.*`, causes as `exception.*`, correlated and classified), and Effect metrics on the policy-wrapping meter provider, with exemplars. It runs over `@libo11y/server`, `@libo11y/workers` and `@libo11y/web`. Go has no counterpart |
+| Effect 4 | idiom | `@libo11y/effect` (from `ts/v0.8.0`) wraps setup: `layer(telemetry)` installs `@effect/opentelemetry`'s Effect Tracer over the telemetry's tracer provider, an Effect Logger over the libo11y logger (annotations as attributes, log spans as `effect.log_span.*`, causes as `exception.*`, correlated and classified), and Effect metrics on the policy-wrapping meter provider, with exemplars. It runs over `@libo11y/server`, `@libo11y/workers` and `@libo11y/web`. Go has no counterpart |
 | Effect metrics registered by callback | gap | the bridge wraps each Effect metric series' update hook as Effect registers it, so a series registered with `Metric.registerUnsafe`, which reports only through its read hook, is exported only when it is a gauge |
 | React Native tap names from React's internal instance handle | idiom | `@libo11y/rum-react-native`'s `RumTouchBoundary` sees a touch only as the touched host element. The element's `o11yName`, `aria-label` and `accessibilityLabel`, and its parents', are reachable only through React's internal instance handle (`__internalInstanceHandle` on Fabric's `EventTarget` dispatch, `_targetInst` on the legacy dispatch). RUM reads them without changing anything; a React Native release without the handle leaves taps unnamed. React Native runs `onPress` before touch events bubble, so the requests a tap's handler starts are not its children, though the tap waits for them before it settles |
 | React Native render errors without a boundary | gap | React Native hands a render error to an error boundary, or crashes the app through its exceptions manager, and never through the global handler `errors()` wraps. An app reports render errors through `@libo11y/rum-react`'s `RumErrorBoundary` or `rum.addError` with source `boundary` in its own boundary. A render error no boundary catches is lost until the native module reports crashes |
@@ -5192,8 +5194,8 @@ All shipped browser, extension, replay, source-map, and React Native
 packages (`@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
 `@libo11y/rum-connect`, `@libo11y/sourcemaps`, `@libo11y/rum-replay`,
 `@libo11y/react-native`, `@libo11y/rum-react-native` and
-`@libo11y/rum-expo-router`) are published on npm at `0.7.0` and also
-attached as tarballs to the `ts/v0.7.0` GitHub Release.
+`@libo11y/rum-expo-router`) are published on npm at `0.8.0` and also
+attached as tarballs to the `ts/v0.8.0` GitHub Release.
 
 ## Data model
 
@@ -10295,11 +10297,14 @@ each release.
 `ts/v0.3.0`. `@libo11y/rum-replay` and `@libo11y/react-native` first ship
 in `ts/v0.4.0`, and `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` first ship in `ts/v0.6.0` (`ts/v0.5.0` was
-never published). `@libo11y/workers` and `@libo11y/effect` are unreleased. `@libo11y/react-native`, `@libo11y/rum-react-native` and
+never published). `@libo11y/workers` and `@libo11y/effect` first ship in
+`ts/v0.8.0`. `@libo11y/react-native`, `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` are previews: their
-APIs can change in a minor release. All fifteen packages are published on
-npm at `0.7.0` and attached as tarballs to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0).
+APIs can change in a minor release. Fifteen packages are published on npm
+at `0.8.0`, and all seventeen are attached as tarballs to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(including `@libo11y/workers` and `@libo11y/effect`, which install from there
+until their first npm publish).
 Every package implements spec 1.4.0.
 [docs/PARITY.md](../docs/PARITY.md) compares every capability with Go.
 
@@ -10325,8 +10330,9 @@ For a Cloudflare Worker or Durable Object, install the Workers platform,
 and for an Effect application the Effect bridge beside its platform:
 
 ```sh
-npm install @libo11y/workers                                  # Cloudflare Workers and Durable Objects
-npm install @libo11y/effect effect @effect/opentelemetry      # Effect 4, over any platform package
+# Not on npm yet: install them from the ts/v0.8.0 GitHub Release.
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz effect @effect/opentelemetry
 ```
 
 The [workers README](packages/workers/README.md) covers the compatibility
@@ -10931,6 +10937,11 @@ exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
+The package first ships in `ts/v0.8.0`. Until its first npm publish,
+install it from the tarball on the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0):
+`npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz`.
+
 `effect` and `@effect/opentelemetry` (both `^4.2.0`) and
 `@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
 `@effect/opentelemetry` 4.2.0 is the first release built on OpenTelemetry
@@ -11270,9 +11281,8 @@ over-the-air update running on an older binary gets.
 
 ## Status
 
-A preview. The package first ships in `ts/v0.4.0`, is published on npm at
-`0.7.0` (and attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)),
+A preview. The package first ships in `ts/v0.4.0`, is published on npm at `0.8.0` (and attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)),
 and its API can change in a minor release:
 
 ```sh
@@ -11303,9 +11313,9 @@ and 2.x transports.
 ## Status
 
 The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.7.0` (also attached as a
+the same version, and is published on npm at `0.8.0` (also attached as a
 tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 ## Usage
 
@@ -11467,9 +11477,8 @@ in the app directory: groups such as `(tabs)` are left out, a trailing
 ## Status
 
 A preview. The package first ships in `ts/v0.6.0`, with
-`@libo11y/rum-react-native` at the same version. It is published on npm at
-`0.7.0` (and attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)):
+`@libo11y/rum-react-native` at the same version. It is published on npm at `0.8.0` (and attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)):
 
 ```sh
 npm install @libo11y/rum-react-native @libo11y/rum-expo-router
@@ -11872,9 +11881,8 @@ every `onPress`, which would put RUM inside every press of the app.
 
 ## Status
 
-A preview. The package first ships in `ts/v0.6.0`, is published on npm at
-`0.7.0` (and attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)),
+A preview. The package first ships in `ts/v0.6.0`, is published on npm at `0.8.0` (and attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)),
 and its API can change in a minor release. Errors, taps and the Expo
 Router adapter [`@libo11y/rum-expo-router`](../rum-expo-router) ship with
 it. Native crashes and hangs on iOS and the native app start come with
@@ -11902,9 +11910,9 @@ It needs React 18.3 or 19 as a peer dependency.
 ## Status
 
 The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.7.0` (also attached as a
+the same version, and is published on npm at `0.8.0` (also attached as a
 tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 ## Usage
 
@@ -11998,9 +12006,9 @@ npm install @libo11y/rum @libo11y/rum-replay
 ## Status
 
 The package first ships in `ts/v0.4.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.7.0` (also attached as a
+the same version, and is published on npm at `0.8.0` (also attached as a
 tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 The RUM gateway stores what it uploads from `go/o11yrum/v0.2.0` on, once
 an app enables replay; see
@@ -12220,9 +12228,9 @@ Its tests run against `@tanstack/router-core` 1.171 and
 ## Status
 
 The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.7.0` (also attached as a
+the same version, and is published on npm at `0.8.0` (also attached as a
 tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 ## Usage
 
@@ -12305,9 +12313,9 @@ npm install @libo11y/rum
 
 ## Status
 
-The package first ships in `ts/v0.3.0` and is published on npm at `0.7.0`
+The package first ships in `ts/v0.3.0` and is published on npm at `0.8.0`
 (also attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 The package has the core (sessions, consent, sampling, the retention
 buffer and view summaries), the `views()`, `actions()`, `errors()`,
@@ -13168,9 +13176,9 @@ fingerprint. It runs on Bun 1.3.13 and Node 24.
 npm install --save-dev @libo11y/sourcemaps
 ```
 
-The package first ships in `ts/v0.3.0` and is published on npm at `0.7.0`
+The package first ships in `ts/v0.3.0` and is published on npm at `0.8.0`
 (also attached as a tarball to the
-[`ts/v0.7.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.7.0)).
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
 
 The gateway stores each map under the app's `service.name`, the release's
 `service.version`, the over-the-air update ID when there is one, and the
@@ -14209,6 +14217,11 @@ metrics exported on flush, flushing through `waitUntil`, and spans for
 ```sh
 npm install @libo11y/workers
 ```
+
+The package first ships in `ts/v0.8.0`. Until its first npm publish,
+install it from the tarball on the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0):
+`npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz`.
 
 `@opentelemetry/api` is a peer dependency. npm 7 and later and Bun install
 it automatically. If your application already depends on it, use a version

@@ -1,6 +1,6 @@
 {
   "name": "@libo11y/workers",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "The libo11y platform for Cloudflare Workers and Durable Objects (workerd): setup memoized per isolate, OTLP/HTTP export over fetch or a service binding, the AsyncLocalStorage context, cumulative metrics exported on flush, flushing through waitUntil, and spans for fetch, queue and scheduled handlers.",
   "license": "Apache-2.0",
