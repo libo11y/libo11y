@@ -11,6 +11,7 @@ import {
 } from "@libo11y/rum-expo-router/universal";
 import { useRum } from "@libo11y/rum-react";
 import { render, waitFor } from "@testing-library/react-native";
+import { useNavigationContainerRef } from "expo-router";
 import { createElement, type ReactNode } from "react";
 import { Text } from "react-native";
 
@@ -25,9 +26,12 @@ function UniversalProbe(props: {
 
 function CaptureRumProbe(props: {
   readonly onRum: (rum: { addError(e: unknown): void } | undefined) => void;
+  readonly onNavRef?: (ref: ReturnType<typeof useNavigationContainerRef>) => void;
 }): ReactNode {
   const r = useRum();
+  const navRef = useNavigationContainerRef();
   props.onRum(r);
+  props.onNavRef?.(navRef);
   const st = useUniversalRum();
   return createElement(Text, null, st.status);
 }
@@ -356,6 +360,10 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
     expoRouter: false,
     native: { clientToken: "pub-switch", accessibilityNames: false },
   };
+  let navRef: ReturnType<typeof useNavigationContainerRef> | undefined;
+  const captureNavRef = (ref: ReturnType<typeof useNavigationContainerRef>): void => {
+    navRef = ref;
+  };
   await switchView.rerender(
     createElement(
       UniversalRumProvider,
@@ -363,7 +371,7 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
         config: ownedOpts,
         onReady: (h) => readyHandles.push(h),
       },
-      createElement(CaptureRumProbe, { onRum: captureRum }),
+      createElement(CaptureRumProbe, { onRum: captureRum, onNavRef: captureNavRef }),
     ),
   );
   await waitFor(() => expect(readyHandles).toHaveLength(3));
@@ -371,17 +379,24 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
   expect(switchedOwned).not.toBe(b.h);
 
   // Rerendering the active owned options with expoRouter flipped to true keeps expoRouter locked to false
-  // (if ExpoRouterBridge mounted here outside an Expo Router context, it would throw).
-  await switchView.rerender(
-    createElement(
-      UniversalRumProvider,
-      {
-        config: { ...ownedOpts, expoRouter: true },
-        onReady: (h) => readyHandles.push(h),
-      },
-      createElement(CaptureRumProbe, { onRum: captureRum }),
-    ),
-  );
+  // so ExpoRouterBridge never mounts and never registers a navigation state listener.
+  expect(navRef).toBeDefined();
+  const addListenerSpy = jest.spyOn(navRef as NonNullable<typeof navRef>, "addListener");
+  try {
+    await switchView.rerender(
+      createElement(
+        UniversalRumProvider,
+        {
+          config: { ...ownedOpts, expoRouter: true },
+          onReady: (h) => readyHandles.push(h),
+        },
+        createElement(CaptureRumProbe, { onRum: captureRum, onNavRef: captureNavRef }),
+      ),
+    );
+    expect(addListenerSpy).not.toHaveBeenCalled();
+  } finally {
+    addListenerSpy.mockRestore();
+  }
 
   await switchView.unmount();
   await switchedOwned?.telemetry.shutdown();

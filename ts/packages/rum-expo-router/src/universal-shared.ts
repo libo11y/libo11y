@@ -478,14 +478,12 @@ function safeShutdown(handle: UniversalRumHandle): Promise<void> {
     );
 }
 
-/** Internal mutable refs held by UniversalRumProviderBase across renders and effects. */
+/** Internal mutable refs held by UniversalRumProviderBase across committed effects. */
 export interface ProviderLifecycleRefs {
   buffer: BufferingRum | undefined;
   loader: UniversalRumLoader | undefined;
   activeLoader: UniversalRumLoader | undefined;
-  handleLoader?: UniversalRumLoader | undefined;
   owned: boolean;
-  ownedExpoRouter?: boolean | undefined;
   ownedHandle: UniversalRumHandle | undefined;
   pendingShutdown: Promise<void>;
   notifiedReady: boolean;
@@ -516,9 +514,7 @@ export function runProviderEffect(params: {
 
   if (loader === undefined) {
     refs.activeLoader = undefined;
-    refs.handleLoader = undefined;
     refs.loader = undefined;
-    refs.ownedExpoRouter = undefined;
     refs.notifiedReady = false;
     if (refs.ownedHandle !== undefined) {
       const prev = refs.ownedHandle;
@@ -556,7 +552,6 @@ export function runProviderEffect(params: {
         }
         if (handle !== undefined) {
           if (owned) refs.ownedHandle = handle;
-          refs.handleLoader = loader;
           buffer?.attach(handle.rum);
           setState({ status: "ready", handle });
           if (!refs.notifiedReady) {
@@ -565,14 +560,12 @@ export function runProviderEffect(params: {
           }
           return undefined;
         }
-        refs.handleLoader = undefined;
         buffer?.discard();
         setState({ status: "ready" });
         return undefined;
       },
       (error: unknown) => {
         if (cancelled) return;
-        refs.handleLoader = undefined;
         buffer?.discard();
         safeCall(() => onError()?.(error));
         setState({ status: "ready" });
@@ -600,6 +593,79 @@ export function runProviderEffect(params: {
   };
 }
 
+const LOADING_STATE: UniversalRumState = Object.freeze({ status: "loading" });
+const READY_EMPTY_STATE: UniversalRumState = Object.freeze({ status: "ready" });
+
+interface ConfigSession {
+  readonly kind: "none" | "caller" | "owned";
+  readonly callerLoader: UniversalRumLoader | undefined;
+  readonly loader: UniversalRumLoader | undefined;
+  readonly buffer: BufferingRum | undefined;
+  readonly ownedExpoRouter: boolean | undefined;
+  onReady: ((handle: UniversalRumHandle) => void) | undefined;
+  onError: ((error: unknown) => void) | undefined;
+  configOnError: ((error: unknown) => void) | undefined;
+}
+
+function createConfigSession(params: {
+  readonly kind: "none" | "caller" | "owned";
+  readonly callerLoader: UniversalRumLoader | undefined;
+  readonly configOptions: UniversalRumOptions | undefined;
+  readonly maxErrors: number;
+  readonly requestedEnableRouter: boolean;
+  readonly createLoader: UniversalProviderDeps["createLoader"];
+  readonly activeLoaderMatches: (loader: UniversalRumLoader | undefined) => boolean;
+  readonly onReady: ((handle: UniversalRumHandle) => void) | undefined;
+  readonly onError: ((error: unknown) => void) | undefined;
+}): ConfigSession {
+  if (params.kind === "none") {
+    return {
+      kind: "none",
+      callerLoader: undefined,
+      loader: undefined,
+      buffer: undefined,
+      ownedExpoRouter: undefined,
+      onReady: params.onReady,
+      onError: params.onError,
+      configOnError: undefined,
+    };
+  }
+  if (params.kind === "caller") {
+    return {
+      kind: "caller",
+      callerLoader: params.callerLoader,
+      loader: params.callerLoader,
+      buffer: createBufferingRum(params.maxErrors),
+      ownedExpoRouter: undefined,
+      onReady: params.onReady,
+      onError: params.onError,
+      configOnError: undefined,
+    };
+  }
+  const initialExpoRouter = params.requestedEnableRouter;
+  const session: ConfigSession = {
+    kind: "owned",
+    callerLoader: undefined,
+    loader: undefined,
+    buffer: createBufferingRum(params.maxErrors),
+    ownedExpoRouter: initialExpoRouter,
+    onReady: params.onReady,
+    onError: params.onError,
+    configOnError: params.configOptions?.onError,
+  };
+  let createdLoader: UniversalRumLoader | undefined;
+  const mergedOptions: UniversalRumOptions = Object.assign({}, params.configOptions, {
+    expoRouter: initialExpoRouter,
+    onError: (err: unknown): void => {
+      if (!params.activeLoaderMatches(createdLoader)) return;
+      safeCall(() => session.configOnError?.(err));
+      safeCall(() => session.onError?.(err));
+    },
+  });
+  createdLoader = params.createLoader(mergedOptions);
+  return Object.assign(session, { loader: createdLoader });
+}
+
 /** Shared top-level provider component parameterized by platform dependencies. */
 export function UniversalRumProviderBase(
   props: UniversalRumProviderProps & { readonly deps: UniversalProviderDeps },
@@ -608,7 +674,11 @@ export function UniversalRumProviderBase(
   const hasConfig = props.config !== undefined;
   const callerLoader = typeof props.config === "function" ? props.config : undefined;
   const configOptions = typeof props.config === "object" ? props.config : undefined;
-  const owned = hasConfig && callerLoader === undefined;
+  const nextKind: "none" | "caller" | "owned" = !hasConfig
+    ? "none"
+    : callerLoader !== undefined
+      ? "caller"
+      : "owned";
   const maxErrors =
     props.maxBufferedErrors ?? configOptions?.maxBufferedErrors ?? DEFAULT_MAX_BUFFERED_ERRORS;
 
@@ -625,60 +695,41 @@ export function UniversalRumProviderBase(
     buffer: undefined,
     loader: undefined,
     activeLoader: undefined,
-    handleLoader: undefined,
     owned: false,
-    ownedExpoRouter: undefined,
     ownedHandle: undefined,
     pendingShutdown: Promise.resolve(),
     notifiedReady: false,
     warnedExpoRouterMismatch: false,
   });
-  const onReadyRef = useRef(props.onReady);
-  onReadyRef.current = props.onReady;
-  const onErrorRef = useRef(props.onError);
-  onErrorRef.current = props.onError;
 
-  if (!hasConfig) {
-    refs.current.loader = undefined;
-    refs.current.owned = false;
-    refs.current.ownedExpoRouter = undefined;
-    refs.current.notifiedReady = false;
-  } else if (callerLoader !== undefined) {
-    if (refs.current.loader !== callerLoader) {
-      refs.current.buffer = createBufferingRum(maxErrors);
-      refs.current.loader = callerLoader;
-      refs.current.owned = false;
-      refs.current.ownedExpoRouter = undefined;
-      refs.current.notifiedReady = false;
-    } else if (refs.current.buffer === undefined) {
-      refs.current.buffer = createBufferingRum(maxErrors);
-    }
-  } else if (configOptions !== undefined) {
-    if (refs.current.loader === undefined || !refs.current.owned) {
-      const initialExpoRouter = requestedEnableRouter;
-      let createdLoader: UniversalRumLoader | undefined;
-      const mergedOptions: UniversalRumOptions = Object.assign({}, configOptions, {
-        expoRouter: initialExpoRouter,
-        onError: (err: unknown): void => {
-          if (refs.current.activeLoader !== createdLoader) return;
-          safeCall(() => configOptions.onError?.(err));
-          safeCall(() => onErrorRef.current?.(err));
-        },
-      });
-      createdLoader = deps.createLoader(mergedOptions);
-      refs.current.buffer = createBufferingRum(maxErrors);
-      refs.current.loader = createdLoader;
-      refs.current.owned = true;
-      refs.current.ownedExpoRouter = initialExpoRouter;
-      refs.current.notifiedReady = false;
-    } else if (refs.current.buffer === undefined) {
-      refs.current.buffer = createBufferingRum(maxErrors);
-    }
+  const buildSession = (): ConfigSession =>
+    createConfigSession({
+      kind: nextKind,
+      callerLoader,
+      configOptions,
+      maxErrors,
+      requestedEnableRouter,
+      createLoader: deps.createLoader,
+      activeLoaderMatches: (loader) => loader !== undefined && refs.current.activeLoader === loader,
+      onReady: props.onReady,
+      onError: props.onError,
+    });
+
+  // Hold per-config session in React state rather than mutating lifecycle refs during render so
+  // suspended/abandoned concurrent renders never corrupt the committed config's loader or buffer.
+  const [session, setSession] = useState<ConfigSession>(buildSession);
+  const sessionMatches =
+    session.kind === nextKind && (nextKind !== "caller" || session.callerLoader === callerLoader);
+  let activeSession = session;
+  if (!sessionMatches) {
+    activeSession = buildSession();
+    setSession(activeSession);
   }
 
-  const enableRouter = owned
-    ? (refs.current.ownedExpoRouter ?? requestedEnableRouter)
-    : requestedEnableRouter;
+  const enableRouter =
+    activeSession.kind === "owned"
+      ? (activeSession.ownedExpoRouter ?? requestedEnableRouter)
+      : requestedEnableRouter;
 
   if (
     hasTaggedExpoRouter &&
@@ -696,34 +747,58 @@ export function UniversalRumProviderBase(
     );
   }
 
-  const [state, setState] = useState<UniversalRumState>(() =>
-    hasConfig ? { status: "loading" } : { status: "ready" },
-  );
+  const [stateEntry, setStateEntry] = useState<{
+    readonly session: ConfigSession;
+    readonly state: UniversalRumState;
+  }>(() => ({
+    session: activeSession,
+    state: hasConfig ? LOADING_STATE : READY_EMPTY_STATE,
+  }));
 
-  useEffect(
-    () =>
-      runProviderEffect({
-        hasConfig,
-        owned,
-        callerLoader,
-        refs: refs.current,
-        setState,
-        onReady: () => onReadyRef.current,
-        onError: () => onErrorRef.current,
-      }),
-    [hasConfig, owned, callerLoader],
-  );
+  // Update callbacks on the committed session in a passive effect so a previous session's failure
+  // during a transition commit can never invoke the replacement session's onError callback.
+  useEffect(() => {
+    activeSession.onReady = props.onReady;
+    activeSession.onError = props.onError;
+    activeSession.configOnError = configOptions?.onError;
+  }, [activeSession, props.onReady, props.onError, configOptions?.onError]);
 
-  const activeHandle = refs.current.handleLoader === refs.current.loader ? state.handle : undefined;
-  const visibleState: UniversalRumState =
-    activeHandle !== undefined
-      ? state
-      : hasConfig && state.handle !== undefined
-        ? { status: "loading" }
-        : hasConfig
-          ? state
-          : { status: "ready" };
-  const activeRum: Rum = activeHandle?.rum ?? (hasConfig ? (refs.current.buffer ?? darkRum) : darkRum);
+  useEffect(() => {
+    refs.current.buffer = activeSession.buffer;
+    refs.current.loader = activeSession.loader;
+    refs.current.owned = activeSession.kind === "owned";
+    refs.current.notifiedReady = false;
+    return runProviderEffect({
+      hasConfig: activeSession.kind !== "none",
+      owned: activeSession.kind === "owned",
+      callerLoader: activeSession.callerLoader,
+      refs: refs.current,
+      setState: (update) => {
+        setStateEntry((prev) => {
+          const base =
+            prev.session === activeSession
+              ? prev.state
+              : activeSession.kind === "none"
+                ? READY_EMPTY_STATE
+                : LOADING_STATE;
+          const next = typeof update === "function" ? update(base) : update;
+          if (prev.session === activeSession && prev.state === next) return prev;
+          return { session: activeSession, state: next };
+        });
+      },
+      onReady: () => activeSession.onReady,
+      onError: () => activeSession.onError,
+    });
+  }, [activeSession]);
+
+  const stateMatches = stateEntry.session === activeSession;
+  const visibleState: UniversalRumState = stateMatches
+    ? stateEntry.state
+    : hasConfig
+      ? LOADING_STATE
+      : READY_EMPTY_STATE;
+  const activeHandle = stateMatches ? stateEntry.state.handle : undefined;
+  const activeRum: Rum = activeHandle?.rum ?? (hasConfig ? (activeSession.buffer ?? darkRum) : darkRum);
 
   const boundaryProps =
     props.fallback === undefined ? { rum: activeRum } : { rum: activeRum, fallback: props.fallback };
