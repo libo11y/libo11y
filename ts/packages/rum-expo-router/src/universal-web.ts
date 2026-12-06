@@ -77,7 +77,7 @@ const WEB_PROVIDER_DEPS: UniversalProviderDeps = {
  * `RumErrorBoundary`, and `useExpoRouterRum`.
  */
 export function UniversalRumProvider(props: UniversalRumProviderProps): ReactNode {
-  return createElement(UniversalRumProviderBase, Object.assign({}, props, { deps: WEB_PROVIDER_DEPS }));
+  return createElement(UniversalRumProviderBase, { ...props, deps: WEB_PROVIDER_DEPS });
 }
 
 const _contract = {

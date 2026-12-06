@@ -5,6 +5,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   createBufferingRum,
+  createMemoizedSafeLoader,
   darkRum,
   type ProviderLifecycleRefs,
   runProviderEffect,
@@ -214,16 +215,57 @@ function emptyRefs(): ProviderLifecycleRefs {
     buffer: undefined,
     loader: undefined,
     activeLoader: undefined,
-    handle: undefined,
+    owned: false,
+    ownedHandle: undefined,
+    pendingShutdown: Promise.resolve(),
     notifiedReady: false,
+    warnedExpoRouterMismatch: false,
   };
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+test("createMemoizedSafeLoader clears its cached promise once explicit shutdown() settles", async () => {
+  let runs = 0;
+  let resolveShutdown: (() => void) | undefined;
+  const loader = createMemoizedSafeLoader(async () => {
+    runs++;
+    const rum = fakeRum();
+    return {
+      rum,
+      consent: {
+        state: () => "granted" as const,
+        grant: () => "granted" as const,
+        revoke: async () => {},
+        subscribe: () => () => {},
+      },
+      telemetry: {
+        shutdown: () =>
+          new Promise((resolve) => {
+            resolveShutdown = () => resolve({ ok: true });
+          }),
+      } as unknown as UniversalRumHandle["telemetry"],
+    };
+  }, {});
+
+  const h1 = await loader();
+  assert.ok(h1 !== undefined);
+  assert.equal(await loader(), h1);
+  assert.equal(runs, 1);
+
+  const shuttingDown = h1.telemetry.shutdown();
+  // Still shutting down: cached promise is not cleared until shutdown settles.
+  assert.equal(await loader(), h1);
+  resolveShutdown?.();
+  await shuttingDown;
+  await flushMicrotasks();
+
+  const h2 = await loader();
+  assert.ok(h2 !== undefined && h2 !== h1);
+  assert.equal(runs, 2);
+});
 
 test("runProviderEffect catches rejecting custom loader, discards buffer, calls onError, and transitions to ready", async () => {
   const refs = emptyRefs();
@@ -243,6 +285,7 @@ test("runProviderEffect catches rejecting custom loader, discards buffer, calls 
 
   runProviderEffect({
     hasConfig: true,
+    owned: false,
     refs,
     setState,
     onReady: () => undefined,
@@ -255,8 +298,8 @@ test("runProviderEffect catches rejecting custom loader, discards buffer, calls 
   assert.deepEqual(state, { status: "ready" });
 });
 
-test("runProviderEffect shuts down handle on cleanup after ready and when setup finishes after cancellation", async () => {
-  // Case 1: resolves while mounted, then unmounted / config removed -> shutdown called once.
+test("runProviderEffect shuts down owned handles on cleanup and after cancellation, never caller-owned loaders", async () => {
+  // Case 1 (owned): resolves while mounted, then unmounted -> shutdown called once.
   const refs1 = emptyRefs();
   const h1 = fakeHandle();
   refs1.buffer = createBufferingRum(5);
@@ -269,6 +312,7 @@ test("runProviderEffect shuts down handle on cleanup after ready and when setup 
 
   const cleanup1 = runProviderEffect({
     hasConfig: true,
+    owned: true,
     refs: refs1,
     setState: setState1,
     onReady: () => (h) => readySeen.push(h),
@@ -283,9 +327,9 @@ test("runProviderEffect shuts down handle on cleanup after ready and when setup 
   cleanup1?.();
   await flushMicrotasks();
   assert.equal(h1.shutdowns, 1);
-  assert.equal(refs1.handle, undefined);
+  assert.equal(refs1.ownedHandle, undefined);
 
-  // Case 2: cancelled mid-load before loader resolves -> shuts down handle immediately on resolve.
+  // Case 2 (owned): cancelled mid-load before loader resolves -> shuts down handle immediately on resolve.
   const refs2 = emptyRefs();
   const h2 = fakeHandle();
   let resolveLate: ((h: UniversalRumHandle | undefined) => void) | undefined;
@@ -303,6 +347,7 @@ test("runProviderEffect shuts down handle on cleanup after ready and when setup 
 
   const cleanup2 = runProviderEffect({
     hasConfig: true,
+    owned: true,
     refs: refs2,
     setState: setState2,
     onReady: () => undefined,
@@ -314,8 +359,157 @@ test("runProviderEffect shuts down handle on cleanup after ready and when setup 
   await flushMicrotasks();
 
   assert.equal(h2.shutdowns, 1);
-  assert.equal(buf2.pendingErrors(), 0);
   assert.equal(h2.rum.errors.length, 0);
+
+  // Case 3 (caller-owned loader): loader -> undefined -> loader keeps setups=1, shutdowns=0, handle alive.
+  let setups = 0;
+  const callerBox = fakeHandle();
+  const callerLoader = createMemoizedSafeLoader(async () => {
+    setups++;
+    return callerBox.handle;
+  }, {});
+  const refs3 = emptyRefs();
+  refs3.buffer = createBufferingRum(5);
+  refs3.loader = callerLoader;
+  let state3: UniversalRumState = { status: "loading" };
+  const setState3 = (u: UniversalRumState | ((prev: UniversalRumState) => UniversalRumState)): void => {
+    state3 = typeof u === "function" ? u(state3) : u;
+  };
+
+  const cleanup3a = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    refs: refs3,
+    setState: setState3,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(setups, 1);
+  assert.equal(callerBox.shutdowns, 0);
+  assert.equal(state3.handle, callerBox.handle);
+
+  // Toggle to undefined: provider detaches without shutting down caller's handle.
+  cleanup3a?.();
+  runProviderEffect({
+    hasConfig: false,
+    owned: false,
+    refs: refs3,
+    setState: setState3,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(callerBox.shutdowns, 0);
+  assert.deepEqual(state3, { status: "ready" });
+
+  // Toggle back to the same caller loader: reuses live handle cleanly.
+  refs3.buffer = createBufferingRum(5);
+  refs3.loader = callerLoader;
+  const cleanup3b = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    refs: refs3,
+    setState: setState3,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(setups, 1);
+  assert.equal(callerBox.shutdowns, 0);
+  assert.equal(state3.handle, callerBox.handle);
+
+  cleanup3b?.();
+  await flushMicrotasks();
+  assert.equal(callerBox.shutdowns, 0);
+});
+
+test("runProviderEffect serializes owned setup #2 after async shutdown #1 settles (no ALREADY_SETUP race)", async () => {
+  const events: string[] = [];
+  let resolveShutdown1: (() => void) | undefined;
+  const rum1 = fakeRum();
+  const h1: UniversalRumHandle = {
+    rum: rum1,
+    consent: {
+      state: () => "granted",
+      grant: () => "granted",
+      revoke: async () => {},
+      subscribe: () => () => {},
+    },
+    telemetry: {
+      shutdown: () => {
+        events.push("shutdown-1-start");
+        return new Promise((resolve) => {
+          resolveShutdown1 = () => {
+            events.push("shutdown-1-end");
+            resolve({ ok: true });
+          };
+        });
+      },
+    } as unknown as UniversalRumHandle["telemetry"],
+  };
+  const h2 = fakeHandle();
+
+  const refs = emptyRefs();
+  refs.buffer = createBufferingRum(5);
+  refs.loader = async () => {
+    events.push("setup-1");
+    return h1;
+  };
+  let state: UniversalRumState = { status: "loading" };
+  const setState = (u: UniversalRumState | ((prev: UniversalRumState) => UniversalRumState)): void => {
+    state = typeof u === "function" ? u(state) : u;
+  };
+
+  // Mount 1 with options object.
+  const cleanup1 = runProviderEffect({
+    hasConfig: true,
+    owned: true,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+  assert.equal(state.handle, h1);
+
+  // Rapid toggle options -> undefined -> options while shutdown #1 is still async-pending.
+  cleanup1?.();
+  runProviderEffect({
+    hasConfig: false,
+    owned: false,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  refs.buffer = createBufferingRum(5);
+  refs.loader = async () => {
+    events.push("setup-2");
+    return h2.handle;
+  };
+  const cleanup2 = runProviderEffect({
+    hasConfig: true,
+    owned: true,
+    refs,
+    setState,
+    onReady: () => undefined,
+    onError: () => undefined,
+  });
+  await flushMicrotasks();
+
+  // Setup #2 MUST NOT have started yet because shutdown #1 has not finished!
+  assert.deepEqual(events, ["setup-1", "shutdown-1-start"]);
+
+  // Finish shutdown #1: setup #2 now starts cleanly.
+  resolveShutdown1?.();
+  await flushMicrotasks();
+  assert.deepEqual(events, ["setup-1", "shutdown-1-start", "shutdown-1-end", "setup-2"]);
+  assert.equal(state.handle, h2.handle);
+
+  cleanup2?.();
+  await flushMicrotasks();
+  assert.equal(h2.shutdowns, 1);
 });
 
 test("runProviderEffect supports late config arrival (false -> true) with a fresh buffer", async () => {
@@ -328,6 +522,7 @@ test("runProviderEffect supports late config arrival (false -> true) with a fres
   // Initial mount without config.
   runProviderEffect({
     hasConfig: false,
+    owned: false,
     refs,
     setState,
     onReady: () => undefined,
@@ -349,6 +544,7 @@ test("runProviderEffect supports late config arrival (false -> true) with a fres
 
   const cleanup = runProviderEffect({
     hasConfig: true,
+    owned: true,
     refs,
     setState,
     onReady: () => undefined,
@@ -370,7 +566,8 @@ test("runProviderEffect supports late config arrival (false -> true) with a fres
   assert.equal(h.shutdowns, 1);
 });
 
-test("runProviderEffect preserves shared handle across StrictMode double-mount while load is pending", async () => {
+test("runProviderEffect preserves shared handle across StrictMode double-mount and never double-fires onError or touches newer buffer", async () => {
+  // 1. StrictMode double-mount with pending resolve.
   const refs = emptyRefs();
   const h = fakeHandle();
   let resolveLoader: ((v: UniversalRumHandle) => void) | undefined;
@@ -387,9 +584,9 @@ test("runProviderEffect preserves shared handle across StrictMode double-mount w
   };
   const readyCalls: UniversalRumHandle[] = [];
 
-  // Mount 1 -> synchronous StrictMode cleanup -> synchronous Mount 2.
   const cleanup1 = runProviderEffect({
     hasConfig: true,
+    owned: true,
     refs,
     setState,
     onReady: () => (handle) => readyCalls.push(handle),
@@ -398,6 +595,7 @@ test("runProviderEffect preserves shared handle across StrictMode double-mount w
   cleanup1?.();
   const cleanup2 = runProviderEffect({
     hasConfig: true,
+    owned: true,
     refs,
     setState,
     onReady: () => (handle) => readyCalls.push(handle),
@@ -415,4 +613,70 @@ test("runProviderEffect preserves shared handle across StrictMode double-mount w
   cleanup2?.();
   await flushMicrotasks();
   assert.equal(h.shutdowns, 1);
+
+  // 2. StrictMode double-mount with rejecting custom loader: onError fires once, cancelled run touches nothing.
+  const refsRej = emptyRefs();
+  let reject1: ((e: unknown) => void) | undefined;
+  let resolve2: ((v: UniversalRumHandle) => void) | undefined;
+  let calls = 0;
+  const buf2 = createBufferingRum(5);
+  buf2.addError(new Error("buffered-for-mount-2"));
+  const boom = new Error("mount-1-failed");
+  const liveH = fakeHandle();
+
+  const flakeyLoader = (): Promise<UniversalRumHandle> => {
+    calls++;
+    if (calls === 1) {
+      return new Promise((_res, rej) => {
+        reject1 = rej;
+      });
+    }
+    return new Promise((res) => {
+      resolve2 = res;
+    });
+  };
+  refsRej.buffer = buf2;
+  refsRej.loader = flakeyLoader;
+  let stateRej: UniversalRumState = { status: "loading" };
+  const setStateRej = (u: UniversalRumState | ((prev: UniversalRumState) => UniversalRumState)): void => {
+    stateRej = typeof u === "function" ? u(stateRej) : u;
+  };
+  const errorsSeen: unknown[] = [];
+
+  const cleanRej1 = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    refs: refsRej,
+    setState: setStateRej,
+    onReady: () => undefined,
+    onError: () => (e) => errorsSeen.push(e),
+  });
+  await flushMicrotasks(); // mount 1 has called flakeyLoader()
+  cleanRej1?.();
+
+  // Mount 2 starts while mount 1 is still pending, then mount 1 rejects.
+  const cleanRej2 = runProviderEffect({
+    hasConfig: true,
+    owned: false,
+    refs: refsRej,
+    setState: setStateRej,
+    onReady: () => undefined,
+    onError: () => (e) => errorsSeen.push(e),
+  });
+  await flushMicrotasks();
+  reject1?.(boom);
+  await flushMicrotasks();
+
+  // Cancelled mount 1 must NOT call onError and must NOT discard buf2!
+  assert.deepEqual(errorsSeen, []);
+  assert.equal(buf2.pendingErrors(), 1);
+  assert.equal(stateRej.status, "loading");
+
+  // Mount 2 resolves and replays buf2 cleanly.
+  resolve2?.(liveH.handle);
+  await flushMicrotasks();
+  assert.equal(stateRej.status, "ready");
+  assert.equal(stateRej.handle, liveH.handle);
+  assert.equal(liveH.rum.errors.length, 1);
+  cleanRej2?.();
 });

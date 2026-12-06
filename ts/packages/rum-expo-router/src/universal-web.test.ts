@@ -372,6 +372,56 @@ test("web UniversalRumProvider forwards expoRouter prop into createLoader and pl
   assert.deepEqual(routerCalls, []);
 });
 
+test("web UniversalRumProvider inherits expoRouter: false from prebuilt createUniversalRum loader and warns on mismatch", async () => {
+  const viewOpts: ({ readonly history?: boolean } | undefined)[] = [];
+  const loaderNoRouter = createUniversalRumWebWith(
+    { ...BASE_OPTIONS, expoRouter: false, web: { deferUntilFirstPaint: false } },
+    {
+      getDocument: () => ({ documentElement: { setAttribute: () => {} } }),
+      afterFirstPaint: async () => {},
+      importRum: async () =>
+        fakeWebRumImport({
+          onViews: (o) => void viewOpts.push(o),
+        }),
+    },
+  );
+  await loaderNoRouter();
+  assert.deepEqual(viewOpts, [{ history: true }]);
+
+  const routerCalls: (Rum | undefined)[] = [];
+  const warnings: string[] = [];
+  const deps: UniversalProviderDeps = {
+    createLoader: () => async () => undefined,
+    RumProvider,
+    RumErrorBoundary,
+    useExpoRouterRum: (r) => void routerCalls.push(r),
+    warn: (msg) => void warnings.push(msg),
+  };
+
+  // Inherits expoRouter: false from prebuilt loader -> ExpoRouterBridge is NOT mounted, zero warnings.
+  renderToStaticMarkup(
+    createElement(
+      UniversalRumProviderBase,
+      { config: loaderNoRouter, deps },
+      createElement("span", null, "ok"),
+    ),
+  );
+  assert.deepEqual(routerCalls, []);
+  assert.deepEqual(warnings, []);
+
+  // Explicit conflicting expoRouter prop emits a warning.
+  renderToStaticMarkup(
+    createElement(
+      UniversalRumProviderBase,
+      { config: loaderNoRouter, expoRouter: true, deps },
+      createElement("span", null, "ok"),
+    ),
+  );
+  assert.equal(routerCalls.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0] ?? "", /disagrees with prebuilt createUniversalRum/);
+});
+
 test("web UniversalRumProvider renders RumProvider, RumErrorBoundary, and optional Expo Router bridge", () => {
   const routerCalls: (Rum | undefined)[] = [];
   const deps: UniversalProviderDeps = {

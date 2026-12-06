@@ -109,16 +109,20 @@ if ! (cd "$dir" && bun -e '
 		}
 	}
 
-	function resolveRnTarget(node, matchedRn) {
-		if (typeof node === "string") return matchedRn ? node : undefined;
-		if (node === null || typeof node !== "object" || Array.isArray(node)) return undefined;
-		if (Object.prototype.hasOwnProperty.call(node, "react-native")) {
-			const hit = resolveRnTarget(node["react-native"], true);
-			if (hit !== undefined) return hit;
-		}
+	function hasRnCondition(node) {
+		if (node === null || typeof node !== "object" || Array.isArray(node)) return false;
 		for (const [key, value] of Object.entries(node)) {
-			if (key === "react-native" || !RN_ACTIVE.has(key)) continue;
-			const hit = resolveRnTarget(value, matchedRn);
+			if (key === "react-native" || hasRnCondition(value)) return true;
+		}
+		return false;
+	}
+
+	function resolveRnTarget(node) {
+		if (typeof node === "string") return node;
+		if (node === null || typeof node !== "object" || Array.isArray(node)) return undefined;
+		for (const [key, value] of Object.entries(node)) {
+			if (!RN_ACTIVE.has(key)) continue;
+			const hit = resolveRnTarget(value);
 			if (hit !== undefined) return hit;
 		}
 		return undefined;
@@ -143,7 +147,8 @@ if ! (cd "$dir" && bun -e '
 					: parsed.subpath === "."
 						? exp
 						: undefined;
-				const rel = resolveRnTarget(entryTarget, false);
+				if (!hasRnCondition(entryTarget)) return undefined;
+				const rel = resolveRnTarget(entryTarget);
 				if (rel === undefined) return undefined;
 				return { path: resolve(pkgDir, rel) };
 			});

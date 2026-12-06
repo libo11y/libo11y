@@ -97,8 +97,9 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
   expect(await rejectingView.findByText("ready")).toBeTruthy();
   await rejectingView.unmount();
 
-  // 2. Late config arrival (undefined -> defined) followed by config removal (defined -> undefined) calling shutdown().
-  let shutdowns = 0;
+  // 2. Caller-owned loader: toggling loader -> undefined -> loader does NOT shut down the caller's handle.
+  let callerSetups = 0;
+  let callerShutdowns = 0;
   const mockHandle: UniversalRumHandle = {
     rum: {
       sessionId: () => "late-session",
@@ -118,10 +119,18 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
     },
     telemetry: {
       shutdown: async () => {
-        shutdowns++;
+        callerShutdowns++;
         return { ok: true };
       },
     } as unknown as UniversalRumHandle["telemetry"],
+  };
+  let memoizedPromise: Promise<UniversalRumHandle> | undefined;
+  const callerLoader = (): Promise<UniversalRumHandle> => {
+    memoizedPromise ??= (async () => {
+      callerSetups++;
+      return mockHandle;
+    })();
+    return memoizedPromise;
   };
 
   let lastSession: string | undefined;
@@ -139,11 +148,12 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
   expect(await view.findByText("ready")).toBeTruthy();
   expect(lastSession).toBeUndefined();
 
+  // Late config arrival (undefined -> caller loader).
   await view.rerender(
     createElement(
       UniversalRumProvider,
       {
-        config: async () => mockHandle,
+        config: callerLoader,
         expoRouter: false,
       },
       createElement(UniversalProbe, {
@@ -154,8 +164,10 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
     ),
   );
   await waitFor(() => expect(lastSession).toBe("late-session"));
-  expect(shutdowns).toBe(0);
+  expect(callerSetups).toBe(1);
+  expect(callerShutdowns).toBe(0);
 
+  // Removing caller loader detaches without shutting down caller's handle.
   await view.rerender(
     createElement(
       UniversalRumProvider,
@@ -167,6 +179,83 @@ test("UniversalRumProvider handles rejecting loader, config removal shutdown, an
       }),
     ),
   );
-  await waitFor(() => expect(shutdowns).toBe(1));
+  await waitFor(() => expect(lastSession).toBeUndefined());
+  expect(callerShutdowns).toBe(0);
+
+  // Re-attaching the same caller loader reuses the live handle without a second setup.
+  await view.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: callerLoader,
+        expoRouter: false,
+      },
+      createElement(UniversalProbe, {
+        onRender: (_status, sessionId) => {
+          lastSession = sessionId;
+        },
+      }),
+    ),
+  );
+  await waitFor(() => expect(lastSession).toBe("late-session"));
+  expect(callerSetups).toBe(1);
+  expect(callerShutdowns).toBe(0);
   await view.unmount();
+  expect(callerShutdowns).toBe(0);
+
+  // 3. Provider-owned options-object config shuts down automatically on removal.
+  let ownedHandle: UniversalRumHandle | undefined;
+  const ownedView = await render(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: {
+          serviceName: "owned-fixture",
+          environment: "test",
+          endpoint: "https://gw.test/_o11y",
+          consent: { initial: "granted" },
+          expoRouter: false,
+          native: { clientToken: "pub-owned", accessibilityNames: false },
+        },
+        onReady: (h) => {
+          ownedHandle = h;
+        },
+      },
+      createElement(UniversalProbe, { onRender: () => {} }),
+    ),
+  );
+  await waitFor(() => expect(ownedHandle).toBeDefined());
+  // Removing options-object config shuts down the owned handle (which releases core's setup guard).
+  await ownedView.rerender(
+    createElement(
+      UniversalRumProvider,
+      { expoRouter: false },
+      createElement(UniversalProbe, { onRender: () => {} }),
+    ),
+  );
+  // Supplying a fresh options-object config succeeds after prior shutdown settles (no ALREADY_SETUP).
+  let secondOwnedHandle: UniversalRumHandle | undefined;
+  await ownedView.rerender(
+    createElement(
+      UniversalRumProvider,
+      {
+        config: {
+          serviceName: "owned-fixture-2",
+          environment: "test",
+          endpoint: "https://gw.test/_o11y",
+          consent: { initial: "granted" },
+          expoRouter: false,
+          native: { clientToken: "pub-owned", accessibilityNames: false },
+        },
+        onReady: (h) => {
+          secondOwnedHandle = h;
+        },
+      },
+      createElement(UniversalProbe, { onRender: () => {} }),
+    ),
+  );
+  await waitFor(() => expect(secondOwnedHandle).toBeDefined());
+  expect(secondOwnedHandle).not.toBe(ownedHandle);
+  await ownedView.unmount();
+  await secondOwnedHandle?.telemetry.shutdown();
 });

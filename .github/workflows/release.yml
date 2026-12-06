@@ -1315,7 +1315,7 @@ jobs:
       # scripts/ts-release-check.sh does with the packed tarballs.
       - name: Install and bundle the browser packages
         run: |
-          specs_out="$(scripts/ts-npm-plan.sh specs "$RUNNER_TEMP/packs/plan.tsv" "$VERSION" @libo11y/web @libo11y/webext @libo11y/rum @libo11y/rum-react @libo11y/rum-tanstack-router @libo11y/rum-connect @libo11y/rum-replay)"
+          specs_out="$(scripts/ts-npm-plan.sh specs "$RUNNER_TEMP/packs/plan.tsv" "$VERSION" @libo11y/web @libo11y/webext @libo11y/rum @libo11y/rum-react @libo11y/rum-tanstack-router @libo11y/rum-connect @libo11y/rum-replay @libo11y/rum-expo-router)"
           mapfile -t specs <<<"$specs_out"
           consumer="$(mktemp -d)"
           printf '{ "name": "libo11y-browser-smoke", "private": true, "type": "module" }\n' >"$consumer/package.json"
@@ -1323,6 +1323,7 @@ jobs:
           scripts/ts-browser-bundle-check.sh "$consumer" @libo11y/web=setup @libo11y/webext @libo11y/rum=setupRum \
             @libo11y/rum-react=RumErrorBoundary @libo11y/rum-tanstack-router=instrumentTanStackRouter \
             @libo11y/rum-connect=connectRequestNaming @libo11y/rum-replay=replay,VERSION
+          scripts/ts-browser-bundle-check.sh --external expo-router "$consumer" @libo11y/rum-expo-router=useExpoRouterRum
       # The Workers packages run in workerd, which provides node:async_hooks
       # under nodejs_compat. Bundle each entry point as wrangler resolves it
       # and fail on any other Node builtin, as scripts/ts-release-check.sh does.

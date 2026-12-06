@@ -82,7 +82,7 @@ const NATIVE_PROVIDER_DEPS: UniversalProviderDeps = {
  * `RumProvider`, `RumErrorBoundary`, and `useExpoRouterRum`.
  */
 export function UniversalRumProvider(props: UniversalRumProviderProps): ReactNode {
-  return createElement(UniversalRumProviderBase, Object.assign({}, props, { deps: NATIVE_PROVIDER_DEPS }));
+  return createElement(UniversalRumProviderBase, { ...props, deps: NATIVE_PROVIDER_DEPS });
 }
 
 const _contract = {

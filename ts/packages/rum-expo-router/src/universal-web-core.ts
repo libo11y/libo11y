@@ -133,6 +133,7 @@ export function createUniversalRumWebWith(
       return { rum: telemetry.rum, consent: telemetry.consent, telemetry };
     },
     {
+      expoRouter: options.expoRouter,
       onReady: options.onReady,
       onError: options.onError,
       warn: deps.warn,
