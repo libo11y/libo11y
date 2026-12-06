@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import type { HttpInstrumentationOptions } from "@libo11y/web";
 import {
   activeConsent,
   type ConsentControllerOptions,
   createDelivery,
+  createHttpTransport,
   type HttpTransportOptions,
   type PersistentQueue,
   type QueueOptions,
+  resolveEndpoints,
   type WebPlatformOptions,
 } from "@libo11y/web/internal";
 import { context, trace } from "@opentelemetry/api";
@@ -1119,4 +1122,48 @@ test("a worker keeps delivery closed when its final startup consent refresh fail
     assert.ok(!r.log.includes("drain"), "seeded batch must not drain when startup refresh failed");
     assert.equal(queue.entries.size, 1);
   });
+});
+
+test("worker attaches PROPAGATION_SYMBOL metadata and exports through shared web HTTP transport", async () => {
+  const posted: { url: string; body: string }[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    posted.push({ url: String(input), body: await new Response(init?.body ?? null).text() });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const r = rig({ stored: "granted" });
+  const h = await setupWorkerWith(
+    {
+      ...BASE,
+      endpoint: "https://collector.example",
+      fetch: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/health$/] },
+      transport: { compression: "none" },
+    },
+    {
+      ...r.deps,
+      resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://ext.example/"),
+      createHttpTransport: (opts) => createHttpTransport({ ...opts, fetch: fakeFetch, isOnline: () => true }),
+      createDelivery,
+    },
+  );
+  try {
+    const prop = getPropagationConfig(h);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "browser");
+    assert.equal(prop.isRecording(), true);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/health")), true);
+    assert.equal(prop.isIgnored(new URL("https://collector.example/v1/traces")), true);
+
+    await r.content.chrome.runtime.sendMessage(exportMessage());
+    await r.ext.settle();
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0]?.url, "https://collector.example/v1/traces");
+
+    await h.consent.revoke();
+    assert.equal(prop.isRecording(), false);
+  } finally {
+    await h.shutdown();
+  }
 });

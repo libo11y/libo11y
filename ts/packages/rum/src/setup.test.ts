@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { O11yError } from "@libo11y/core";
-import type { WebSetupOptions, WebTelemetry } from "@libo11y/web";
+import { getPropagationConfig } from "@libo11y/core/internal";
+import {
+  installXhrInstrumentation,
+  instrumentFetch,
+  type WebSetupOptions,
+  type WebTelemetry,
+} from "@libo11y/web";
 import {
   createConsentController,
   createMemoryQueue,
@@ -2719,4 +2725,123 @@ test("a collector whose clear throws does not keep the session and configuration
   assert.equal(other.calls.clear, 1, "the next collector still clears");
   assert.equal(h.storage.items.has(CONFIG_STORAGE_KEY), false);
   assert.equal(h.storage.items.has(CONFIG_PINNED_STORAGE_KEY), false, "the pins too");
+});
+
+test("remote kill switch stops PropagationConfig.isRecording and both fetch and XHR trace propagation", async () => {
+  const fetchHeaders: (string | null)[] = [];
+  const baseFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    fetchHeaders.push(new Headers(init?.headers).get("traceparent"));
+    return new Response("ok", { status: 200 });
+  }) as typeof fetch;
+
+  const xhrHeaders: (string | undefined)[] = [];
+  class FakeXhr extends EventTarget {
+    readyState = 0;
+    status = 200;
+    private readonly sentHeaders = new Map<string, string>();
+    open(_method: string, _url: string | URL): void {
+      this.readyState = 1;
+    }
+    setRequestHeader(key: string, value: string): void {
+      this.sentHeaders.set(key.toLowerCase(), value);
+    }
+    send(): void {
+      xhrHeaders.push(this.sentHeaders.get("traceparent"));
+      this.readyState = 4;
+      this.dispatchEvent(new Event("loadend"));
+    }
+  }
+  const savedXhr = (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest;
+  (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = FakeXhr;
+
+  let releaseKill: (res: Response) => void = () => {};
+  let releaseReenable: (res: Response) => void = () => {};
+  let pollCount = 0;
+  const pollFetch = (async () => {
+    pollCount++;
+    if (pollCount === 1) return new Promise<Response>((r) => (releaseKill = r));
+    return new Promise<Response>((r) => (releaseReenable = r));
+  }) as unknown as typeof fetch;
+
+  const calls: string[] = [];
+  let tracedFetch: typeof fetch | undefined;
+  let uninstallXhr: (() => void) | undefined;
+  const h = harness({ fetch: pollFetch });
+  const deps: RumDeps = {
+    ...h.deps,
+    web: {
+      ...h.deps.web,
+      installFetchInstrumentation: (opts) => {
+        tracedFetch = instrumentFetch(baseFetch, opts);
+        return () => {};
+      },
+      installXhrInstrumentation: (opts) => {
+        uninstallXhr = installXhrInstrumentation(opts);
+        return () => uninstallXhr?.();
+      },
+    },
+  };
+  try {
+    open = await setupRumWith(
+      {
+        ...OPTS,
+        consent: { initial: "granted" },
+        instrumentations: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/skip$/] },
+        rum: { collectors: [recorder("errors", calls)], remoteConfig: remoteConfig({ refreshMillis: 15 }) },
+      },
+      deps,
+    );
+    const prop = getPropagationConfig(open);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "browser");
+    assert.equal(prop.isRecording(), true);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/skip")), true);
+
+    const rt = runtimeOf(open);
+    assert.ok(rt);
+    const unignore = rt.ignoreUrl("https://api.example.com/replay");
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/replay")), true);
+    unignore();
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/replay")), false);
+
+    // Before kill switch: both fetch and XHR inject traceparent.
+    await tracedFetch?.("https://api.example.com/before");
+    const x1 = new FakeXhr();
+    x1.open("GET", "https://api.example.com/before");
+    x1.send();
+    assert.match(fetchHeaders[0] ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+    assert.match(xhrHeaders[0] ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+
+    // Trigger remote kill switch: PropagationConfig.isRecording() turns false and both fetch & XHR stop propagating.
+    await until(() => pollCount >= 1, "first config poll");
+    releaseKill(new Response(configBody("k1", { enabled: false }), { status: 200 }));
+    await until(() => calls.includes("stop errors"), "kill switch applied");
+    assert.equal(prop.isRecording(), false);
+
+    await tracedFetch?.("https://api.example.com/killed");
+    const x2 = new FakeXhr();
+    x2.open("GET", "https://api.example.com/killed");
+    x2.send();
+    assert.equal(fetchHeaders[1], null, "killed RUM must not inject traceparent on fetch");
+    assert.equal(xhrHeaders[1], undefined, "killed RUM must not inject traceparent on XHR");
+
+    // Re-enabling via remote config restores isRecording() and propagation.
+    await until(() => pollCount >= 2, "second config poll");
+    releaseReenable(new Response(configBody("k2", { enabled: true }), { status: 200 }));
+    await until(() => prop.isRecording(), "re-enabled");
+
+    await tracedFetch?.("https://api.example.com/after");
+    const x3 = new FakeXhr();
+    x3.open("GET", "https://api.example.com/after");
+    x3.send();
+    assert.match(fetchHeaders[2] ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+    assert.match(xhrHeaders[2] ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+  } finally {
+    await open?.shutdown();
+    open = undefined;
+    (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = savedXhr;
+  }
 });

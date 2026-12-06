@@ -10,6 +10,7 @@ import { ExporterRequest } from '@libo11y/core';
 import { ExporterSet } from '@libo11y/core';
 import type { LifecycleOptions } from '@libo11y/core';
 import { LogRecordExporter } from '@opentelemetry/sdk-logs';
+import { OtlpEnvProfile } from '@libo11y/core/internal';
 import { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type { ReadableLogRecord } from '@opentelemetry/sdk-logs';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
@@ -44,6 +45,7 @@ export function browserEnv(exportOptions: BrowserExportOptions, endpoints: Signa
 export interface BrowserExportOptions {
     readonly endpoint?: string;
     readonly env?: Readonly<Record<string, string>>;
+    readonly envTransportOptions?: boolean;
     readonly headers?: Readonly<Record<string, string>>;
     readonly logsEndpoint?: string;
     readonly metricsEndpoint?: string;
@@ -464,6 +466,9 @@ export interface UuidCrypto {
     // (undocumented)
     randomUUID?(): string;
 }
+
+// @public
+export const WEB_ENV_PROFILE: OtlpEnvProfile;
 
 // (No @packageDocumentation comment for this package)
 

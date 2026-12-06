@@ -76,7 +76,7 @@ export { createMemoryQueue } from "./queue/memory.ts";
 export { parseResourceAttributes } from "./resource-env.ts";
 export { shutdownWithin } from "./shutdown.ts";
 export { createDelivery } from "./transport/delivery.ts";
-export { resolveEndpoints, type SignalEndpoints } from "./transport/endpoints.ts";
+export { resolveEndpoints, type SignalEndpoints, WEB_ENV_PROFILE } from "./transport/endpoints.ts";
 export { browserEnv } from "./transport/env.ts";
 export {
   createExporterSet,

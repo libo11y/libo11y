@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import type { DocumentLoadOptions, HttpInstrumentationOptions } from "@libo11y/web";
 import {
   activeConsent,
@@ -444,5 +445,31 @@ test("shutdown keeps its deadline with a send to the worker held open, and repor
     assert.equal(aborts[0]?.aborted, true);
   } finally {
     release();
+  }
+});
+
+test("content script attaches PROPAGATION_SYMBOL metadata reflecting consent and instrumentations", async () => {
+  const r = rig({ stored: "pending" });
+  const h = await setupContentScriptWith(
+    {
+      ...BASE,
+      instrumentations: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/skip$/] },
+    },
+    r.deps,
+  );
+  try {
+    const prop = getPropagationConfig(h);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "browser");
+    assert.equal(prop.isRecording(), false);
+    h.consent.grant();
+    assert.equal(prop.isRecording(), true);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/v1")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/skip")), true);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/v1")), false);
+  } finally {
+    await h.shutdown();
   }
 });

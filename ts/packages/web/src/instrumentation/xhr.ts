@@ -2,6 +2,7 @@
  * Client spans for XMLHttpRequest.
  */
 import type { Telemetry } from "@libo11y/core";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import { context, ROOT_CONTEXT, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { reportError } from "../background-flush.ts";
 import type { HttpInstrumentationOptions } from "../options.ts";
@@ -245,7 +246,13 @@ export function installXhrInstrumentationWith(
     const spanContext = trace.setSpan(context.active(), span);
     // setRequestHeader appends to a header already set, so a caller's traceparent would be sent
     // twice; the caller's context wins, and the span is still recorded.
-    if (grant.recording() && opened.callerTraceparent !== true && shouldPropagate(url, propagateTo)) {
+    const propagation = getPropagationConfig(opts.telemetry);
+    if (
+      grant.recording() &&
+      (propagation === undefined || propagation.isRecording()) &&
+      opened.callerTraceparent !== true &&
+      shouldPropagate(url, propagateTo)
+    ) {
       try {
         // XHR headers cannot be removed, so wait for the propagator to finish before applying them.
         const headers: [string, string][] = [];

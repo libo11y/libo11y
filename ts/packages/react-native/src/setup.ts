@@ -4,13 +4,13 @@
  */
 import {
   createTelemetryWith,
-  O11yError,
   type Platform,
   type SignalReport,
   setupWith,
   type Telemetry,
   type TelemetryOptions,
 } from "@libo11y/core";
+import { type OtlpEnvProfile, resolveOtlpSignalConfig, setPropagationConfig } from "@libo11y/core/internal";
 import {
   type ConsentController,
   type ConsentControllerOptions,
@@ -19,13 +19,16 @@ import {
   type DeliveryOptions,
   flushInBackground,
   type HttpTransportOptions,
+  isIgnored,
   OTLP_SIGNALS,
+  type OtlpSignal,
   type PersistentQueue,
   pristineFetch,
-  resolveEndpoints,
   type SignalEndpoints,
+  shouldPropagate,
   shutdownWithin,
   type Transport,
+  WEB_ENV_PROFILE,
 } from "@libo11y/web/portable";
 import { diag } from "@opentelemetry/api";
 import type { AppLifecycle, ReactNativeEnv } from "./contracts/env.ts";
@@ -70,36 +73,22 @@ const QUEUE_DEFAULTS = { maxBytes: 2_097_152, maxEntries: 500, maxAgeMillis: 86_
 /** The lease web's delivery uses for a timeout: three times it, never under 30 seconds. */
 const leaseFor = (timeoutMillis: number): number => Math.max(30_000, 3 * timeoutMillis);
 
-/**
- * Refuses an endpoint, from the options or (unless hermetic) the env, that is not an absolute http
- * or https URL: an app has no page to resolve a relative one against.
- */
-function requireAbsoluteEndpoints(options: ReactNativeSetupOptions, hermetic: boolean): void {
-  const env = hermetic ? {} : (options.env ?? {});
-  const candidates = [
-    options.endpoint,
-    options.tracesEndpoint,
-    options.metricsEndpoint,
-    options.logsEndpoint,
-    env.OTEL_EXPORTER_OTLP_ENDPOINT,
-    ...OTLP_SIGNALS.map((s) => env[`OTEL_EXPORTER_OTLP_${s.toUpperCase()}_ENDPOINT`]),
-  ];
-  for (const raw of candidates) {
-    const value = raw?.trim();
-    if (value === undefined || value === "") continue;
-    let protocol: string | undefined;
-    try {
-      protocol = new URL(value).protocol;
-    } catch {
-      protocol = undefined;
-    }
-    if (protocol !== "http:" && protocol !== "https:") {
-      throw new O11yError(
-        "INVALID_OPTION",
-        `o11y: react-native: endpoint must be an absolute http(s) URL, got ${JSON.stringify(value)}`,
-      );
-    }
+const RN_ENV_PROFILE: OtlpEnvProfile = { ...WEB_ENV_PROFILE, urlMode: "require-absolute" };
+
+function resolveAbsoluteEndpoints(options: ReactNativeSetupOptions, hermetic: boolean): SignalEndpoints {
+  const signalOpts = {
+    endpoint: options.endpoint,
+    tracesEndpoint: options.tracesEndpoint,
+    metricsEndpoint: options.metricsEndpoint,
+    logsEndpoint: options.logsEndpoint,
+    hermetic,
+  };
+  const env = options.env ?? {};
+  const out = {} as Record<OtlpSignal, string | undefined>;
+  for (const signal of OTLP_SIGNALS) {
+    out[signal] = resolveOtlpSignalConfig(signal, signalOpts, env, RN_ENV_PROFILE).url;
   }
+  return out;
 }
 
 /** Runs each cleanup step, reporting a failure through diag and going on. */
@@ -138,7 +127,7 @@ export async function setupReactNativeWith(
 ): Promise<ReactNativeTelemetry> {
   const hermetic = options.hermetic === true;
   const sdkDisabled = !hermetic && (options.env?.OTEL_SDK_DISABLED ?? "").trim().toLowerCase() === "true";
-  requireAbsoluteEndpoints(options, hermetic);
+  const resolvedEndpoints = resolveAbsoluteEndpoints(options, hermetic);
   const t = options.transport ?? {};
   // Only the initial state: respectDoNotTrack and respectGlobalPrivacyControl stay off, because a
   // React Native runtime has no such signals.
@@ -154,14 +143,13 @@ export async function setupReactNativeWith(
   });
   const listeners: (() => void)[] = [];
   let delivery: Delivery | undefined;
-  let endpoints: SignalEndpoints;
+  const endpoints: SignalEndpoints = resolvedEndpoints;
   let telemetry: Telemetry;
   let built: Telemetry | undefined;
   try {
     // A denied start deletes what an earlier launch left before a delivery exists to send it, so a
     // grant later in this launch cannot send batches recorded before the denial. Pending keeps them.
     if (controller.consent.state() === "denied") await queue.clear();
-    endpoints = resolveEndpoints(options, hermetic);
     const transport = deps.createHttpTransport({
       endpoints,
       ...(options.headers === undefined ? {} : { headers: options.headers }),
@@ -253,26 +241,39 @@ export async function setupReactNativeWith(
     return shutdownPromise;
   };
 
+  const instr = options.instrumentations ?? {};
+  const propagateTo = instr.propagateTo ?? [];
+  const ignoreUrls = [
+    ...(instr.ignoreUrls ?? []),
+    ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
+  ];
+  let untracedFetch: typeof fetch | undefined = pristineFetch;
+
   if (install) {
     try {
-      const instr = options.instrumentations ?? {};
       const net = deps.installNetworkInstrumentation({
         telemetry: handle,
-        propagateTo: instr.propagateTo ?? [],
-        ignoreUrls: [
-          ...(instr.ignoreUrls ?? []),
-          ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
-        ],
+        propagateTo,
+        ignoreUrls,
         fetch: instr.fetch !== false,
         xhr: instr.xhr !== false,
       });
       uninstalls.push(() => net.uninstall());
       handle.traceFetch = net.traceFetch;
+      if (net.untracedFetch !== undefined) untracedFetch = net.untracedFetch;
     } catch (err) {
       await handle.shutdown();
       throw err;
     }
   }
+
+  setPropagationConfig(handle, {
+    runtime: "react-native",
+    isRecording: () => !sdkDisabled && controller.recording(),
+    shouldPropagate: (url) => shouldPropagate(url, propagateTo, "null"),
+    isIgnored: (url) => isIgnored(url, ignoreUrls),
+    ...(untracedFetch === undefined ? {} : { fetch: untracedFetch }),
+  });
 
   void activeDelivery.drain();
   return handle;

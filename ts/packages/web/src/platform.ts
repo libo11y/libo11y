@@ -2,13 +2,14 @@
  * The browser Platform, also used by @libo11y/webext.
  */
 import { type Platform, type RecordingGate, sha1 } from "@libo11y/core";
+import { resolveOtlpSignalConfig } from "@libo11y/core/internal";
 import type { ContextManager } from "@opentelemetry/api";
 import { createContextManager } from "./context.ts";
 import type { Delivery, SendMode } from "./contracts/transport.ts";
 import { randomUuid } from "./ids.ts";
 import type { BrowserExportOptions } from "./options.ts";
 import { detectBrowserResource } from "./resource.ts";
-import type { SignalEndpoints } from "./transport/endpoints.ts";
+import { type SignalEndpoints, WEB_FULL_ENV_PROFILE } from "./transport/endpoints.ts";
 import { browserEnv } from "./transport/env.ts";
 import { createExporterSet } from "./transport/exporters.ts";
 
@@ -64,8 +65,20 @@ export function webPlatformWith(opts: WebPlatformOptions, deps: WebPlatformDeps)
     env: () => env,
     detectResource: (hermetic) => detectBrowserResource({ hermetic, userAgent, env }),
     contextManager: opts.contextManager ?? createContextManager,
-    buildExporters: (req) =>
-      deps.createExporterSet(req, opts.delivery, opts.endpoints, { mode, gate: opts.gate }),
+    buildExporters: (req) => {
+      const metricTemporality =
+        opts.exportOptions.envTransportOptions === true
+          ? resolveOtlpSignalConfig("metrics", { hermetic: req.config.hermetic }, env, WEB_FULL_ENV_PROFILE)
+              .temporalityPreference === "delta"
+            ? ("delta" as const)
+            : ("cumulative" as const)
+          : undefined;
+      return deps.createExporterSet(req, opts.delivery, opts.endpoints, {
+        mode,
+        gate: opts.gate,
+        ...(metricTemporality === undefined ? {} : { metricTemporality }),
+      });
+    },
     writeConsoleLine: (line) => log(line),
     writeDiagnosticLine: (line) => warn(line),
     sha1: async (data) => {

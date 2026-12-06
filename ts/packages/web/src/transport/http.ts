@@ -1,11 +1,20 @@
 /**
  * The OTLP/HTTP JSON Transport over fetch, fetch keepalive and sendBeacon.
+ * Delegates status classification, Retry-After parsing, gzip compression, and abort/timeout
+ * signal composition to @libo11y/core/internal.
  */
+import {
+  canGzip,
+  classifyHttpStatus,
+  combineAbortSignals,
+  DEFAULT_OTLP_TIMEOUT_MILLIS,
+  gzipBytes,
+  timeoutSignal,
+} from "@libo11y/core/internal";
 import type { SendRequest, SendResult, Transport } from "../contracts/transport.ts";
-import { canGzip, gzip } from "./compress.ts";
 import type { SignalEndpoints } from "./endpoints.ts";
 import { pristineFetch, pristineSendBeacon } from "./pristine.ts";
-import { parseRetryAfter, RETRYABLE_STATUSES } from "./retry.ts";
+import { WEB_STATUS_POLICY } from "./retry.ts";
 
 /** The largest body fetch keepalive and sendBeacon take, and the keepalive bytes in flight per document. */
 export const UNLOAD_BODY_LIMIT = 65_536;
@@ -26,49 +35,10 @@ export interface HttpTransportOptions {
   readonly isOnline?: () => boolean;
 }
 
-const DEFAULT_TIMEOUT_MILLIS = 10_000;
 const UNLOAD_BUDGET: SendResult = { kind: "retry", reason: "unload budget" };
 
 function navigatorOnline(): boolean {
   return (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine !== false;
-}
-
-// timeoutSignal is AbortSignal.timeout where it exists, else an AbortController a timer aborts
-// with an Error named TimeoutError, because bare React Native has no DOMException. dispose clears
-// the fallback timer.
-function timeoutSignal(ms: number): { signal: AbortSignal; dispose: () => void } {
-  if (typeof AbortSignal.timeout === "function")
-    return { signal: AbortSignal.timeout(ms), dispose: () => {} };
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(Object.assign(new Error("request timed out"), { name: "TimeoutError" })),
-    ms,
-  );
-  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
-}
-
-// withAbort is timeout, also aborted by abort when there is one. dispose removes the listeners the
-// fallback adds to abort, which outlives the request.
-function withAbort(
-  timeout: AbortSignal,
-  abort: AbortSignal | undefined,
-): { signal: AbortSignal; dispose: () => void } {
-  if (abort === undefined) return { signal: timeout, dispose: () => {} };
-  if (typeof AbortSignal.any === "function")
-    return { signal: AbortSignal.any([timeout, abort]), dispose: () => {} };
-  const controller = new AbortController();
-  const onAbort = (e: Event): void => controller.abort((e.target as AbortSignal).reason);
-  for (const from of [timeout, abort]) {
-    if (from.aborted) controller.abort(from.reason);
-    else from.addEventListener("abort", onAbort, { once: true });
-  }
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      timeout.removeEventListener("abort", onAbort);
-      abort.removeEventListener("abort", onAbort);
-    },
-  };
 }
 
 function errorName(err: unknown): string {
@@ -76,16 +46,13 @@ function errorName(err: unknown): string {
 }
 
 function classify(res: Response): SendResult {
-  if (res.status >= 200 && res.status < 300) return { kind: "ok" };
+  const classified = classifyHttpStatus(res.status, res.headers.get("Retry-After"), WEB_STATUS_POLICY);
+  if (classified.kind === "ok") return { kind: "ok" };
   const reason = `HTTP ${res.status}`;
-  if (!RETRYABLE_STATUSES.has(res.status)) return { kind: "fatal", reason, status: res.status };
-  const retryAfterMillis =
-    res.status === 429 || res.status === 503
-      ? parseRetryAfter(res.headers.get("Retry-After"), Date.now())
-      : undefined;
-  return retryAfterMillis === undefined
+  if (classified.kind === "fatal") return { kind: "fatal", reason, status: res.status };
+  return classified.retryAfterMillis === undefined
     ? { kind: "retry", reason }
-    : { kind: "retry", reason, retryAfterMillis };
+    : { kind: "retry", reason, retryAfterMillis: classified.retryAfterMillis };
 }
 
 /**
@@ -102,7 +69,7 @@ export function createHttpTransport(opts: HttpTransportOptions): Transport {
   const fetchImpl = opts.fetch ?? pristineFetch;
   const sendBeacon = "sendBeacon" in opts ? opts.sendBeacon : pristineSendBeacon;
   const isOnline = opts.isOnline ?? navigatorOnline;
-  const timeoutMillis = opts.timeoutMillis ?? DEFAULT_TIMEOUT_MILLIS;
+  const timeoutMillis = opts.timeoutMillis ?? DEFAULT_OTLP_TIMEOUT_MILLIS;
   const gzipOn = (opts.compression ?? "gzip") === "gzip";
   const userHeaders = opts.headers ?? {};
   const hasHeaders = Object.keys(userHeaders).length > 0;
@@ -120,7 +87,7 @@ export function createHttpTransport(opts: HttpTransportOptions): Transport {
   ): Promise<SendResult> {
     if (fetchImpl === undefined) return { kind: "fatal", reason: "fetch is unavailable" };
     const timeout = timeoutSignal(timeoutMillis);
-    const signal = withAbort(timeout.signal, abort);
+    const signal = combineAbortSignals([timeout.signal, abort]);
     try {
       const headers = new Headers(userHeaders);
       headers.set("Content-Type", "application/json");
@@ -183,7 +150,7 @@ export function createHttpTransport(opts: HttpTransportOptions): Transport {
     if (!isOnline()) return { kind: "retry", reason: "offline" };
     const raw = encoder.encode(req.body);
     if (req.mode === "unload") return unload(url, raw, req.abortSignal);
-    const compressed = gzipOn && canGzip() ? await gzip(raw) : undefined;
+    const compressed = gzipOn && canGzip() ? await gzipBytes(raw) : undefined;
     return post(url, compressed ?? raw, compressed !== undefined, false, req.abortSignal);
   }
 

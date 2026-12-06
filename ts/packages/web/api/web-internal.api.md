@@ -35,6 +35,7 @@ export function browserEnv(exportOptions: BrowserExportOptions, endpoints: Signa
 export interface BrowserExportOptions {
     readonly endpoint?: string;
     readonly env?: Readonly<Record<string, string>>;
+    readonly envTransportOptions?: boolean;
     readonly headers?: Readonly<Record<string, string>>;
     readonly logsEndpoint?: string;
     readonly metricsEndpoint?: string;

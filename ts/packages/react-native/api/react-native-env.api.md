@@ -51,6 +51,7 @@ export interface KeyValueStorage {
 export interface NetworkInstrumentation {
     traceFetch<F extends typeof fetch>(fetchImpl: F): F;
     uninstall(): void;
+    readonly untracedFetch?: typeof fetch | undefined;
 }
 
 // @public

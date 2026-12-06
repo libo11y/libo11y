@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O11yError, type TelemetryOptions } from "@libo11y/core";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import { exemplarStoreOf } from "@libo11y/core/testing";
 import { trace } from "@opentelemetry/api";
 import type { ReadableSpan, SpanProcessor } from "@opentelemetry/sdk-trace";
@@ -875,6 +876,74 @@ test("env reads endpoint and protocol only by default, ignoring headers, compres
     assert.equal(transportOpts?.headers, undefined);
     assert.equal(transportOpts?.compression, undefined);
     assert.equal(transportOpts?.timeoutMillis, undefined);
+  } finally {
+    await web.shutdown();
+  }
+});
+
+test("envTransportOptions true opts into env headers, compression and timeout with code options winning", async () => {
+  const { resolveEndpoints } = await import("./transport/endpoints.ts");
+  const h = harness({
+    resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://app.example.com/"),
+  });
+  const web = await setupWithDeps(
+    {
+      ...BASE,
+      hermetic: false,
+      envTransportOptions: true,
+      headers: { "x-code": "1" },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://env.example.com",
+        OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+        OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20from-env,x-code=from-env",
+        OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_TIMEOUT: "1234",
+      },
+    },
+    h.deps,
+    false,
+  );
+  try {
+    const transportOpts = h.transportOptions[0];
+    assert.equal(transportOpts?.endpoints.traces, "https://env.example.com/v1/traces");
+    assert.deepEqual(transportOpts?.headers, {
+      authorization: "Bearer from-env",
+      "x-code": "1",
+    });
+    assert.equal(transportOpts?.compression, "none");
+    assert.equal(transportOpts?.timeoutMillis, 1234);
+  } finally {
+    await web.shutdown();
+  }
+});
+
+test("setup attaches PROPAGATION_SYMBOL metadata reflecting consent, sdkDisabled, propagateTo and ignoreUrls", async () => {
+  const h = harness();
+  const web = await setupWithDeps(
+    {
+      ...BASE,
+      consent: { initial: "pending" },
+      instrumentations: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/health$/] },
+    },
+    h.deps,
+    true,
+  );
+  try {
+    const prop = getPropagationConfig(web);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "browser");
+    assert.equal(prop.isRecording(), false);
+    web.consent.grant();
+    assert.equal(prop.isRecording(), true);
+    await web.consent.revoke();
+    assert.equal(prop.isRecording(), false);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.shouldPropagate(new URL("https://other.example.com/rpc")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/health")), true);
+    assert.equal(prop.isIgnored(new URL(ENDPOINTS.traces as string)), true);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/rpc")), false);
   } finally {
     await web.shutdown();
   }

@@ -8,6 +8,7 @@ import {
   setupWith,
   type TelemetryOptions,
 } from "@libo11y/core";
+import { setPropagationConfig } from "@libo11y/core/internal";
 import type { BrowserExportOptions, HttpInstrumentationOptions } from "@libo11y/web";
 import {
   activeConsent,
@@ -20,13 +21,16 @@ import {
   type DeliveryOptions,
   type HttpTransportOptions,
   installFetchInstrumentation,
+  isIgnored,
   OTLP_SIGNALS,
   openQueue,
   type PersistentQueue,
+  pristineFetch,
   type QueueOptions,
   resolveEndpoints,
   type SignalEndpoints,
   setActiveConsent,
+  shouldPropagate,
   shutdownWithin,
   type Transport,
   type WebPlatformOptions,
@@ -470,6 +474,19 @@ export async function setupWorkerWith(
     sendTabMessage: <R>(tabId: number, payload: unknown): Promise<R> =>
       sendTracedTabMessage<R>(chrome, telemetry.propagator, tabId, payload),
   });
+  const fetchOpts = typeof options.fetch === "object" ? options.fetch : {};
+  const propagateTo = fetchOpts.propagateTo ?? [];
+  const ignoreUrls = [
+    ...(fetchOpts.ignoreUrls ?? []),
+    ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
+  ];
+  setPropagationConfig(handle, {
+    runtime: "browser",
+    isRecording: () => !sdkDisabled && controller.recording(),
+    shouldPropagate: (url) => shouldPropagate(url, propagateTo),
+    isIgnored: (url) => isIgnored(url, ignoreUrls),
+    ...(pristineFetch === undefined ? {} : { fetch: pristineFetch }),
+  });
   const coreShutdown = telemetry.shutdown.bind(telemetry);
   let shutdownPromise: Promise<SignalReport> | undefined;
   handle.shutdown = (opts) => {
@@ -498,15 +515,11 @@ export async function setupWorkerWith(
     refreshed = await sync.refresh();
     setActiveConsent(controller.consent);
     if (options.fetch !== false) {
-      const f = typeof options.fetch === "object" ? options.fetch : {};
       uninstalls.push(
         deps.installFetchInstrumentation({
           telemetry: handle,
-          propagateTo: f.propagateTo ?? [],
-          ignoreUrls: [
-            ...(f.ignoreUrls ?? []),
-            ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
-          ],
+          propagateTo,
+          ignoreUrls,
         }),
       );
     }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O11yError } from "@libo11y/core";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import { pristineFetch } from "@libo11y/web/portable";
 import { openStorageQueue } from "./storage/queue.ts";
 import { fakeStorage } from "./test-support/fake-storage.ts";
@@ -466,4 +467,44 @@ test("shutdown keeps to its deadline with a send in flight, aborts it and keeps 
     1,
     "the batch stays queued for the next launch",
   );
+});
+
+test("setup attaches PROPAGATION_SYMBOL with react-native runtime, ws:/wss: matching, and depth-guarded untracedFetch", async () => {
+  const untraced = (async () => new Response("ok")) as typeof fetch;
+  const h = await rnHarness(
+    {
+      consent: { initial: "pending" },
+      instrumentations: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/health$/] },
+    },
+    {
+      install: true,
+      deps: {
+        installNetworkInstrumentation: () => ({
+          uninstall: () => {},
+          traceFetch: <F extends typeof fetch>(f: F): F => f,
+          untracedFetch: untraced,
+        }),
+      },
+    },
+  );
+  try {
+    const prop = getPropagationConfig(h.telemetry);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "react-native");
+    assert.equal(prop.fetch, untraced);
+    assert.equal(prop.isRecording(), false);
+    h.telemetry.consent.grant();
+    assert.equal(prop.isRecording(), true);
+    await h.telemetry.consent.revoke();
+    assert.equal(prop.isRecording(), false);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.shouldPropagate(new URL("https://other.example.com/rpc")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/health")), true);
+    assert.equal(prop.isIgnored(new URL("https://gw.test/_o11y/v1/traces")), true);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/rpc")), false);
+  } finally {
+    await h.telemetry.shutdown();
+  }
 });

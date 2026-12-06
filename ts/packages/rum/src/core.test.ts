@@ -31,6 +31,7 @@ const DENIED_DIRS = ["vitals/", "resources/", "bootstrap/", "webext/"];
 /** The packages the core may import values from. */
 const ALLOWED_PACKAGES = new Set([
   "@libo11y/core",
+  "@libo11y/core/internal",
   "@libo11y/spec",
   "@libo11y/web/portable",
   "@opentelemetry/api",

@@ -1,17 +1,17 @@
 /**
  * The exporters for each signal core routes to otlp or console.
  *
- * An OTLP exporter is upstream's in everything but the transport. It is upstream's OTLPExporterBase
- * (OTLPMetricExporterBase for metrics) over upstream's export delegate, configured as upstream's own
- * exporter classes configure it: convertLegacyHttpOptions with no options, so upstream reads its
- * OTEL_EXPORTER_OTLP_* variables (endpoint, headers, timeout, compression, certificates), and
- * upstream's serializers and exporter metrics. The transport is libo11y's (otlp-transport.ts),
+ * An OTLP exporter is upstream's OTLPExporterBase (OTLPMetricExporterBase for metrics) over
+ * upstream's export delegate, configured by @libo11y/core/internal's resolveOtlpSignalConfig as the
+ * sole owner of url, headers, compression, timeoutMillis, protocol, and temporalityPreference.
+ * Upstream's convertLegacyHttpOptions is called only for its Node TLS/mTLS agentFactory
+ * (OTEL_EXPORTER_OTLP_*_CERTIFICATE / CLIENT_*). The transport is libo11y's (otlp-transport.ts),
  * because upstream's cannot be stopped: shutdown() ends what is still in flight, so an exporter
  * never keeps an exiting process alive.
  *
- * The metric exporter takes libo11y's serializers, which write exemplars: protobuf from this
- * package, JSON from core. Both metric routes wrap the exporter with exemplarMetricExporter, so
- * each collection carries the exemplar store's samples.
+ * The metric exporter takes libo11y's serializers, which write exemplars: protobuf from core/edge,
+ * JSON from core. Both metric routes wrap the exporter with exemplarMetricExporter, so each
+ * collection carries the exemplar store's samples.
  */
 import {
   type ExporterRequest,
@@ -21,7 +21,17 @@ import {
   OtlpJsonMetricsSerializer,
 } from "@libo11y/core";
 import { OtlpProtobufMetricsSerializer } from "@libo11y/core/edge";
-import { OTLPMetricExporterBase } from "@opentelemetry/exporter-metrics-otlp-http";
+import {
+  joinOtlpSignalPath,
+  type OtlpEnvProfile,
+  type OtlpSignal,
+  type OtlpTemporalityPreference,
+  resolveOtlpSignalConfig,
+} from "@libo11y/core/internal";
+import {
+  AggregationTemporalityPreference,
+  OTLPMetricExporterBase,
+} from "@opentelemetry/exporter-metrics-otlp-http";
 import {
   createOtlpNetworkExportDelegate,
   type IOtlpExportDelegate,
@@ -55,7 +65,11 @@ import {
   type ResourceMetrics,
 } from "@opentelemetry/sdk-metrics";
 import { ConsoleSpanExporter, type ReadableSpan, type SpanExporter } from "@opentelemetry/sdk-trace";
-import { type AbortableTransport, createHttpTransport } from "./otlp-transport.ts";
+import {
+  type AbortableTransport,
+  createHttpTransport,
+  type HttpTransportParameters,
+} from "./otlp-transport.ts";
 
 /** The otel.component.type upstream's OTLP HTTP exporters report. */
 const SPAN_EXPORTER_COMPONENT = "otlp_http_span_exporter";
@@ -64,6 +78,19 @@ const LOG_EXPORTER_COMPONENT = "otlp_http_log_exporter";
 
 const PROTOBUF = "application/x-protobuf";
 const JSON_TYPE = "application/json";
+const DEFAULT_SERVER_ENDPOINT = "http://localhost:4318";
+const DEFAULT_CONCURRENCY_LIMIT = 30;
+
+const SERVER_PROFILE: OtlpEnvProfile = {
+  envKeys: "full",
+  urlMode: "standard",
+  timeoutParseMode: "upstream-number",
+  headerParseMode: "upstream-baggage",
+  compressionParseMode: "case-sensitive",
+  defaultEndpoint: DEFAULT_SERVER_ENDPOINT,
+  defaultCompression: "none",
+  defaultProtocol: "http/protobuf",
+};
 
 type ExporterKind = "span exporter" | "metric reader" | "log exporter";
 
@@ -86,30 +113,57 @@ function build<T>(kind: ExporterKind, fn: () => T): T {
 interface OtlpExport<Internal> {
   readonly delegate: IOtlpExportDelegate<Internal>;
   readonly transport: AbortableTransport;
+  readonly temporalityPreference: OtlpTemporalityPreference;
+}
+
+function toAggregationTemporalityPreference(
+  pref: OtlpTemporalityPreference,
+): AggregationTemporalityPreference {
+  switch (pref) {
+    case "delta":
+      return AggregationTemporalityPreference.DELTA;
+    case "lowmemory":
+      return AggregationTemporalityPreference.LOWMEMORY;
+    default:
+      return AggregationTemporalityPreference.CUMULATIVE;
+  }
 }
 
 /**
- * Builds the export delegate for a signal as upstream's exporter classes do: the options from
- * convertLegacyHttpOptions, so the shared and the signal's own OTEL_EXPORTER_OTLP_* variables apply,
- * upstream's bounded export queue and exporter metrics, and libo11y's transport.
+ * Builds the export delegate for a signal: resolveOtlpSignalConfig owns url, headers, compression,
+ * timeoutMillis, protocol, and temporalityPreference; upstream's convertLegacyHttpOptions supplies
+ * only the Node TLS/mTLS agentFactory.
  */
 function otlpExport<Internal, Response>(
-  signal: "TRACES" | "METRICS" | "LOGS",
+  signal: OtlpSignal,
   path: string,
   contentType: string,
   serializer: ISerializer<Internal, Response>,
   component: string,
   metricsHelper: IExporterMetricsHelper<Internal>,
 ): OtlpExport<Internal> {
-  const options = convertLegacyHttpOptions({}, signal, path, { "Content-Type": contentType });
-  const transport = createHttpTransport(options);
+  const resolved = resolveOtlpSignalConfig(signal, {}, process.env, SERVER_PROFILE);
+  const url = resolved.url ?? joinOtlpSignalPath(DEFAULT_SERVER_ENDPOINT, signal);
+  const { agentFactory } = convertLegacyHttpOptions({}, signal.toUpperCase(), path, {});
+  const headers = { ...resolved.headers, "Content-Type": contentType };
+  const transportParams: HttpTransportParameters = {
+    url,
+    headers: async () => ({ ...headers }),
+    compression: resolved.compression,
+    agentFactory,
+  };
+  const transport = createHttpTransport(transportParams);
   const delegate = createOtlpNetworkExportDelegate(
-    options,
+    {
+      timeoutMillis: resolved.timeoutMillis,
+      concurrencyLimit: DEFAULT_CONCURRENCY_LIMIT,
+      compression: resolved.compression,
+    },
     serializer,
-    createOtlpHttpExporterMetrics(component, metricsHelper, options.url, undefined),
+    createOtlpHttpExporterMetrics(component, metricsHelper, url, undefined),
     transport,
   );
-  return { delegate, transport };
+  return { delegate, transport, temporalityPreference: resolved.temporalityPreference };
 }
 
 // stop ends an exporter. Upstream's shutdown waits for the exports in flight, which is what keeps
@@ -135,14 +189,16 @@ class OtlpExporter<Internal> extends OTLPExporterBase<Internal> {
 }
 
 /**
- * Upstream's OTLP metric exporter base, which takes the temporality preference from
- * OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE, over a transport that shutdown() stops.
+ * Upstream's OTLP metric exporter base, configured with the resolved temporality preference, over
+ * a transport that shutdown() stops.
  */
 class OtlpMetricExporter extends OTLPMetricExporterBase {
   private readonly transport: AbortableTransport;
 
   constructor(otlp: OtlpExport<ResourceMetrics>) {
-    super(otlp.delegate);
+    super(otlp.delegate, {
+      temporalityPreference: toAggregationTemporalityPreference(otlp.temporalityPreference),
+    });
     this.transport = otlp.transport;
   }
 
@@ -156,7 +212,7 @@ function otlpMetricExporter(protocol: string): PushMetricExporter {
   const protobuf = protocol === "http/protobuf";
   return new OtlpMetricExporter(
     otlpExport(
-      "METRICS",
+      "metrics",
       "v1/metrics",
       protobuf ? PROTOBUF : JSON_TYPE,
       protobuf ? OtlpProtobufMetricsSerializer : OtlpJsonMetricsSerializer,
@@ -174,7 +230,7 @@ function spanExporter(req: ExporterRequest): SpanExporter | undefined {
     const json = protocol.traces === "http/json";
     return new OtlpExporter<ReadableSpan[]>(
       otlpExport(
-        "TRACES",
+        "traces",
         "v1/traces",
         json ? JSON_TYPE : PROTOBUF,
         json ? JsonTraceSerializer : ProtobufTraceSerializer,
@@ -193,7 +249,7 @@ function logExporter(req: ExporterRequest): LogRecordExporter | undefined {
     const json = protocol.logs === "http/json";
     return new OtlpExporter<ReadableLogRecord[]>(
       otlpExport(
-        "LOGS",
+        "logs",
         "v1/logs",
         json ? JSON_TYPE : PROTOBUF,
         json ? JsonLogsSerializer : ProtobufLogsSerializer,

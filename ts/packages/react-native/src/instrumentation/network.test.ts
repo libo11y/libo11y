@@ -217,3 +217,47 @@ test("a global fetch replaced after install is left in place by uninstall", asyn
     assert.equal(g.fetch, later);
   });
 });
+
+test("untracedFetch runs raw fetch over XHR inside the depth guard without emitting fetch or duplicate XHR spans", async () => {
+  await withNet(async ({ rec, install }) => {
+    const net = install({ propagateTo: ["https://api.test"] });
+    assert.equal(typeof net.untracedFetch, "function");
+    const pending = net.untracedFetch?.("https://api.test/effect-rpc", { method: "POST" });
+    const xhr = answerLast(200);
+    await pending;
+    assert.equal(clientSpans(rec).length, 0, "neither fetch nor XHR emitted a span");
+    assert.equal(xhr.header("traceparent"), undefined, "no traceparent injected by RN instrumentation");
+
+    // Plain XHR after untracedFetch still records normally.
+    const plain = new FakeXhr();
+    plain.open("GET", "https://api.test/plain");
+    plain.send();
+    plain.respond(200);
+    assert.equal(clientSpans(rec).length, 1);
+    assert.equal(clientSpans(rec)[0]?.attributes["url.full"], "https://api.test/plain");
+  });
+});
+
+test("untracedFetch resets depth when raw fetch throws synchronously so later XHRs still record", async () => {
+  const rec = await createRecorder({ serviceName: "rn-network-throw-test" });
+  const restoreXhr = installFakeXhr();
+  const g: { fetch?: typeof fetch } = {
+    fetch: (() => {
+      throw new TypeError("boom");
+    }) as unknown as typeof fetch,
+  };
+  const net = installNetworkInstrumentation({ telemetry: rec.telemetry }, g);
+  try {
+    assert.throws(() => net.untracedFetch?.("https://api.test/fail"), TypeError);
+    const plain = new FakeXhr();
+    plain.open("GET", "https://api.test/after-throw");
+    plain.send();
+    plain.respond(200);
+    assert.equal(clientSpans(rec).length, 1);
+    assert.equal(clientSpans(rec)[0]?.attributes["url.full"], "https://api.test/after-throw");
+  } finally {
+    net.uninstall();
+    restoreXhr();
+    await rec.shutdown();
+  }
+});

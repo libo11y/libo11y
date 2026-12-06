@@ -36,6 +36,12 @@
  */
 import { type LogAttributes, O11yError, type SignalReport, type Telemetry } from "@libo11y/core";
 import {
+  clampTimerMillis,
+  getPropagationConfig,
+  resolveOtlpSignalConfig,
+  setPropagationConfig,
+} from "@libo11y/core/internal";
+import {
   ATTR_RUM_CONFIG_VERSION,
   ATTR_RUM_CONNECTION_EFFECTIVE,
   ATTR_RUM_PLATFORM,
@@ -63,6 +69,8 @@ import {
   type QueueOptions,
   reportFlush,
   type SignalEndpoints,
+  shouldPropagate,
+  WEB_ENV_PROFILE,
 } from "@libo11y/web/portable";
 import { type Attributes, diag, ROOT_CONTEXT, SeverityNumber, type Span } from "@opentelemetry/api";
 import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
@@ -261,14 +269,12 @@ function forwardingSpanExporter(target: () => SpanExporter | undefined, pending:
 
 /** LifecycleOptions.timeoutMillis when none is given, as in core. */
 const DEFAULT_SHUTDOWN_MILLIS = 5000;
-/** The longest a timer can wait. */
-const MAX_TIMER_MILLIS = 2_147_483_647;
 
 /** The caller's shutdown deadline, read as core and web read it. */
 function shutdownMillis(given: unknown): number {
   const ms = typeof given === "string" && given.trim() !== "" ? Number(given) : given;
   if (typeof ms !== "number" || Number.isNaN(ms)) return DEFAULT_SHUTDOWN_MILLIS;
-  return Math.min(Math.max(ms, 0), MAX_TIMER_MILLIS);
+  return clampTimerMillis(ms);
 }
 
 /** True when work settles within ms, false when the deadline passes first. The timer never holds a process open. */
@@ -291,15 +297,16 @@ function sdkDisabledIn(hermetic: boolean, env: Readonly<Record<string, string>>)
 }
 
 /**
- * The OTLP protocol of traces: OTEL_EXPORTER_OTLP_TRACES_PROTOCOL, else OTEL_EXPORTER_OTLP_PROTOCOL,
- * else http/json. Throws O11yError UNSUPPORTED_PROTOCOL for anything but http/json, the only
- * protocol of the span exporter RUM builds.
+ * The OTLP protocol of traces, resolved through @libo11y/core/internal. Throws O11yError
+ * UNSUPPORTED_PROTOCOL for anything but http/json, the only protocol of the span exporter RUM builds.
  */
 function checkTracesProtocol(env: Readonly<Record<string, string>>): void {
-  const protocol =
-    (env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL ?? "").trim() ||
-    (env.OTEL_EXPORTER_OTLP_PROTOCOL ?? "").trim() ||
-    "http/json";
+  const { protocol } = resolveOtlpSignalConfig(
+    "traces",
+    { endpoint: "http://o11y.invalid" },
+    env,
+    WEB_ENV_PROFILE,
+  );
   if (protocol !== "http/json") {
     throw new O11yError(
       "UNSUPPORTED_PROTOCOL",
@@ -1179,6 +1186,21 @@ export async function setupRumCore<O extends RumPlatformOptions, T extends Telem
   const handle = t as T & { readonly rum: Rum };
   Object.defineProperty(handle, "rum", { value: rum, enumerable: true });
   runtimes.set(handle, runtime);
+  const baseProp = getPropagationConfig(handle);
+  const propFetch = baseProp?.fetch ?? deps.fetch ?? pristineFetch;
+  const propagateTo =
+    (options.instrumentations as { readonly propagateTo?: readonly (string | RegExp)[] } | undefined)
+      ?.propagateTo ?? [];
+  setPropagationConfig(handle, {
+    runtime: baseProp?.runtime ?? (platform === "react_native" ? "react-native" : "browser"),
+    isRecording: on,
+    shouldPropagate:
+      baseProp !== undefined
+        ? (url) => baseProp.shouldPropagate(url)
+        : (url) => shouldPropagate(url, propagateTo),
+    isIgnored: (url) => (baseProp?.isIgnored(url) ?? isIgnored(url, ignoreUrls)) || runtime.ignored(url.href),
+    ...(propFetch === undefined ? {} : { fetch: propFetch }),
+  });
   const webShutdown = t.shutdown.bind(t);
   let shutdownPromise: Promise<SignalReport> | undefined;
   handle.shutdown = (opts) => {

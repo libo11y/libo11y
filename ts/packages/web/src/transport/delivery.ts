@@ -1,6 +1,7 @@
 /**
  * Delivery: the gate, persist-first, retry from the queue, Retry-After and drain.
  */
+import { clampTimerMillis, nextRetryDelay } from "@libo11y/core/internal";
 import { diag } from "@opentelemetry/api";
 import type { OtlpBatch, OtlpSignal } from "../contracts/otlp.ts";
 import type { QueueEntry } from "../contracts/queue.ts";
@@ -12,15 +13,11 @@ import type {
   SendMode,
   SendResult,
 } from "../contracts/transport.ts";
-import { backoffDelay } from "./retry.ts";
 
 const SENT: DeliveryResult = { outcome: "sent" };
 const QUEUED: DeliveryResult = { outcome: "queued" };
 const GATE_DROP: DeliveryResult = { outcome: "dropped" };
 const NOTHING_TIMED_OUT: DeliveryShutdownReport = { timedOut: [] };
-
-/** The longest a timer can wait. */
-const MAX_TIMER_MILLIS = 2_147_483_647;
 
 /** DeliveryOptions.leaseMillis when none is given. */
 export const DEFAULT_LEASE_MILLIS = 30_000;
@@ -61,7 +58,7 @@ function defaultClearTimer(handle: unknown): void {
 async function within(ms: number, work: Promise<unknown>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), Math.min(Math.max(ms, 0), MAX_TIMER_MILLIS));
+    timer = setTimeout(() => resolve(false), clampTimerMillis(ms));
     (timer as { unref?: () => void }).unref?.();
   });
   try {
@@ -181,10 +178,16 @@ export function createDelivery(opts: DeliveryOptions): Delivery {
 
   // retryDelay honours Retry-After (clamped to maxRetryAfterMillis) as a lower bound on the backoff,
   // so a collector answering "Retry-After: 0" to every request still sees the delay grow.
+  const backoffPolicy = {
+    initialBackoffMillis,
+    maxBackoffMillis,
+    backoffMultiplier: 2,
+    jitterMode: "full-jitter",
+    retryAfterMode: "floor",
+    maxRetryAfterMillis,
+  } as const;
   function retryDelay(result: SendResult & { kind: "retry" }, attempt: number): number {
-    const backoff = backoffDelay(attempt, initialBackoffMillis, maxBackoffMillis, random);
-    if (result.retryAfterMillis === undefined) return backoff;
-    return Math.max(Math.min(result.retryAfterMillis, maxRetryAfterMillis), backoff);
+    return nextRetryDelay(attempt, result.retryAfterMillis, backoffPolicy, random);
   }
 
   async function attempt(batch: OtlpBatch, m: SendMode): Promise<SendResult> {
