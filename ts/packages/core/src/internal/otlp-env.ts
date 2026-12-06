@@ -23,6 +23,12 @@ export type OtlpCompression = "gzip" | "none";
 /** OTLP metrics aggregation temporality preference. */
 export type OtlpTemporalityPreference = "cumulative" | "delta" | "lowmemory";
 
+/** Parsing mode for OTEL_EXPORTER_OTLP_*_HEADERS environment variables. */
+export type OtlpHeaderParseMode = "standard" | "upstream-baggage";
+
+/** Parsing mode for OTEL_EXPORTER_OTLP_*_COMPRESSION environment variables. */
+export type OtlpCompressionParseMode = "case-insensitive" | "case-sensitive";
+
 /** Environment map passed to OTLP config resolution. */
 export type OtlpEnv = Readonly<Record<string, string | undefined>>;
 
@@ -67,6 +73,19 @@ export interface OtlpEnvProfile {
   readonly urlMode: "standard" | "resolve-relative" | "require-absolute";
   /** How OTEL_EXPORTER_OTLP_*_TIMEOUT env strings are parsed. */
   readonly timeoutParseMode: "upstream-number" | "strict-uint";
+  /**
+   * How OTEL_EXPORTER_OTLP_*_HEADERS env strings are parsed.
+   * Defaults to "standard". Use "upstream-baggage" for server 0.7/0.8 compatibility (strips
+   * ";..." parameters and skips pairs with empty values so an empty signal header never clears
+   * a shared credential).
+   */
+  readonly headerParseMode?: OtlpHeaderParseMode | undefined;
+  /**
+   * How OTEL_EXPORTER_OTLP_*_COMPRESSION env strings are matched.
+   * Defaults to "case-insensitive". Use "case-sensitive" for server 0.7/0.8 compatibility
+   * (accepts exact lowercase "gzip" or "none" only).
+   */
+  readonly compressionParseMode?: OtlpCompressionParseMode | undefined;
   /** Fallback base endpoint (joined with /v1/<signal>) when none is configured. */
   readonly defaultEndpoint: string | undefined;
   /** Default compression when neither option nor env sets one. */
@@ -95,17 +114,37 @@ export interface ResolvedOtlpSignalConfig {
  * Parses a W3C/OTLP comma-separated key=value header list (such as OTEL_EXPORTER_OTLP_HEADERS).
  * Keys and values are trimmed and percent-decoded; pairs without "=" or with empty keys or invalid
  * percent escapes are skipped.
+ *
+ * In "upstream-baggage" mode (matching `@opentelemetry/core`'s parseKeyPairsIntoRecord used by
+ * server 0.7/0.8), anything from the first ";" onward in a pair is stripped and pairs with empty
+ * values are skipped so an empty signal-level entry never erases a shared credential.
  */
-export function parseOtlpHeaders(raw: string | undefined): Record<string, string> {
+export function parseOtlpHeaders(
+  raw: string | undefined,
+  mode: OtlpHeaderParseMode = "standard",
+): Record<string, string> {
   const out: Record<string, string> = {};
   if (raw === undefined) return out;
   for (const pair of raw.split(",")) {
-    const eq = pair.indexOf("=");
-    if (eq < 0) continue;
+    const keyPairPart =
+      mode === "upstream-baggage"
+        ? (() => {
+            const semi = pair.indexOf(";");
+            return semi < 0 ? pair : pair.slice(0, semi);
+          })()
+        : pair;
+    const eq = keyPairPart.indexOf("=");
+    if (eq <= 0) continue;
+    const rawKey = keyPairPart.slice(0, eq).trim();
+    const rawVal = keyPairPart.slice(eq + 1).trim();
+    if (rawKey === "") continue;
+    if (mode === "upstream-baggage" && rawVal === "") continue;
     try {
-      const key = decodeURIComponent(pair.slice(0, eq).trim());
-      const value = decodeURIComponent(pair.slice(eq + 1).trim());
-      if (key !== "") out[key] = value;
+      const key = decodeURIComponent(rawKey);
+      const value = decodeURIComponent(rawVal);
+      if (key === "") continue;
+      if (mode === "upstream-baggage" && value === "") continue;
+      out[key] = value;
     } catch {
       // Malformed percent-encoding is skipped.
     }
@@ -123,8 +162,13 @@ function nonEmpty(value: string | undefined): string | undefined {
   return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 }
 
-function parseCompression(value: string | undefined): OtlpCompression | undefined {
-  const v = value?.trim().toLowerCase();
+function parseCompression(
+  value: string | undefined,
+  mode: OtlpCompressionParseMode = "case-insensitive",
+): OtlpCompression | undefined {
+  const trimmed = value?.trim();
+  if (trimmed === undefined) return undefined;
+  const v = mode === "case-sensitive" ? trimmed : trimmed.toLowerCase();
   return v === "gzip" || v === "none" ? v : undefined;
 }
 
@@ -257,18 +301,23 @@ export function resolveOtlpSignalConfig(
 
   const url = resolveUrl(signal, options, effectiveEnv, profile);
 
+  const headerMode: OtlpHeaderParseMode = profile.headerParseMode ?? "standard";
+  const compressionMode: OtlpCompressionParseMode = profile.compressionParseMode ?? "case-insensitive";
+
   const headers: Record<string, string> = {
-    ...(fullEnv ? parseOtlpHeaders(effectiveEnv.OTEL_EXPORTER_OTLP_HEADERS) : {}),
-    ...(fullEnv ? parseOtlpHeaders(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_HEADERS`]) : {}),
+    ...(fullEnv ? parseOtlpHeaders(effectiveEnv.OTEL_EXPORTER_OTLP_HEADERS, headerMode) : {}),
+    ...(fullEnv ? parseOtlpHeaders(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_HEADERS`], headerMode) : {}),
     ...(options.headers ?? {}),
     ...(sigOpts?.headers ?? {}),
   };
 
   const compression: OtlpCompression =
-    parseCompression(sigOpts?.compression) ??
-    parseCompression(options.compression) ??
-    (fullEnv ? parseCompression(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_COMPRESSION`]) : undefined) ??
-    (fullEnv ? parseCompression(effectiveEnv.OTEL_EXPORTER_OTLP_COMPRESSION) : undefined) ??
+    parseCompression(sigOpts?.compression, compressionMode) ??
+    parseCompression(options.compression, compressionMode) ??
+    (fullEnv
+      ? parseCompression(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_COMPRESSION`], compressionMode)
+      : undefined) ??
+    (fullEnv ? parseCompression(effectiveEnv.OTEL_EXPORTER_OTLP_COMPRESSION, compressionMode) : undefined) ??
     profile.defaultCompression;
 
   const timeoutMillis: number =

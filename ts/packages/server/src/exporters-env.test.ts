@@ -330,3 +330,33 @@ test("invalid OTEL_EXPORTER_OTLP_*_ENDPOINT warns and falls back to shared env U
     await close(server);
   }
 });
+
+test("upstream server env strips header semicolons, ignores empty signal headers, and parses compression case-sensitively", async () => {
+  const seen = new Map<string, IncomingMessage["headers"]>();
+  const { server, url } = await listen((req, res) => {
+    seen.set(req.url ?? "", req.headers);
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200);
+      res.end();
+    });
+  });
+  try {
+    const telemetry = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: url,
+      OTEL_EXPORTER_OTLP_HEADERS: "x-meta=val;ignored,authorization=Bearer%20shared",
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=",
+      OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+      OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "GZIP",
+      OTEL_EXPORTER_OTLP_TIMEOUT: "-5",
+    });
+    emit(telemetry);
+    assert.deepEqual(await telemetry.shutdown(), { ok: true, errors: [] });
+    const traceHeaders = seen.get("/v1/traces");
+    assert.equal(traceHeaders?.["x-meta"], "val");
+    assert.equal(traceHeaders?.authorization, "Bearer shared");
+    assert.equal(traceHeaders?.["content-encoding"], undefined);
+  } finally {
+    await close(server);
+  }
+});

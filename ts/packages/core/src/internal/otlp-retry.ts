@@ -25,15 +25,100 @@ export function clampTimerMillis(ms: number): number {
 export type RetryAfterParseMode = "strict-rfc9110" | "upstream-lenient";
 
 const DELTA_SECONDS = /^\d+$/;
-// The three HTTP-date forms of RFC 9110: IMF-fixdate and RFC 850 start with a day name and comma;
-// asctime starts with day name and month name. Date.parse alone is too lenient (V8 parses "1.5").
-const HTTP_DATE =
-  /^(?:[A-Za-z]{3,9}, \d{1,2}[ -][A-Za-z]{3}[ -]\d{2,4} |[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} )\d{2}:\d{2}:\d{2}/;
+
+const MONTH_INDEX: Readonly<Record<string, number>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
+
+// RFC 9110 Section 5.6.7 HTTP-date formats (exact full-string grammar; no Date.parse permissiveness).
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RFC850_DATE =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const ASCTIME_DATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+
+function daysInMonth(year: number, monthIndex: number): number {
+  switch (monthIndex) {
+    case 1:
+      return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+    case 3:
+    case 5:
+    case 8:
+    case 10:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+function buildStrictUtcMillis(
+  year: number,
+  monthName: string,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+): number | undefined {
+  const monthIndex = MONTH_INDEX[monthName];
+  if (monthIndex === undefined) return undefined;
+  if (day < 1 || day > daysInMonth(year, monthIndex)) return undefined;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return undefined;
+  return Date.UTC(year, monthIndex, day, hour, minute, second);
+}
+
+function parseStrictRfc9110Date(value: string, now: number): number | undefined {
+  let m = IMF_FIXDATE.exec(value);
+  if (m !== null) {
+    return buildStrictUtcMillis(
+      Number(m[3]),
+      m[2] as string,
+      Number(m[1]),
+      Number(m[4]),
+      Number(m[5]),
+      Number(m[6]),
+    );
+  }
+  m = RFC850_DATE.exec(value);
+  if (m !== null) {
+    const twoDigit = Number(m[3]);
+    const nowYear = new Date(now).getUTCFullYear();
+    const century = Math.floor(nowYear / 100) * 100;
+    let year = century + twoDigit;
+    if (year - nowYear > 50) year -= 100;
+    else if (nowYear - year > 50) year += 100;
+    return buildStrictUtcMillis(year, m[2] as string, Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]));
+  }
+  m = ASCTIME_DATE.exec(value);
+  if (m !== null) {
+    return buildStrictUtcMillis(
+      Number(m[6]),
+      m[1] as string,
+      Number((m[2] as string).trim()),
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5]),
+    );
+  }
+  return undefined;
+}
 
 /**
  * Parses a Retry-After header value into milliseconds relative to now.
- * - "strict-rfc9110": unsigned integer delta-seconds or strict RFC 9110 HTTP-date (past dates
- *   return 0; missing, negative, or malformed values return undefined).
+ * - "strict-rfc9110": unsigned integer delta-seconds or strict RFC 9110 HTTP-date (IMF-fixdate,
+ *   RFC 850, or asctime with real calendar validation; past dates return 0; missing, negative, or
+ *   malformed values return undefined).
  * - "upstream-lenient": matches `@opentelemetry/otlp-exporter-base` (non-positive integers return -1;
  *   unparseable or past dates return 0).
  */
@@ -56,9 +141,8 @@ export function parseRetryAfter(
     const seconds = Number(v);
     return Number.isSafeInteger(seconds) ? seconds * 1000 : undefined;
   }
-  if (!HTTP_DATE.test(v)) return undefined;
-  const at = Date.parse(v);
-  if (Number.isNaN(at)) return undefined;
+  const at = parseStrictRfc9110Date(v, now);
+  if (at === undefined) return undefined;
   return Math.max(0, at - now);
 }
 
@@ -255,10 +339,11 @@ export async function retryOtlpSend<T>(
     if (signal?.aborted) return { status: "failure", error: abortedError() };
     const retryInMillis = nextRetryDelay(retries, result.retryInMillis, policy, timers.random);
     const remainingBeforeWait = deadline - timers.now();
-    if (
-      retryInMillis > remainingBeforeWait ||
-      (policy.timeoutMode === "shared-deadline" && remainingBeforeWait <= 0)
-    ) {
+    const exceedsDeadline =
+      policy.timeoutMode === "shared-deadline"
+        ? Math.max(0, retryInMillis) >= remainingBeforeWait
+        : retryInMillis > remainingBeforeWait;
+    if (exceedsDeadline) {
       policy.onRetryExceedsDeadline?.({
         retryInMillis,
         remainingMillis: remainingBeforeWait,

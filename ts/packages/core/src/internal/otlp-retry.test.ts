@@ -72,7 +72,26 @@ test("parseRetryAfter supports both strict-rfc9110 and upstream-lenient modes", 
   assert.equal(parseRetryAfter(" 120 ", NOW, "strict-rfc9110"), 120_000);
   assert.equal(parseRetryAfter(new Date(NOW + 30_000).toUTCString(), NOW, "strict-rfc9110"), 30_000);
   assert.equal(parseRetryAfter(new Date(NOW - 30_000).toUTCString(), NOW, "strict-rfc9110"), 0);
-  for (const bad of ["", "  ", "-1", "1.5", "soon", "12abc", "Infinity"]) {
+  // Valid RFC 850 and ANSI C asctime() forms.
+  assert.equal(parseRetryAfter("Wednesday, 25-Nov-26 12:00:30 GMT", NOW, "strict-rfc9110"), 30_000);
+  assert.equal(parseRetryAfter("Wed Nov 25 12:00:30 2026", NOW, "strict-rfc9110"), 30_000);
+  assert.equal(parseRetryAfter("Sun Nov  6 08:49:37 1994", NOW, "strict-rfc9110"), 0);
+  for (const bad of [
+    "",
+    "  ",
+    "-1",
+    "1.5",
+    "soon",
+    "12abc",
+    "Infinity",
+    "Wed, 25 Nov 2026 12:00:30 PST",
+    "Wed, 25 Nov 2026 12:00:30 +0000",
+    "Wed, 25 Nov 2026 12:00:30 GMT trailing",
+    "Sun, 30 Feb 2026 12:00:30 GMT",
+    "Sun, 29 Feb 2026 12:00:30 GMT",
+    "Sun, 31 Apr 2026 12:00:30 GMT",
+    "Wed, 25 Nov 2026 24:00:00 GMT",
+  ]) {
     assert.equal(parseRetryAfter(bad, NOW, "strict-rfc9110"), undefined, bad);
   }
 
@@ -291,6 +310,31 @@ test("retryOtlpSend supports shared-deadline (workers) and fails fast when wait 
   assert.equal(failed.status, "retryable");
   assert.equal(exceeded, true);
   assert.equal(fastFailClock.armed.length, 0);
+
+  // Boundary: retryInMillis === remainingBeforeWait also fails fast in shared-deadline mode without sleeping.
+  const boundaryClock = fakeTimers();
+  let boundaryExceeded = false;
+  let attempts = 0;
+  const boundaryResult = await retryOtlpSend(
+    async () => {
+      attempts++;
+      return { status: "retryable", retryInMillis: 5000 };
+    },
+    {
+      ...WORKERS_BACKOFF,
+      maxRetries: 2,
+      timeoutMode: "shared-deadline",
+      timeoutMillis: 5000,
+      timers: boundaryClock.timers,
+      onRetryExceedsDeadline: () => {
+        boundaryExceeded = true;
+      },
+    },
+  );
+  assert.equal(boundaryResult.status, "retryable");
+  assert.equal(attempts, 1);
+  assert.equal(boundaryExceeded, true);
+  assert.equal(boundaryClock.armed.length, 0);
 });
 
 test("retryOtlpSend aborts cleanly during wait and clears timer", async () => {

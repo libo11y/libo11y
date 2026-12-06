@@ -387,3 +387,85 @@ test("parseCarrier handles nullish and empty input cleanly and keeps Go baggage 
   const parsed = parseCarrierStrict(`${base}&baggage=a%3D1%3Bp+%2C%3D%3D%3D%2Cb%3D2`);
   assert.equal(parsed.baggage, "a=1;p ,b=2");
 });
+
+test("strict Go traceparent, tracestate, and baggage edge cases match Go byte for byte", () => {
+  const T = "0af7651916cd43dd8448eb211c80319c";
+  const S = "b7ad6b7169203331";
+
+  // Strict v00 traceparent rejects flags >= 04, extra fields, ff version, uppercase hex, whitespace.
+  for (const bad of [
+    `traceparent=00-${T}-${S}-ff`,
+    `traceparent=00-${T}-${S}-04`,
+    `traceparent=00-${T}-${S}-01-ff`,
+    `traceparent=ff-${T}-${S}-01`,
+    `traceparent=+00-${T}-${S}-01`,
+    `traceparent=00-${T}-${S}-01+`,
+    `traceparent=00-${T.toUpperCase()}-${S}-01`,
+    `traceparent=00-${T}-${S.toUpperCase()}-01`,
+  ]) {
+    assert.equal(parseCarrier(bad), undefined, bad);
+    assert.throws(
+      () => parseCarrierStrict(bad),
+      (err: unknown) => err instanceof O11yError && err.code === "INVALID_CARRIER",
+      bad,
+    );
+  }
+
+  // v00 accepts flags 00..03; future versions 01..fe allow extra fields and mask flags to & 0x03.
+  assert.equal(parseCarrierStrict(`traceparent=00-${T}-${S}-02`).traceparent, `00-${T}-${S}-02`);
+  assert.equal(parseCarrierStrict(`traceparent=00-${T}-${S}-03`).traceparent, `00-${T}-${S}-03`);
+  assert.equal(parseCarrierStrict(`traceparent=01-${T}-${S}-ff-xyz`).traceparent, `00-${T}-${S}-03`);
+  assert.equal(parseCarrierStrict(`traceparent=01-${T}-${S}-04-xyz`).traceparent, `00-${T}-${S}-00`);
+
+  // captureContext formats flags as 2-digit lowercase hex masked to & 0x03 (never "0ff").
+  const capturedMasked = captureContext(
+    undefined,
+    trace.setSpanContext(ROOT_CONTEXT, { traceId: T, spanId: S, traceFlags: 0xff, isRemote: true }),
+  );
+  assert.equal(capturedMasked.traceparent, `00-${T}-${S}-03`);
+
+  // Tracestate > 512 chars survives without truncation.
+  const ts615 = [
+    `v0=${"a".repeat(150)}`,
+    `v1=${"b".repeat(150)}`,
+    `v2=${"c".repeat(150)}`,
+    `v3=${"d".repeat(150)}`,
+  ].join(",");
+  assert.equal(ts615.length, 615);
+  const longTsCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&tracestate=${encodeURIComponent(ts615)}`,
+  );
+  assert.equal(longTsCarrier.tracestate, ts615);
+  assert.equal(carrierSpanContext(longTsCarrier)?.traceState?.serialize(), ts615);
+  assert.equal(carrierSpanContext(longTsCarrier)?.traceState?.get("v2"), "c".repeat(150));
+
+  // Tracestate is all-or-nothing: any invalid member or duplicate key drops the entire tracestate.
+  const badMemberTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2CBAD+KEY%3D2`);
+  assert.equal(badMemberTs.tracestate, undefined);
+  const dupKeyTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2Ca%3D2`);
+  assert.equal(dupKeyTs.tracestate, undefined);
+
+  // Baggage rejects malformed percent-escapes in properties.
+  const badPropPct = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D1%3Bbad%3D%25zz%2Cb%3D2`);
+  assert.equal(badPropPct.baggage, "b=2");
+
+  // Baggage preserves invalid UTF-8 percent-escapes (decoded to U+FFFD on restore, matching Go).
+  const invalidUtf8 = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D%25FF%2Cb%3D2`);
+  assert.equal(invalidUtf8.baggage, "a=%FF,b=2");
+  const { context: restoredCtx } = startLinkedSpan(undefined, invalidUtf8, "utf8-job");
+  assert.equal(propagation.getBaggage(restoredCtx)?.getEntry("a")?.value, "\uFFFD");
+  assert.equal(propagation.getBaggage(restoredCtx)?.getEntry("b")?.value, "2");
+
+  // Baggage stops (breaks) at 64 members so a 65th duplicate key does NOT overwrite k00.
+  const members65: string[] = [];
+  for (let i = 0; i < 64; i++)
+    members65.push(`k${String(i).padStart(2, "0")}=v${String(i).padStart(2, "0")}`);
+  members65.push("k00=OVERWRITE");
+  const capped = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(members65.join(","))}`,
+  );
+  assert.equal(capped.baggage?.startsWith("k00=v00,"), true);
+  assert.equal(capped.baggage?.includes("OVERWRITE"), false);
+  const { context: cappedCtx } = startLinkedSpan(undefined, capped, "capped-job");
+  assert.equal(propagation.getBaggage(cappedCtx)?.getEntry("k00")?.value, "v00");
+});

@@ -144,4 +144,16 @@ test("readBoundedResponseBytes returns body within bound and cancels oversized s
   const over = await readBoundedResponseBytes(new Response(bigStream), 15);
   assert.equal(over, undefined);
   assert.equal(cancelled, true);
+
+  // Bare React Native Response may have body: undefined (no ReadableStream).
+  assert.equal(await readBoundedResponseBytes({ body: undefined } as unknown as Response, 16), undefined);
+
+  // Already-locked ReadableStream returns undefined without throwing.
+  const locked = new Response("locked");
+  const holder = locked.body?.getReader();
+  try {
+    assert.equal(await readBoundedResponseBytes(locked, 16), undefined);
+  } finally {
+    holder?.releaseLock();
+  }
 });

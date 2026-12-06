@@ -2,7 +2,7 @@
  * AbortSignal timeout and composition helpers with manual AbortController fallbacks.
  * Uses no DOMException so bare React Native runtimes work without polyfills.
  */
-import { clampTimerMillis } from "./otlp-retry.ts";
+import { clampTimerMillis, MAX_TIMER_MILLIS } from "./otlp-retry.ts";
 
 /** An AbortSignal together with a dispose hook that releases any fallback timers or listeners. */
 export interface AbortHandle {
@@ -13,11 +13,13 @@ export interface AbortHandle {
 const NOOP = (): void => {};
 
 /**
- * Returns an AbortSignal that aborts after ms milliseconds. Uses AbortSignal.timeout when present,
- * otherwise a manual AbortController with an Error named "TimeoutError" (no DOMException).
+ * Returns an AbortSignal that aborts after ms milliseconds (clamped to a finite non-negative
+ * integer within [0, MAX_TIMER_MILLIS] so AbortSignal.timeout never throws on fractional values).
+ * Uses AbortSignal.timeout when present, otherwise a manual AbortController with an Error named
+ * "TimeoutError" (no DOMException).
  */
 export function timeoutSignal(ms: number): AbortHandle {
-  const clamped = clampTimerMillis(ms);
+  const clamped = Math.min(MAX_TIMER_MILLIS, Math.ceil(clampTimerMillis(ms)));
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
     return { signal: AbortSignal.timeout(clamped), dispose: NOOP };
   }

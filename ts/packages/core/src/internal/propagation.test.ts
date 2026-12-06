@@ -17,11 +17,13 @@ test("PROPAGATION_SYMBOL uses Symbol.for and get/setPropagationConfig attaches n
   const config: PropagationConfig = {
     runtime: "browser",
     isRecording: () => true,
-    shouldPropagate: (url) => url.startsWith("https://api.example.com"),
-    isIgnored: (url) => url.includes("/_o11y/"),
+    shouldPropagate: (url) => url.origin === "https://api.example.com",
+    isIgnored: (url) => url.pathname.startsWith("/_o11y/"),
   };
   setPropagationConfig(handle, config);
   assert.equal(getPropagationConfig(handle), config);
+  assert.equal(config.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+  assert.equal(config.isIgnored(new URL("https://api.example.com/_o11y/v1/traces")), true);
   assert.deepEqual(Object.keys(handle), []);
 
   const wrapped: PropagationConfig = {

@@ -2,7 +2,7 @@
  * Boundary, wire-scope, and Workers/DO/alarm/scheduled/queue convention tests for @libo11y/core/edge.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ATTR_DURABLE_OBJECT_CLASS } from "@libo11y/spec";
@@ -66,8 +66,25 @@ test("@libo11y/core/edge reaches no Node builtin, no process global, and no dyna
 });
 
 test("@libo11y/core/edge preserves @libo11y/server wire scope and lockstep VERSION", () => {
+  const pkg = JSON.parse(readFileSync(join(CORE_SRC, "..", "package.json"), "utf8")) as { version: string };
   assert.equal(SCOPE, "@libo11y/server");
-  assert.equal(VERSION, "0.8.0");
+  assert.equal(VERSION, pkg.version);
+});
+
+test("browser packages (@libo11y/web, @libo11y/webext, @libo11y/rum) never import @libo11y/core/edge", () => {
+  const packagesDir = join(CORE_SRC, "..", "..");
+  const hits: string[] = [];
+  for (const pkg of ["web", "webext", "rum"]) {
+    const srcDir = join(packagesDir, pkg, "src");
+    const entries = readdirSync(srcDir, { recursive: true, withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
+      const file = join(entry.parentPath, entry.name);
+      const text = stripComments(readFileSync(file, "utf8"));
+      if (/["']@libo11y\/core\/edge["']/.test(text)) hits.push(file);
+    }
+  }
+  assert.deepEqual(hits, []);
 });
 
 test("durableObjectSpanSpec and durableObjectEnrichAttributes follow semconv 1.41.0", () => {
@@ -201,13 +218,22 @@ test("batchQueueMessages splits by both count and aggregate UTF-8 bytes", () => 
     ["€€", "€€"],
   ]);
 
-  // Single item larger than maxBytes is placed alone rather than dropped.
+  // Single item larger than maxBytes throws RangeError so no batch ever exceeds maxBytes.
   const huge = "x".repeat(50);
-  assert.deepEqual(batchQueueMessages(["a", huge, "b"], { maxMessages: 10, maxBytes: 20 }), [
-    ["a"],
-    [huge],
-    ["b"],
-  ]);
+  assert.throws(
+    () => batchQueueMessages(["a", huge, "b"], { maxMessages: 10, maxBytes: 20 }),
+    (err: unknown) => err instanceof RangeError && /exceeds batch limit/.test(err.message),
+  );
+
+  // Non-finite or non-positive limits fall back cleanly to defaults.
+  assert.deepEqual(
+    batchQueueMessages(["a", "b"], {
+      maxMessages: Number.NaN,
+      maxBytes: Number.POSITIVE_INFINITY,
+    }),
+    [["a", "b"]],
+  );
+  assert.deepEqual(batchQueueMessages(["a", "b"], { maxMessages: 0, maxBytes: -10 }), [["a", "b"]]);
 
   // Custom encoder.
   assert.deepEqual(

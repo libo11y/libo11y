@@ -177,13 +177,22 @@ export interface BatchQueueMessagesOptions<T> {
 
 /**
  * Splits items into ordered batches bounded by both item count (maxMessages) and aggregate UTF-8
- * byte length (maxBytes). An item that alone exceeds maxBytes is placed in its own single-item
- * batch so no message is silently dropped.
+ * byte length (maxBytes). Non-finite or non-positive limits fall back to defaults (100 messages,
+ * 200_000 bytes). Throws RangeError if any single encoded item exceeds maxBytes so no returned
+ * batch ever exceeds the byte limit.
  */
 export function batchQueueMessages<T>(items: readonly T[], options?: BatchQueueMessagesOptions<T>): T[][] {
   if (items.length === 0) return [];
-  const maxMessages = Math.max(1, Math.floor(options?.maxMessages ?? 100));
-  const maxBytes = Math.max(1, Math.floor(options?.maxBytes ?? DEFAULT_QUEUE_BATCH_MAX_BYTES));
+  const rawMaxMessages = options?.maxMessages;
+  const maxMessages =
+    typeof rawMaxMessages === "number" && Number.isFinite(rawMaxMessages) && rawMaxMessages >= 1
+      ? Math.floor(rawMaxMessages)
+      : 100;
+  const rawMaxBytes = options?.maxBytes;
+  const maxBytes =
+    typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= 1
+      ? Math.floor(rawMaxBytes)
+      : DEFAULT_QUEUE_BATCH_MAX_BYTES;
   const encode = options?.encode ?? ((item: T): string => JSON.stringify(item) ?? "");
 
   const batches: T[][] = [];
@@ -192,6 +201,11 @@ export function batchQueueMessages<T>(items: readonly T[], options?: BatchQueueM
 
   for (const item of items) {
     const itemBytes = utf8Encode(encode(item)).byteLength;
+    if (itemBytes > maxBytes) {
+      throw new RangeError(
+        `o11y: queue message size ${itemBytes} bytes exceeds batch limit of ${maxBytes} bytes`,
+      );
+    }
     if (current.length > 0 && (current.length >= maxMessages || currentBytes + itemBytes > maxBytes)) {
       batches.push(current);
       current = [];

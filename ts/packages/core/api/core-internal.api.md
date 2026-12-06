@@ -147,20 +147,28 @@ export type OtlpAttemptResult<T = void> = {
 export type OtlpCompression = "gzip" | "none";
 
 // @public
+export type OtlpCompressionParseMode = "case-insensitive" | "case-sensitive";
+
+// @public
 export type OtlpEnv = Readonly<Record<string, string | undefined>>;
 
 // @public
 export interface OtlpEnvProfile {
     readonly baseUrl?: string | undefined;
+    readonly compressionParseMode?: OtlpCompressionParseMode | undefined;
     readonly defaultCompression: OtlpCompression;
     readonly defaultEndpoint: string | undefined;
     readonly defaultProtocol: string;
     readonly defaultTemporalityPreference?: OtlpTemporalityPreference | undefined;
     readonly defaultTimeoutMillis?: number | undefined;
     readonly envKeys: "full" | "endpoint-and-protocol";
+    readonly headerParseMode?: OtlpHeaderParseMode | undefined;
     readonly timeoutParseMode: "upstream-number" | "strict-uint";
     readonly urlMode: "standard" | "resolve-relative" | "require-absolute";
 }
+
+// @public
+export type OtlpHeaderParseMode = "standard" | "upstream-baggage";
 
 // @public
 export interface OtlpRetryPolicy extends BackoffPolicy {
@@ -244,7 +252,7 @@ export interface OtlpSignalOverride {
 export type OtlpTemporalityPreference = "cumulative" | "delta" | "lowmemory";
 
 // @public
-export function parseOtlpHeaders(raw: string | undefined): Record<string, string>;
+export function parseOtlpHeaders(raw: string | undefined, mode?: OtlpHeaderParseMode): Record<string, string>;
 
 // @public
 export function parseRetryAfter(headerValue: string | null | undefined, now: number, mode: RetryAfterParseMode): number | undefined;
@@ -263,11 +271,11 @@ export const PROPAGATION_SYMBOL: unique symbol;
 // @public
 export interface PropagationConfig {
     readonly fetch?: typeof fetch | undefined;
-    isIgnored(url: string): boolean;
+    isIgnored(url: URL): boolean;
     isRecording(): boolean;
     // (undocumented)
     readonly runtime: PropagationRuntime;
-    shouldPropagate(url: string): boolean;
+    shouldPropagate(url: URL): boolean;
 }
 
 // @public

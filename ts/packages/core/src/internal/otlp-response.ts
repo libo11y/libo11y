@@ -38,8 +38,17 @@ export async function readBoundedResponseBytes(
   maxBytes: number = MAX_PARTIAL_SUCCESS_BODY_BYTES,
 ): Promise<Uint8Array | undefined> {
   const body = response.body;
-  if (body === null) return undefined;
-  const reader = body.getReader();
+  if (body == null || typeof body.getReader !== "function") return undefined;
+  let reader: {
+    read(): Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = body.getReader();
+  } catch {
+    return undefined;
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {

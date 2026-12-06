@@ -14,6 +14,8 @@ const SERVER_PROFILE: OtlpEnvProfile = {
   envKeys: "full",
   urlMode: "standard",
   timeoutParseMode: "upstream-number",
+  headerParseMode: "upstream-baggage",
+  compressionParseMode: "case-sensitive",
   defaultEndpoint: "http://localhost:4318",
   defaultCompression: "none",
   defaultProtocol: "http/protobuf",
@@ -47,7 +49,7 @@ const RN_PROFILE: OtlpEnvProfile = {
   defaultProtocol: "http/json",
 };
 
-test("parseOtlpHeaders decodes percent-escapes, trims, preserves '=' in values, and skips malformed pairs", () => {
+test("parseOtlpHeaders supports standard and upstream-baggage modes", () => {
   assert.deepEqual(parseOtlpHeaders(undefined), {});
   assert.deepEqual(parseOtlpHeaders(""), {});
   assert.deepEqual(parseOtlpHeaders(" a = 1 ,b=x%20y,broken,c=%E0%A4%A,=v,k=v=2"), {
@@ -55,6 +57,29 @@ test("parseOtlpHeaders decodes percent-escapes, trims, preserves '=' in values, 
     b: "x y",
     k: "v=2",
   });
+  assert.deepEqual(parseOtlpHeaders("a=b;x,c=,authorization=Bearer%20tok", "upstream-baggage"), {
+    a: "b",
+    authorization: "Bearer tok",
+  });
+});
+
+test("server profile preserves shared headers on empty signal header, strips semicolons, and parses compression case-sensitively", () => {
+  const traces = resolveOtlpSignalConfig(
+    "traces",
+    {},
+    {
+      OTEL_EXPORTER_OTLP_HEADERS: "a=b;ignored,authorization=Bearer%20root",
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=",
+      OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+      OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "GZIP",
+      OTEL_EXPORTER_OTLP_TIMEOUT: "2000",
+      OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "-5",
+    },
+    SERVER_PROFILE,
+  );
+  assert.deepEqual(traces.headers, { a: "b", authorization: "Bearer root" });
+  assert.equal(traces.compression, "none");
+  assert.equal(traces.timeoutMillis, 2000);
 });
 
 test("joinOtlpSignalPath appends v1/<signal> with a single slash", () => {

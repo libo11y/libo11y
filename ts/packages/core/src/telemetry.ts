@@ -65,6 +65,7 @@ import {
   trackLogRecords,
 } from "./gate.ts";
 import { buildResource } from "./identity.ts";
+import { DISABLED_SYMBOL } from "./internal/disabled.ts";
 import { registerExemplarViews } from "./internal/exemplar-views.ts";
 import { errorClass, REPORT_KEY } from "./internal/report.ts";
 import { seams } from "./internal/seams.ts";
@@ -487,6 +488,7 @@ class TelemetryHandle implements Telemetry {
   readonly resource: Resource;
   readonly parts: Parts;
   readonly [REPORT_KEY]: (err: unknown) => void;
+  readonly [DISABLED_SYMBOL]: boolean;
   installed: Installed | undefined;
   /** Stops waiting for the gate's first open, while the canary's OTLP leg is deferred. */
   stopDeferredCanary: (() => void) | undefined;
@@ -495,6 +497,7 @@ class TelemetryHandle implements Telemetry {
   constructor(parts: Parts) {
     this.parts = parts;
     this[REPORT_KEY] = parts.instrumentationErrorHandler;
+    this[DISABLED_SYMBOL] = parts.config.sdkDisabled;
     this.logger = parts.logger;
     this.tracerProvider = parts.tracerProvider ?? NOOP_TRACER_PROVIDER;
     this.meterProvider = parts.meterProvider;

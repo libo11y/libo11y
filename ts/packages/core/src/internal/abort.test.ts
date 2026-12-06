@@ -13,6 +13,18 @@ test("timeoutSignal aborts after ms with native AbortSignal.timeout and manual f
     native.dispose();
   }
 
+  // Fractional timeout values clamp to finite integers so AbortSignal.timeout never throws on Node or Bun.
+  const fractional = timeoutSignal(10.5);
+  try {
+    assert.equal(fractional.signal.aborted, false);
+    await new Promise<void>((resolve) => {
+      fractional.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    assert.equal(fractional.signal.aborted, true);
+  } finally {
+    fractional.dispose();
+  }
+
   const savedTimeout = AbortSignal.timeout;
   const savedDom = Object.getOwnPropertyDescriptor(globalThis, "DOMException");
   t.after(() => {

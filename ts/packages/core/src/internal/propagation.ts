@@ -20,9 +20,9 @@ export interface PropagationConfig {
   /** True when telemetry is enabled, consent is granted, and no kill switch is active. */
   isRecording(): boolean;
   /** True when outbound propagation headers/envelopes are allowed for url. */
-  shouldPropagate(url: string): boolean;
+  shouldPropagate(url: URL): boolean;
   /** True when url must not be traced or receive propagation headers. */
-  isIgnored(url: string): boolean;
+  isIgnored(url: URL): boolean;
   /** Optional untraced/pristine fetch implementation that bypasses global instrumentation patches. */
   readonly fetch?: typeof fetch | undefined;
 }

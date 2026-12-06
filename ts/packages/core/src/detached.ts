@@ -14,16 +14,15 @@ import {
   isSpanContextValid,
   type Link,
   propagation,
-  ROOT_CONTEXT,
   type Span,
   type SpanContext,
   type SpanOptions,
-  type TextMapGetter,
   type TextMapSetter,
+  type TraceState,
   trace,
 } from "@opentelemetry/api";
-import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { invalidCarrierError } from "./errors.ts";
+import { isTelemetryDisabled } from "./internal/disabled.ts";
 import type { Telemetry } from "./telemetry.ts";
 import { utf8Decode, utf8Encode } from "./utf8.ts";
 import { VERSION } from "./version.ts";
@@ -34,17 +33,11 @@ export const MAX_CARRIER_BYTES: number = 32 * 1024;
 
 const MAX_BAGGAGE_MEMBERS = 64;
 const MAX_BAGGAGE_BYTES = 8192;
+const MAX_TRACESTATE_MEMBERS = 32;
 
 const CARRIER_TRACEPARENT = "traceparent";
 const CARRIER_TRACESTATE = "tracestate";
 const CARRIER_BAGGAGE = "baggage";
-
-const W3C_TRACE_PROPAGATOR = new W3CTraceContextPropagator();
-
-const MAP_GETTER: TextMapGetter<Record<string, string>> = {
-  get: (carrier, key) => carrier[key],
-  keys: (carrier) => Object.keys(carrier),
-};
 
 const MAP_SETTER: TextMapSetter<Record<string, string>> = {
   set: (carrier, key, value) => {
@@ -70,17 +63,143 @@ export function isZeroCarrier(carrier: Carrier | null | undefined): boolean {
   return carrier === undefined || carrier === null || carrier.traceparent === "";
 }
 
+const HEX_2 = /^[0-9a-f]{2}$/;
+const HEX_16 = /^[0-9a-f]{16}$/;
+const HEX_32 = /^[0-9a-f]{32}$/;
+const ALL_ZERO_16 = "0000000000000000";
+const ALL_ZERO_32 = "00000000000000000000000000000000";
+
+// W3C Trace Context Level 1/2 tracestate key syntax (matching Go trace.ParseTraceState).
+const TS_SIMPLE_KEY = /^[a-z][a-z0-9_\-*/]{0,255}$/;
+const TS_TENANT_KEY = /^[a-z0-9][a-z0-9_\-*/]{0,240}$/;
+const TS_SYSTEM_KEY = /^[a-z][a-z0-9_\-*/]{0,13}$/;
+
+function isValidTraceStateKey(key: string): boolean {
+  const at = key.indexOf("@");
+  if (at < 0) return TS_SIMPLE_KEY.test(key);
+  if (key.indexOf("@", at + 1) >= 0) return false;
+  return TS_TENANT_KEY.test(key.slice(0, at)) && TS_SYSTEM_KEY.test(key.slice(at + 1));
+}
+
+function isValidTraceStateValue(value: string): boolean {
+  if (value.length === 0 || value.length > 256) return false;
+  if (value.charCodeAt(value.length - 1) === 0x20) return false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e || c === 0x2c || c === 0x3d) return false;
+  }
+  return true;
+}
+
+// Strict Go trace.ParseTraceState: all-or-nothing, no 512-byte truncation, max 32 members, no duplicates.
+function parseTraceStateEntries(raw: string | undefined): [string, string][] | undefined {
+  if (raw === undefined || raw === "") return [];
+  const entries: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const seg of raw.split(",")) {
+    const trimmed = seg.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (trimmed === "") continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) return undefined;
+    const key = trimmed.slice(0, eq);
+    const value = trimmed.slice(eq + 1);
+    if (!isValidTraceStateKey(key) || !isValidTraceStateValue(value)) return undefined;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    if (entries.length >= MAX_TRACESTATE_MEMBERS) return undefined;
+    entries.push([key, value]);
+  }
+  return entries;
+}
+
+// Lightweight TraceState preserving Go's full (untruncated) validated tracestate entries.
+class FullTraceState implements TraceState {
+  private readonly entries: readonly (readonly [string, string])[];
+
+  constructor(entries: readonly (readonly [string, string])[]) {
+    this.entries = entries;
+  }
+
+  set(key: string, value: string): TraceState {
+    if (!isValidTraceStateKey(key) || !isValidTraceStateValue(value)) return this;
+    const rest = this.entries.filter(([k]) => k !== key);
+    if (rest.length >= MAX_TRACESTATE_MEMBERS) return this;
+    return new FullTraceState([[key, value], ...rest]);
+  }
+
+  unset(key: string): TraceState {
+    const next = this.entries.filter(([k]) => k !== key);
+    return next.length === this.entries.length ? this : new FullTraceState(next);
+  }
+
+  get(key: string): string | undefined {
+    for (const [k, v] of this.entries) {
+      if (k === key) return v;
+    }
+    return undefined;
+  }
+
+  serialize(): string {
+    return this.entries.map(([k, v]) => `${k}=${v}`).join(",");
+  }
+}
+
+function parseTraceState(raw: string | undefined): TraceState | undefined {
+  const entries = parseTraceStateEntries(raw);
+  if (entries === undefined || entries.length === 0) return undefined;
+  return new FullTraceState(entries);
+}
+
+// Strict Go propagation.TraceContext.extract for traceparent: lowercase hex only, no whitespace,
+// version !== "ff", exact 4 fields and flags 00..03 for version "00", flags masked to & 0x03 for 01..fe.
+function parseTraceparent(
+  raw: string,
+): { readonly traceId: string; readonly spanId: string; readonly traceFlags: number } | undefined {
+  const parts = raw.split("-");
+  if (parts.length < 4) return undefined;
+  const version = parts[0] as string;
+  const traceId = parts[1] as string;
+  const spanId = parts[2] as string;
+  const flagsHex = parts[3] as string;
+
+  if (!HEX_2.test(version) || version === "ff") return undefined;
+  if (version === "00" && parts.length !== 4) return undefined;
+  if (!HEX_32.test(traceId) || traceId === ALL_ZERO_32) return undefined;
+  if (!HEX_16.test(spanId) || spanId === ALL_ZERO_16) return undefined;
+  if (!HEX_2.test(flagsHex)) return undefined;
+
+  const flagsNum = Number.parseInt(flagsHex, 16);
+  if (version === "00" && (flagsNum & ~0x03) !== 0) return undefined;
+  const traceFlags = flagsNum & 0x03;
+  return { traceId, spanId, traceFlags };
+}
+
+function formatTraceparent(sc: SpanContext): string | undefined {
+  if (!isSpanContextValid(sc)) return undefined;
+  const traceId = sc.traceId.toLowerCase();
+  const spanId = sc.spanId.toLowerCase();
+  if (!HEX_32.test(traceId) || traceId === ALL_ZERO_32) return undefined;
+  if (!HEX_16.test(spanId) || spanId === ALL_ZERO_16) return undefined;
+  const flags = (sc.traceFlags & 0x03).toString(16).padStart(2, "0");
+  return `00-${traceId}-${spanId}-${flags}`;
+}
+
 /**
  * Extracts the remote SpanContext from carrier, or undefined for a zero or invalid carrier.
  */
 export function carrierSpanContext(carrier: Carrier | null | undefined): SpanContext | undefined {
   if (isZeroCarrier(carrier)) return undefined;
   const c = carrier as Carrier;
-  const map: Record<string, string> = { [CARRIER_TRACEPARENT]: c.traceparent };
-  if (c.tracestate !== undefined && c.tracestate !== "") map[CARRIER_TRACESTATE] = c.tracestate;
-  const extracted = W3C_TRACE_PROPAGATOR.extract(ROOT_CONTEXT, map, MAP_GETTER);
-  const sc = trace.getSpanContext(extracted);
-  return sc !== undefined && isSpanContextValid(sc) ? sc : undefined;
+  const parsed = parseTraceparent(c.traceparent);
+  if (parsed === undefined) return undefined;
+  const traceState = parseTraceState(c.tracestate);
+  return {
+    traceId: parsed.traceId,
+    spanId: parsed.spanId,
+    traceFlags: parsed.traceFlags,
+    isRemote: true,
+    ...(traceState === undefined ? {} : { traceState }),
+  };
 }
 
 const UPPER_HEX = "0123456789ABCDEF";
@@ -143,6 +262,26 @@ function goQueryUnescape(raw: string): string | undefined {
   return utf8Decode(Uint8Array.from(bytes));
 }
 
+// Exact Go net/url.PathUnescape over UTF-8 bytes (does not map '+' to space, decodes invalid UTF-8 to U+FFFD).
+function goPathUnescape(raw: string): string | undefined {
+  const bytes: number[] = [];
+  const src = utf8Encode(raw);
+  for (let i = 0; i < src.length; i++) {
+    const b = src[i] as number;
+    if (b === 0x25) {
+      if (i + 2 >= src.length) return undefined;
+      const hi = hexNibble(src[i + 1] as number);
+      const lo = hexNibble(src[i + 2] as number);
+      if (hi < 0 || lo < 0) return undefined;
+      bytes.push((hi << 4) | lo);
+      i += 2;
+    } else {
+      bytes.push(b);
+    }
+  }
+  return utf8Decode(Uint8Array.from(bytes));
+}
+
 // Exact Go net/url.ParseQuery (keeps first value per key for Get semantics, rejects semicolons and bad % escapes).
 function goParseQuery(query: string): Map<string, string> | undefined {
   const out = new Map<string, string>();
@@ -192,12 +331,11 @@ function makeCarrier(
 
 // Builds a canonical W3C Carrier from sc and baggage, dropping tracestate then baggage if > 32 KiB.
 function newCarrier(sc: SpanContext, bag: string | undefined): Carrier {
-  const tc: Record<string, string> = {};
-  W3C_TRACE_PROPAGATOR.inject(trace.setSpanContext(ROOT_CONTEXT, sc), tc, MAP_SETTER);
-  const traceparent = tc[CARRIER_TRACEPARENT];
-  if (traceparent === undefined || traceparent === "") return ZERO_CARRIER;
-  let tracestate: string | undefined = tc[CARRIER_TRACESTATE];
-  if (tracestate === "") tracestate = undefined;
+  const traceparent = formatTraceparent(sc);
+  if (traceparent === undefined) return ZERO_CARRIER;
+  const rawTraceState = sc.traceState?.serialize();
+  let tracestate: string | undefined =
+    rawTraceState !== undefined && rawTraceState !== "" ? rawTraceState : undefined;
   let baggage: string | undefined = bag === "" ? undefined : bag;
 
   let carrier = makeCarrier(traceparent, tracestate, baggage);
@@ -229,40 +367,36 @@ function isValidBaggageOctets(value: string): boolean {
   return true;
 }
 
-function isUnescapedBaggageOctet(byte: number): boolean {
-  return (
-    byte === 0x21 ||
-    (byte >= 0x23 && byte <= 0x24) ||
-    (byte >= 0x26 && byte <= 0x2b) ||
-    (byte >= 0x2d && byte <= 0x3a) ||
-    (byte >= 0x3c && byte <= 0x5b) ||
-    (byte >= 0x5d && byte <= 0x7e)
-  );
-}
-
-// Re-encodes a decoded baggage value the same way go.opentelemetry.io/otel/baggage Member.String()
-// does so canonical equality and W3C size accounting match Go even when an input percent-encodes
-// unreserved octets (for example, a=%31 matches a=1).
-function canonicalBaggageValue(decoded: string): string {
-  const bytes = utf8Encode(decoded);
-  let out = "";
-  for (const b of bytes) {
-    if (isUnescapedBaggageOctet(b)) {
-      out += String.fromCharCode(b);
-    } else {
-      out += `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
-    }
-  }
-  return out;
-}
-
 interface ParsedBaggageMember {
   readonly raw: string;
   readonly key: string;
   readonly decodedValue: string;
   readonly metadataRaw: string | undefined;
+  /** Canonical identity matching Go's baggage.Member.String() (decoded value + decoded properties). */
   readonly canonical: string;
   readonly canonicalBytes: number;
+}
+
+// Re-encodes a decoded baggage value as Go's baggage.Member.String() does (percent-encoding
+// anything outside W3C baggage-octet or '%' itself).
+function encodeBaggageValue(decoded: string): string {
+  const bytes = utf8Encode(decoded);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i] as number;
+    const unescaped =
+      b === 0x21 ||
+      (b >= 0x23 && b <= 0x2b && b !== 0x25) ||
+      (b >= 0x2d && b <= 0x3a) ||
+      (b >= 0x3c && b <= 0x5b) ||
+      (b >= 0x5d && b <= 0x7e);
+    if (unescaped) {
+      out += String.fromCharCode(b);
+    } else {
+      out += `%${UPPER_HEX[b >> 4]}${UPPER_HEX[b & 0x0f]}`;
+    }
+  }
+  return out;
 }
 
 function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined {
@@ -276,38 +410,44 @@ function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined 
   if (key === "" || !BAGGAGE_TOKEN.test(key)) return undefined;
   if (!isValidBaggageOctets(value)) return undefined;
 
-  let decodedValue: string;
-  try {
-    decodedValue = decodeURIComponent(value);
-  } catch {
-    return undefined;
-  }
+  // Match Go url.PathUnescape: invalid % escapes reject member; invalid UTF-8 decodes to U+FFFD.
+  const decodedValue = goPathUnescape(value);
+  if (decodedValue === undefined) return undefined;
 
   let metadataRaw: string | undefined;
   let canonicalProps = "";
   if (propsRaw !== undefined) {
     const propParts = propsRaw.split(";");
     const cleanProps: string[] = [];
+    const canonicalPropParts: string[] = [];
     for (const p of propParts) {
       const trimmed = p.trim();
-      if (trimmed === "") return undefined;
+      // Go otel/baggage skips empty property segments (e.g. trailing ";").
+      if (trimmed === "") continue;
       const peq = trimmed.indexOf("=");
       if (peq < 0) {
         if (!BAGGAGE_TOKEN.test(trimmed)) return undefined;
         cleanProps.push(trimmed);
+        canonicalPropParts.push(trimmed);
       } else {
         const pk = trimmed.slice(0, peq).trim();
         const pv = trimmed.slice(peq + 1).trim();
         if (pk === "" || !BAGGAGE_TOKEN.test(pk)) return undefined;
         if (!isValidBaggageOctets(pv)) return undefined;
+        // Validate percent-escapes in property values too (Go rejects malformed %zz in properties).
+        const decodedPv = goPathUnescape(pv);
+        if (decodedPv === undefined) return undefined;
         cleanProps.push(`${pk}=${pv}`);
+        canonicalPropParts.push(`${pk}=${encodeBaggageValue(decodedPv)}`);
       }
     }
-    metadataRaw = cleanProps.join(";");
-    canonicalProps = `;${metadataRaw}`;
+    if (cleanProps.length > 0) {
+      metadataRaw = cleanProps.join(";");
+      canonicalProps = `;${canonicalPropParts.join(";")}`;
+    }
   }
 
-  const canonical = `${key}=${canonicalBaggageValue(decodedValue)}${canonicalProps}`;
+  const canonical = `${key}=${encodeBaggageValue(decodedValue)}${canonicalProps}`;
   return {
     raw,
     key,
@@ -325,6 +465,7 @@ interface ParsedBaggageResult {
 }
 
 // Mirrors go.opentelemetry.io/otel/baggage.Parse limits (8192 bytes whole, 64 members, 8192 kept bytes).
+// Stops (breaks) once the 64-member or 8192-byte limit is reached so later duplicates never overwrite.
 function parseW3cBaggage(bag: string): ParsedBaggageResult {
   if (bag === "") return { allValid: true, members: new Map(), segments: [] };
   if (utf8Encode(bag).byteLength > MAX_BAGGAGE_BYTES) {
@@ -337,10 +478,14 @@ function parseW3cBaggage(bag: string): ParsedBaggageResult {
   let totalBytes = 0;
 
   for (const raw of rawSegments) {
+    if (members.size >= MAX_BAGGAGE_MEMBERS) {
+      allValid = false;
+      break;
+    }
     const parsed = parseSingleBaggageMember(raw);
-    segments.push(parsed);
     if (parsed === undefined) {
       allValid = false;
+      segments.push(undefined);
       continue;
     }
     const existing = members.get(parsed.key);
@@ -348,23 +493,21 @@ function parseW3cBaggage(bag: string): ParsedBaggageResult {
       const nextBytes = totalBytes - existing.canonicalBytes + parsed.canonicalBytes;
       if (nextBytes > MAX_BAGGAGE_BYTES) {
         allValid = false;
-        continue;
+        break;
       }
       members.set(parsed.key, parsed);
       totalBytes = nextBytes;
-      continue;
-    }
-    if (members.size >= MAX_BAGGAGE_MEMBERS) {
-      allValid = false;
+      segments.push(parsed);
       continue;
     }
     const added = parsed.canonicalBytes + (members.size > 0 ? 1 : 0);
     if (totalBytes + added > MAX_BAGGAGE_BYTES) {
       allValid = false;
-      continue;
+      break;
     }
     members.set(parsed.key, parsed);
     totalBytes += added;
+    segments.push(parsed);
   }
 
   return { allValid, members, segments };
@@ -405,16 +548,11 @@ function restoreBaggage(ctx: Context, bag: string | undefined): Context {
   return propagation.setBaggage(ctx, merged);
 }
 
-function isTelemetryDisabled(telemetry: Telemetry): boolean {
-  const parts = (telemetry as { parts?: { config?: { sdkDisabled?: unknown } } }).parts;
-  return parts?.config?.sdkDisabled === true;
-}
-
 /**
  * Captures the active span context and egress-filtered baggage into a Carrier.
  * Returns ZERO_CARRIER if ctx has no valid SpanContext or telemetry is disabled/inert.
  *
- * traceparent and tracestate are always serialized directly via W3CTraceContextPropagator
+ * traceparent and tracestate are always serialized directly via canonical W3C formatting
  * independent of telemetry.propagator; telemetry.propagator (or the global propagator when
  * telemetry is omitted) is used solely to extract egress-filtered baggage.
  */
