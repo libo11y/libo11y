@@ -456,21 +456,41 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
   assert.equal(ts33Parts[31], "k30=v");
   assert.equal(ts33.get("k31"), undefined);
 
-  // Tracestate is all-or-nothing: invalid members, duplicate keys, or whitespace-only members drop all.
+  // Tracestate is all-or-nothing: invalid members, duplicate keys, non-OWS whitespace, or
+  // whitespace-only members drop the entire tracestate.
   const badMemberTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2CBAD+KEY%3D2`);
   assert.equal(badMemberTs.tracestate, undefined);
   const dupKeyTs = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=a%3D1%2Ca%3D2`);
   assert.equal(dupKeyTs.tracestate, undefined);
-  for (const wsTs of ["a=1, ,b=2", "a=1, ", "a=1,\t,b=2"]) {
+  for (const wsTs of ["a=1, ,b=2", "a=1, ", "a=1,\t,b=2", "a=1,\nb=2", "\na=1", "a=1\n", "a=1,\u00a0b=2"]) {
     const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&tracestate=${encodeURIComponent(wsTs)}`);
     assert.equal(c.tracestate, undefined, wsTs);
   }
+  const owsTs = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&tracestate=${encodeURIComponent(" \ta=1\t , \tb=2\t ")}`,
+  );
+  assert.equal(owsTs.tracestate, "a=1,b=2");
 
-  // Baggage rejects malformed percent-escapes and whitespace-only property segments.
+  // Baggage rejects malformed percent-escapes, whitespace-only property segments, and non-OWS
+  // whitespace (\n, \r, \u00a0) in property fields (matching Go otel/baggage parsePropertyFields).
   const badPropPct = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D1%3Bbad%3D%25zz%2Cb%3D2`);
   assert.equal(badPropPct.baggage, "b=2");
-  const wsProp = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent("a=1; ,b=2")}`);
-  assert.equal(wsProp.baggage, "b=2");
+  for (const badWsProp of [
+    "a=1; ,b=2",
+    "a=1;p=\nx,b=2",
+    "a=1;p=\rx,b=2",
+    "a=1;\np=x,b=2",
+    "a=1;p=x\n,b=2",
+    "a=1;\u00a0p=x,b=2",
+  ]) {
+    const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(badWsProp)}`);
+    assert.equal(c.baggage, "b=2", badWsProp);
+  }
+  // Member key/value trimming matches Go v1.47 baggage.go strings.TrimSpace (accepting OWS and \n).
+  for (const okMemberWs of ["\na=1,b=2", "a=\n1,b=2", " \ta \t = \t 1 \t ; \t p \t = \t x \t ,b=2"]) {
+    const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(okMemberWs)}`);
+    assert.equal(c.baggage, okMemberWs, okMemberWs);
+  }
 
   // Baggage canonical identity preserves raw non-empty property text verbatim (matching Go Member.String()).
   for (const [input, want] of [
@@ -492,12 +512,38 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
   );
   assert.equal(bigPropCarrier.baggage, bigPropBag);
 
-  // Baggage preserves invalid UTF-8 percent-escapes (decoded to U+FFFD on restore, matching Go).
+  // Baggage decodes invalid/truncated UTF-8 per byte (matching Go utf8.DecodeRune, NOT WHATWG TextDecoder):
+  // %E2%82 decodes to TWO U+FFFD (18 canonical bytes: %EF%BF%BD%EF%BF%BD), not one.
   const invalidUtf8 = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=a%3D%25FF%2Cb%3D2`);
   assert.equal(invalidUtf8.baggage, "a=%FF,b=2");
   const { context: restoredCtx } = startLinkedSpan(undefined, invalidUtf8, "utf8-job");
   assert.equal(propagation.getBaggage(restoredCtx)?.getEntry("a")?.value, "\uFFFD");
   assert.equal(propagation.getBaggage(restoredCtx)?.getEntry("b")?.value, "2");
+
+  for (const [input, want] of [
+    ["a=%E2%82,a=%EF%BF%BD,broken", "a=%EF%BF%BD"],
+    ["a=%E2%82,a=%EF%BF%BD%EF%BF%BD,broken", "a=%E2%82"],
+    ["a=%F0%90%80,a=%EF%BF%BD%EF%BF%BD%EF%BF%BD,broken", "a=%F0%90%80"],
+    ["a=%ED%A0%80,a=%EF%BF%BD%EF%BF%BD%EF%BF%BD,broken", "a=%ED%A0%80"],
+    ["a=%C0%AF,a=%EF%BF%BD%EF%BF%BD,broken", "a=%C0%AF"],
+    ["a=%E0%80%AF,a=%EF%BF%BD%EF%BF%BD%EF%BF%BD,broken", "a=%E0%80%AF"],
+  ] as const) {
+    const c = parseCarrierStrict(`traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(input)}`);
+    assert.equal(c.baggage, want, input);
+  }
+
+  // Exact 8192-byte canonical accounting for %E2%82 (18 bytes each -> 2 + 455*18 = 8192 drops ,b=2;
+  // 2 + 454*18 + 4 = 8178 keeps ,b=2).
+  const truncExact = `a=${"%E2%82".repeat(455)},b=2`;
+  const truncExactCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(truncExact)}`,
+  );
+  assert.equal(truncExactCarrier.baggage, `a=${"%E2%82".repeat(455)}`);
+  const truncFits = `a=${"%E2%82".repeat(454)},b=2`;
+  const truncFitsCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent(truncFits)}`,
+  );
+  assert.equal(truncFitsCarrier.baggage, truncFits);
 
   // Baggage stops (breaks) at 64 members so a 65th duplicate key does NOT overwrite k00.
   const members65: string[] = [];

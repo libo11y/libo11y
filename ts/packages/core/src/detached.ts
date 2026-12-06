@@ -24,7 +24,7 @@ import {
 import { invalidCarrierError } from "./errors.ts";
 import { isTelemetryDisabled } from "./internal/disabled.ts";
 import type { Telemetry } from "./telemetry.ts";
-import { utf8Decode, utf8Encode } from "./utf8.ts";
+import { utf8Encode } from "./utf8.ts";
 import { VERSION } from "./version.ts";
 import { CORE_SCOPE } from "./violations.ts";
 
@@ -91,6 +91,11 @@ function isValidTraceStateValue(value: string): boolean {
   return true;
 }
 
+// Strips HTTP optional whitespace (OWS: space 0x20 and horizontal tab 0x09) only.
+function trimOws(s: string): string {
+  return s.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+
 // Strict Go trace.ParseTraceState: all-or-nothing, no 512-byte truncation, max 32 members, no duplicates.
 function parseTraceStateEntries(raw: string | undefined): [string, string][] | undefined {
   if (raw === undefined || raw === "") return [];
@@ -99,7 +104,7 @@ function parseTraceStateEntries(raw: string | undefined): [string, string][] | u
   for (const seg of raw.split(",")) {
     // Match Go trace.ParseTraceState: skip only exact empty segments (""), not whitespace-only ones.
     if (seg === "") continue;
-    const trimmed = seg.replace(/^[ \t]+|[ \t]+$/g, "");
+    const trimmed = trimOws(seg);
     if (trimmed === "") return undefined;
     const eq = trimmed.indexOf("=");
     if (eq <= 0) return undefined;
@@ -152,7 +157,8 @@ function parseTraceState(raw: string | undefined): TraceState | undefined {
 }
 
 // Strict Go propagation.TraceContext.extract for traceparent: lowercase hex only, no whitespace,
-// version !== "ff", exact 4 fields and flags 00..03 for version "00", flags masked to & 0x03 for 01..fe.
+// version !== "ff", flags 00..03 and 4 fields (or exact trailing "-" empty 5th field matching Go
+// strings.Cut) for version "00", flags masked to & 0x03 for 01..fe.
 function parseTraceparent(
   raw: string,
 ): { readonly traceId: string; readonly spanId: string; readonly traceFlags: number } | undefined {
@@ -245,6 +251,68 @@ function hexNibble(code: number): number {
   return -1;
 }
 
+function isUtf8Cont(b: number | undefined): b is number {
+  return b !== undefined && (b & 0xc0) === 0x80;
+}
+
+// Decodes UTF-8 bytes using Go's utf8.DecodeRune rules: each invalid byte or truncated multi-byte
+// sequence emits one U+FFFD and advances by 1 byte (unlike WHATWG TextDecoder, which collapses a
+// truncated prefix like 0xE2 0x82 into a single U+FFFD).
+function goUtf8ToString(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b0 = bytes[i] as number;
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      i += 1;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      const b1 = bytes[i + 1];
+      if (isUtf8Cont(b1)) {
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+        i += 2;
+        continue;
+      }
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      const b1 = bytes[i + 1];
+      const b2 = bytes[i + 2];
+      const b1Ok =
+        b1 !== undefined &&
+        (b0 === 0xe0
+          ? b1 >= 0xa0 && b1 <= 0xbf
+          : b0 === 0xed
+            ? b1 >= 0x80 && b1 <= 0x9f
+            : b1 >= 0x80 && b1 <= 0xbf);
+      if (b1Ok && isUtf8Cont(b2)) {
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+        i += 3;
+        continue;
+      }
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      const b1 = bytes[i + 1];
+      const b2 = bytes[i + 2];
+      const b3 = bytes[i + 3];
+      const b1Ok =
+        b1 !== undefined &&
+        (b0 === 0xf0
+          ? b1 >= 0x90 && b1 <= 0xbf
+          : b0 === 0xf4
+            ? b1 >= 0x80 && b1 <= 0x8f
+            : b1 >= 0x80 && b1 <= 0xbf);
+      if (b1Ok && isUtf8Cont(b2) && isUtf8Cont(b3)) {
+        const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+        out += String.fromCodePoint(cp);
+        i += 4;
+        continue;
+      }
+    }
+    out += "\uFFFD";
+    i += 1;
+  }
+  return out;
+}
+
 // Exact Go net/url.QueryUnescape over UTF-8 bytes. Returns undefined on malformed percent escapes.
 function goQueryUnescape(raw: string): string | undefined {
   const bytes: number[] = [];
@@ -264,10 +332,11 @@ function goQueryUnescape(raw: string): string | undefined {
       bytes.push(b);
     }
   }
-  return utf8Decode(Uint8Array.from(bytes));
+  return goUtf8ToString(Uint8Array.from(bytes));
 }
 
-// Exact Go net/url.PathUnescape over UTF-8 bytes (does not map '+' to space, decodes invalid UTF-8 to U+FFFD).
+// Exact Go net/url.PathUnescape + replaceInvalidUTF8Sequences (does not map '+' to space;
+// decodes invalid UTF-8 bytes per Go utf8.DecodeRune).
 function goPathUnescape(raw: string): string | undefined {
   const bytes: number[] = [];
   const src = utf8Encode(raw);
@@ -284,7 +353,7 @@ function goPathUnescape(raw: string): string | undefined {
       bytes.push(b);
     }
   }
-  return utf8Decode(Uint8Array.from(bytes));
+  return goUtf8ToString(Uint8Array.from(bytes));
 }
 
 // Exact Go net/url.ParseQuery (keeps first value per key for Get semantics, rejects semicolons and bad % escapes).
@@ -410,12 +479,14 @@ function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined 
   const propsRaw = semi >= 0 ? raw.slice(semi + 1) : undefined;
   const eq = keyVal.indexOf("=");
   if (eq < 0) return undefined;
+  // Match Go v1.47 otel/baggage parseMember: member key/value use strings.TrimSpace, while
+  // property fields (parsePropertyFields/skipSpace below) strip HTTP OWS (' ' and '\t') only.
   const key = keyVal.slice(0, eq).trim();
   const value = keyVal.slice(eq + 1).trim();
   if (key === "" || !BAGGAGE_TOKEN.test(key)) return undefined;
   if (!isValidBaggageOctets(value)) return undefined;
 
-  // Match Go url.PathUnescape: invalid % escapes reject member; invalid UTF-8 decodes to U+FFFD.
+  // Match Go url.PathUnescape + replaceInvalidUTF8Sequences (per-byte utf8.DecodeRune).
   const decodedValue = goPathUnescape(value);
   if (decodedValue === undefined) return undefined;
 
@@ -427,17 +498,17 @@ function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined 
     const rawProps: string[] = [];
     for (const p of propParts) {
       // Match Go otel/baggage normalizeMetadata: skip only exact empty segments (""),
-      // never whitespace-only segments like " ".
+      // never whitespace-only segments like " ". Property fields allow HTTP OWS (' ', '\t') only.
       if (p === "") continue;
-      const trimmed = p.trim();
+      const trimmed = trimOws(p);
       if (trimmed === "") return undefined;
       const peq = trimmed.indexOf("=");
       if (peq < 0) {
         if (!BAGGAGE_TOKEN.test(trimmed)) return undefined;
         cleanProps.push(trimmed);
       } else {
-        const pk = trimmed.slice(0, peq).trim();
-        const pv = trimmed.slice(peq + 1).trim();
+        const pk = trimOws(trimmed.slice(0, peq));
+        const pv = trimOws(trimmed.slice(peq + 1));
         if (pk === "" || !BAGGAGE_TOKEN.test(pk)) return undefined;
         if (!isValidBaggageOctets(pv)) return undefined;
         // Validate percent-escapes in property values too (Go rejects malformed %zz in properties).
