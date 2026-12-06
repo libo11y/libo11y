@@ -17,7 +17,7 @@
  *   exception.stacktrace, from the first of Cause.prettyErrors.
  */
 import type { Logger as Libo11yLogger, LogValue, Telemetry } from "@libo11y/core";
-import { context, type Context as OtelContext, ROOT_CONTEXT, TraceFlags, trace } from "@opentelemetry/api";
+import { context, ROOT_CONTEXT } from "@opentelemetry/api";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Inspectable from "effect/Inspectable";
@@ -26,6 +26,7 @@ import * as Logger from "effect/Logger";
 import type * as LogLevel from "effect/LogLevel";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
+import { contextOfSpan, getPropagatedSpan } from "./span-context.ts";
 
 type Level = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
 
@@ -78,24 +79,6 @@ function messageText(message: unknown): string {
   return parts.map((p) => (typeof p === "string" ? p : Inspectable.toStringUnknown(p))).join(" ");
 }
 
-/** The OpenTelemetry context of an Effect span: its own span when it is an OpenTelemetry one. */
-function contextOf(span: Tracer.AnySpan, base: OtelContext): OtelContext {
-  const otel = (span as { readonly span?: unknown }).span;
-  if (
-    typeof otel === "object" &&
-    otel !== null &&
-    typeof (otel as { spanContext?: unknown }).spanContext === "function"
-  ) {
-    return trace.setSpan(base, otel as Parameters<typeof trace.setSpan>[1]);
-  }
-  return trace.setSpanContext(base, {
-    traceId: span.traceId,
-    spanId: span.spanId,
-    traceFlags: span.sampled ? TraceFlags.SAMPLED : TraceFlags.NONE,
-    isRemote: span._tag === "ExternalSpan",
-  });
-}
-
 function write(logger: Libo11yLogger, level: Level, msg: string, attrs: Record<string, LogValue>): void {
   switch (level) {
     case "trace":
@@ -119,11 +102,16 @@ function write(logger: Libo11yLogger, level: Level, msg: string, attrs: Record<s
   }
 }
 
-/** An Effect Logger that writes every record through telemetry.logger. It never throws. */
-export function makeLogger(telemetry: Telemetry): Logger.Logger<unknown, void> {
+/**
+ * Internal helper backing both makeLogger and dynamic clientLayer logging. Resolves the telemetry
+ * handle per record so late-bound client refs activate seamlessly once setup finishes.
+ */
+export function makeDynamicLogger(getTelemetry: () => Telemetry | undefined): Logger.Logger<unknown, void> {
   return Logger.make((options) => {
     const level = LEVELS[options.logLevel];
     if (level === undefined) return;
+    const telemetry = getTelemetry();
+    if (telemetry === undefined) return;
     try {
       const attrs: Record<string, LogValue> = {};
       const errors = Cause.prettyErrors(options.cause);
@@ -137,14 +125,20 @@ export function makeLogger(telemetry: Telemetry): Logger.Logger<unknown, void> {
         attrs[`effect.log_span.${label}`] = now - start;
       }
       const msg = messageText(options.message);
-      const span = Context.getOrUndefined(options.fiber.context, Tracer.ParentSpan);
+      const span = getPropagatedSpan(Context.getOrUndefined(options.fiber.context, Tracer.ParentSpan));
       const active = context.active();
-      const ctx = span === undefined ? active : contextOf(span, active === undefined ? ROOT_CONTEXT : active);
+      const ctx =
+        span === undefined ? active : contextOfSpan(span, active === undefined ? ROOT_CONTEXT : active);
       context.with(ctx, () => write(telemetry.logger, level, msg, attrs));
     } catch {
       // A telemetry library never fails its host: the libo11y logger reports its own failures.
     }
   });
+}
+
+/** An Effect Logger that writes every record through telemetry.logger. It never throws. */
+export function makeLogger(telemetry: Telemetry): Logger.Logger<unknown, void> {
+  return makeDynamicLogger(() => telemetry);
 }
 
 /** Options for loggerLayer. */

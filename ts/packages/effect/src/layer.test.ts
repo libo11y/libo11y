@@ -9,11 +9,14 @@ import type { Telemetry } from "@libo11y/core";
 import { createRecorder, type Recorder } from "@libo11y/test";
 import { SpanKind, trace } from "@opentelemetry/api";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Metric from "effect/Metric";
+import * as Statement from "effect/sql/Statement";
+import * as Tracer from "effect/Tracer";
 import { flush, Libo11yTelemetry, layer, layerScoped } from "./index.ts";
 
 async function withRecorder(fn: (rec: Recorder) => Promise<void>): Promise<void> {
@@ -262,4 +265,93 @@ test("a layer built per invocation shares one registry: gauges are not registere
       gauge?.dataPoints.map((p) => p.value),
       [3],
     );
+  }));
+
+test("sql.parentConnectSpans defaults to false and re-parents sql.connect onto active span when true", () =>
+  withRecorder(async (rec) => {
+    // Default (false): sql.connect stays a detached root span and Statement.SpanPropagationEnabled is false.
+    const defaultProp = await run(
+      rec,
+      Effect.gen(function* () {
+        yield* Effect.withSpan(Effect.void, "sql.connect", { root: true });
+        return yield* Statement.SpanPropagationEnabled;
+      }).pipe(Effect.withSpan("req.default")),
+    );
+    assert.equal(defaultProp, false);
+    const defaultConnect = rec.spans().find((s) => s.name === "sql.connect");
+    assert.equal(defaultConnect?.parentSpanContext, undefined);
+
+    // Opt-in (true): sql.connect re-parents onto active span, skips DisablePropagation, and
+    // leaves unrelated root spans untouched.
+    const optInProp = await run(
+      rec,
+      Effect.gen(function* () {
+        yield* Effect.withSpan(Effect.void, "sql.connect", { root: true });
+        yield* Effect.withSpan(Effect.void, "sql.connect", { root: true }).pipe(
+          Effect.withSpan("internal.disabled", {
+            annotations: Context.make(Tracer.DisablePropagation, true),
+          }),
+        );
+        yield* Effect.withSpan(Effect.void, "other.root", { root: true });
+        return yield* Statement.SpanPropagationEnabled;
+      }).pipe(Effect.withSpan("req.parented")),
+      { sql: { parentConnectSpans: true } },
+    );
+    assert.equal(optInProp, true);
+
+    const reqParented = rec.spans().find((s) => s.name === "req.parented");
+    const parentedConnects = rec
+      .spans()
+      .filter((s) => s.name === "sql.connect" && s.parentSpanContext !== undefined);
+    const otherRoot = rec.spans().find((s) => s.name === "other.root");
+    assert.ok(reqParented !== undefined);
+    assert.equal(parentedConnects.length, 2);
+    for (const conn of parentedConnects) {
+      assert.equal(conn.spanContext().traceId, reqParented.spanContext().traceId);
+      assert.equal(conn.parentSpanContext?.spanId, reqParented.spanContext().spanId);
+    }
+    assert.equal(otherRoot?.parentSpanContext, undefined);
+  }));
+
+test("logger walks past Tracer.DisablePropagation spans to the outer propagated span or none", () =>
+  withRecorder(async (rec) => {
+    await run(
+      rec,
+      Effect.gen(function* () {
+        // Nested inside an active outer span: must correlate with outer span, never "noop".
+        yield* Effect.log("inside-disabled-nested").pipe(
+          Effect.withSpan("disabled.inner", {
+            annotations: Context.make(Tracer.DisablePropagation, true),
+          }),
+          Effect.withSpan("outer.propagated"),
+        );
+        // Standalone disabled span with no outer span: must remain uncorrelated.
+        yield* Effect.log("inside-disabled-standalone").pipe(
+          Effect.withSpan("disabled.standalone", {
+            annotations: Context.make(Tracer.DisablePropagation, true),
+          }),
+        );
+        // Inside withTracerEnabled(false) nested in outer span: Effect creates a noopSpan with
+        // DisablePropagation; log must walk past it to outer span.
+        yield* Effect.log("inside-tracer-disabled").pipe(
+          Effect.withSpan("untraced.inner"),
+          Effect.withTracerEnabled(false),
+          Effect.withSpan("outer.enabled"),
+        );
+      }),
+    );
+
+    const outerPropagated = rec.spans().find((s) => s.name === "outer.propagated");
+    const outerEnabled = rec.spans().find((s) => s.name === "outer.enabled");
+    const nestedLog = rec.logs().find((l) => l.body === "inside-disabled-nested");
+    const standaloneLog = rec.logs().find((l) => l.body === "inside-disabled-standalone");
+    const tracerDisabledLog = rec.logs().find((l) => l.body === "inside-tracer-disabled");
+
+    assert.ok(outerPropagated && outerEnabled && nestedLog && standaloneLog && tracerDisabledLog);
+    assert.equal(nestedLog.traceId, outerPropagated.spanContext().traceId);
+    assert.equal(nestedLog.spanId, outerPropagated.spanContext().spanId);
+    assert.equal(standaloneLog.traceId, undefined);
+    assert.equal(standaloneLog.spanId, undefined);
+    assert.equal(tracerDisabledLog.traceId, outerEnabled.spanContext().traceId);
+    assert.equal(tracerDisabledLog.spanId, outerEnabled.spanContext().spanId);
   }));

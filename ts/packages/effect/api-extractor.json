@@ -8,12 +8,13 @@
         "module": "nodenext",
         "moduleResolution": "nodenext",
         "target": "es2023",
-        "lib": ["es2023"],
+        "lib": ["es2023", "dom", "dom.iterable"],
         "strict": true,
         "skipLibCheck": true,
         "types": [],
         "paths": {
           "@libo11y/core": ["./node_modules/@libo11y/core/dist/index.d.ts"],
+          "@libo11y/core/edge": ["./node_modules/@libo11y/core/dist/edge.d.ts"],
           "@libo11y/core/internal": ["./node_modules/@libo11y/core/dist/internal.d.ts"],
           "@libo11y/spec": ["./node_modules/@libo11y/spec/dist/index.d.ts"]
         },

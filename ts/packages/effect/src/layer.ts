@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { loggerLayer } from "./logger.ts";
 import { metricsLayer } from "./metrics.ts";
-import { tracerLayer } from "./tracer.ts";
+import { type SqlLayerOptions, tracerLayer } from "./tracer.ts";
 
 /** The identifier of the Libo11yTelemetry service in an Effect context. */
 export interface Libo11yTelemetry {
@@ -33,6 +33,8 @@ export interface LayerOptions {
   readonly logger?: "replace" | "merge" | "none";
   /** Bridge Effect metrics to the telemetry's meter provider. Default true. */
   readonly metrics?: boolean;
+  /** Optional SQL span parenting behavior (e.g. `{ parentConnectSpans: true }` for `@effect/sql-pg`). */
+  readonly sql?: SqlLayerOptions;
 }
 
 /** What layer provides: the telemetry, and the OtelTracer service of `@effect/opentelemetry`. */
@@ -46,7 +48,7 @@ export type Libo11yServices = Libo11yTelemetry | OtelTracer.OtelTracer;
  */
 export function layer(telemetry: Telemetry, options: LayerOptions = {}): Layer.Layer<Libo11yServices> {
   const service = Layer.succeed(Libo11yTelemetry, telemetry);
-  const tracer = tracerLayer(telemetry);
+  const tracer = tracerLayer(telemetry, options.sql === undefined ? undefined : { sql: options.sql });
   const logger =
     options.logger === "none"
       ? Layer.empty
