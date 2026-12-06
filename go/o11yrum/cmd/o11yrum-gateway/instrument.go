@@ -39,6 +39,19 @@ func newMux(h http.Handler, draining *atomic.Bool) *http.ServeMux {
 	return mux
 }
 
+// newTrustedIngressMux routes one trusted-edge listener after hop
+// authentication. Each endpoint is registered on its own so server spans and
+// HTTP metrics name the endpoint. Probes stay on the primary listener only.
+func newTrustedIngressMux(h http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, ep := range endpoints {
+		mux.Handle("/_o11y/v1/"+ep, h)
+	}
+	mux.Handle("/_o11y/", h)
+	mux.Handle("/", h)
+	return mux
+}
+
 // instrumentedHost is the Host the instrumentation sees. otelhttp records
 // the request's Host as server.address on every span and HTTP metric, and
 // a caller chooses it, so one constant keeps the series bounded.
@@ -60,13 +73,13 @@ type originalRequestKey struct{}
 // propagation reads (on a public listener only traceparent and tracestate,
 // so a browser's baggage never enters the gateway's context). h gets the
 // request back as it arrived.
-func instrument(h http.Handler, sdk *o11y.SDK, public bool) http.Handler {
+func instrument(h http.Handler, sdk *o11y.SDK, public bool, excludeHeaders ...string) http.Handler {
 	opts := []o11yhttp.Option{o11yhttp.WithSDK(sdk), o11yhttp.WithIgnorePaths("/healthz", "/readyz")}
 	if public {
 		opts = append(opts, o11yhttp.WithPublicEndpoint())
 	}
 	traced := o11yhttp.NewHandler(restoreRequest(h), "o11yrum-gateway", opts...)
-	fields := traceFields(sdk, public)
+	fields := traceFields(sdk, public, excludeHeaders...)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reduced := r.WithContext(context.WithValue(r.Context(), originalRequestKey{}, r))
 		reduced.RemoteAddr = ""
@@ -83,11 +96,21 @@ func instrument(h http.Handler, sdk *o11y.SDK, public bool) http.Handler {
 
 // traceFields returns the canonical header names the instrumentation may
 // see: the fields sdk's propagator reads, less baggage on a public
-// listener.
-func traceFields(sdk *o11y.SDK, public bool) []string {
+// listener and less any explicitly excluded headers (such as a trusted
+// ingress secret header).
+func traceFields(sdk *o11y.SDK, public bool, excludeHeaders ...string) []string {
+	excluded := make(map[string]bool, len(excludeHeaders))
+	for _, h := range excludeHeaders {
+		if h != "" {
+			excluded[http.CanonicalHeaderKey(h)] = true
+		}
+	}
 	var out []string
 	for _, f := range sdk.Propagator().Fields() {
 		k := http.CanonicalHeaderKey(f)
+		if excluded[k] {
+			continue
+		}
 		if public && k != "Traceparent" && k != "Tracestate" {
 			continue
 		}

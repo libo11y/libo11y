@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 
+	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
+
 	"github.com/libo11y/libo11y/go/o11ytest"
 )
 
@@ -131,29 +133,50 @@ func TestUploadGzipAndUpdateID(t *testing.T) {
 func TestUploadRefusals(t *testing.T) {
 	big := append([]byte(`{"version":3,"sources":[],"names":[],"mappings":"`), bytes.Repeat([]byte(";"), 70000)...)
 	big = append(big, `"}`...)
+	var expanded strings.Builder
+	expanded.WriteString(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sourceRoot":"`)
+	expanded.WriteString(strings.Repeat("r", 4096))
+	expanded.WriteString(`/","sources":[`)
+	for i := range 20 {
+		if i > 0 {
+			expanded.WriteByte(',')
+		}
+		expanded.WriteString(`"s`)
+		expanded.WriteString(string(rune('a' + i)))
+		expanded.WriteString(`.ts"`)
+	}
+	expanded.WriteString(`],"names":[],"mappings":"AAAA"}}]}`)
 	for name, tc := range map[string]struct {
 		method, query, auth, encoding string
 		body                          []byte
 		want                          int
 		contains                      string
 	}{
-		"no token":          {"POST", validUpload, "", "", nil, 401, ""},
-		"wrong token":       {"POST", validUpload, "Bearer secret-2", "", nil, 401, ""},
-		"basic auth":        {"POST", validUpload, "Basic c2VjcmV0LTE=", "", nil, 401, ""},
-		"token prefix":      {"POST", validUpload, "Bearer secret-", "", nil, 401, ""},
-		"app without token": {"POST", "?service=shop-admin&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
-		"unknown service":   {"POST", "?service=nope&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
-		"bad version":       {"POST", "?service=shop-web&version=../x&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"no version":        {"POST", "?service=shop-web&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"bad update id":     {"POST", "?service=shop-web&version=1&update_id=a/b&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"no url":            {"POST", "?service=shop-web&version=1", "Bearer secret-1", "", nil, 400, ""},
-		"too large":         {"POST", validUpload, "Bearer secret-1", "", big, 413, ""},
-		"gzip too large":    {"POST", validUpload, "Bearer secret-1", "gzip", gzipped(t, big), 413, ""},
-		"bad encoding":      {"POST", validUpload, "Bearer secret-1", "br", []byte("{}"), 415, ""},
-		"bad gzip":          {"POST", validUpload, "Bearer secret-1", "gzip", []byte("nope"), 400, ""},
-		"index map":         {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[]}`), 422, "index maps"},
-		"not a map":         {"POST", validUpload, "Bearer secret-1", "", []byte(`nope`), 422, ""},
-		"get":               {"GET", validUpload, "Bearer secret-1", "", nil, 405, ""},
+		"no token":                 {"POST", validUpload, "", "", nil, 401, ""},
+		"wrong token":              {"POST", validUpload, "Bearer secret-2", "", nil, 401, ""},
+		"basic auth":               {"POST", validUpload, "Basic c2VjcmV0LTE=", "", nil, 401, ""},
+		"token prefix":             {"POST", validUpload, "Bearer secret-", "", nil, 401, ""},
+		"app without token":        {"POST", "?service=shop-admin&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
+		"unknown service":          {"POST", "?service=nope&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
+		"bad version":              {"POST", "?service=shop-web&version=../x&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"no version":               {"POST", "?service=shop-web&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"bad update id":            {"POST", "?service=shop-web&version=1&update_id=a/b&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"no url":                   {"POST", "?service=shop-web&version=1", "Bearer secret-1", "", nil, 400, ""},
+		"too large":                {"POST", validUpload, "Bearer secret-1", "", big, 413, ""},
+		"gzip too large":           {"POST", validUpload, "Bearer secret-1", "gzip", gzipped(t, big), 413, ""},
+		"bad encoding":             {"POST", validUpload, "Bearer secret-1", "br", []byte("{}"), 415, ""},
+		"bad gzip":                 {"POST", validUpload, "Bearer secret-1", "gzip", []byte("nope"), 400, ""},
+		"remote section":           {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"https://cdn.example/a.map"}]}`), 422, "remote index map sections"},
+		"remote section empty url": {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"","map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "remote index map sections"},
+		"remote section null url":  {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":null,"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "remote index map sections"},
+		"nested index map":         {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sections":[]}}]}`), 422, "nested index maps"},
+		"negative offset":          {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":-1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "offset out of range"},
+		"non-monotonic offset":     {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":2,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}},{"offset":{"line":1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "not monotonic"},
+		"aggregate segments":       {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":5000001,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 422, "too many mappings"},
+		"flattened too large":      {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":70000,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 413, "flattened source map"},
+		"sourceRoot too large":     {"POST", validUpload, "Bearer secret-1", "", []byte(expanded.String()), 413, "flattened source map"},
+		"not a map":                {"POST", validUpload, "Bearer secret-1", "", []byte(`nope`), 422, ""},
+		"get":                      {"GET", validUpload, "Bearer secret-1", "", nil, 405, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := newUploadHandler(t)
@@ -406,5 +429,112 @@ func TestUploadUnknownClientFailsClosed(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", w.Code)
+	}
+}
+
+func TestUploadIndexMapFlattensAndSymbolicates(t *testing.T) {
+	raw, err := os.ReadFile("internal/sourcemap/testdata/metro.bundle.js.map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newMemStore()
+	sink := &recordingSink{}
+	h, _ := newUploadHandler(t, WithObjectStore(store), WithSinks(sink))
+
+	w := upload(h, http.MethodPost, validUpload, "Bearer secret-1", "", raw)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("upload status %d: %s", w.Code, w.Body)
+	}
+	var resp struct{ Key string }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Get(context.Background(), resp.Key)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	// Stored bytes must be flat v3 JSON with no "sections" key so v0.8.0
+	// replicas can read them during rolling upgrades and rollbacks.
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &doc); err != nil {
+		t.Fatalf("stored map is not valid JSON: %v", err)
+	}
+	if _, hasSections := doc["sections"]; hasSections {
+		t.Fatalf("stored map still has sections key: %s", stored)
+	}
+	if string(doc["file"]) != `"index.bundle.js"` {
+		t.Errorf("stored file = %s, want index.bundle.js", doc["file"])
+	}
+	if string(doc["debugId"]) != `"8f5c7b2e-4a1d-4e9b-9c3a-1f2e3d4c5b6a"` {
+		t.Errorf("stored debugId = %s", doc["debugId"])
+	}
+
+	// Symbolicate an error hitting Section 2 (line 3, col 13 -> /abs/crash.ts:1:1)
+	// called from Section 1 (line 3, col 6 -> metro:///app/screen.tsx:2:1, name renderScreen)
+	// and Section 3 (line 7, col 5 -> https://src.example/pkg/util.ts:1:1, name helper).
+	stack := "Error: boom\n" +
+		"    at a (https://shop.example/assets/app.js:3:13)\n" +
+		"    at b (https://shop.example/assets/app.js:3:6)\n" +
+		"    at c (https://shop.example/assets/app.js:7:5)"
+	ld, lrIn := errorLogs("Error", "boom", stack)
+	lrIn.Attributes().PutStr("o11y.rum.error.source", "uncaught")
+	lrIn.Attributes().PutStr("session.id", "0b7e5c1e-6f2a-4c55-9b1e-1f2d3c4b5a69")
+	lrIn.Attributes().PutStr("o11y.rum.view.id", "v-1")
+	body, err := plogotlp.NewExportRequestFromLogs(ld).MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ew := send(h, http.MethodPost, "/_o11y/v1/logs", "application/json", "https://shop.example", "203.0.113.5:1000", body)
+	if ew.Code != http.StatusOK {
+		t.Fatalf("logs ingest status %d: %s", ew.Code, ew.Body)
+	}
+	if sink.count() != 1 {
+		t.Fatalf("sink batches = %d, want 1", sink.count())
+	}
+	lr := sink.batches[0].Logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	gotStack := attrStr(t, lr, "exception.stacktrace")
+	for _, want := range []string{
+		"/abs/crash.ts:1:1",
+		"metro:///app/screen.tsx:2:1",
+		"https://src.example/pkg/util.ts:1:1",
+		"renderScreen",
+		"helper",
+	} {
+		if !strings.Contains(gotStack, want) {
+			t.Errorf("symbolicated stack missing %q:\n%s", want, gotStack)
+		}
+	}
+}
+
+func TestUploadIndexMapTooManySections(t *testing.T) {
+	// Use a generous max_upload_bytes so readCapped accepts the payload and
+	// sourcemap.Flatten rejects the >10,000 sections with 422.
+	cfg, _ := writeConfig(t, `
+sourcemaps: {max_upload_bytes: 4194304}
+object_store: {filesystem: {root: maps}}
+apps:
+  - service_name: shop-web
+    origins: ["https://shop.example"]
+    sourcemaps: {upload_token_file: token}
+`)
+	h, err := NewHandler(WithConfig(cfg), WithObjectStore(newMemStore()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+
+	var b strings.Builder
+	b.WriteString(`{"version":3,"sections":[`)
+	for i := range 10_001 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"offset":{"line":0,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}`)
+	}
+	b.WriteString(`]}`)
+
+	w := upload(h, http.MethodPost, validUpload, "Bearer secret-1", "", []byte(b.String()))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status %d, want 422: %s", w.Code, w.Body)
 	}
 }

@@ -1,0 +1,46 @@
+{
+  "version": 3,
+  "file": "index.bundle.js",
+  "debugId": "8f5c7b2e-4a1d-4e9b-9c3a-1f2e3d4c5b6a",
+  "sections": [
+    {
+      "offset": { "line": 0, "column": 0 },
+      "map": {
+        "version": 3,
+        "sourceRoot": "metro:///app/",
+        "sources": ["prelude.ts", "shared.ts"],
+        "names": ["boot", "format"],
+        "mappings": "AAAAA,IAAI;AACA,KCCAC;"
+      }
+    },
+    {
+      "offset": { "line": 2, "column": 0 },
+      "map": {
+        "version": 3,
+        "sourceRoot": "metro:///app/",
+        "sources": ["shared.ts", "screen.tsx"],
+        "names": ["format", "renderScreen"],
+        "mappings": "AAAAA,KCCAC"
+      }
+    },
+    {
+      "offset": { "line": 2, "column": 12 },
+      "map": {
+        "version": 3,
+        "sources": ["/abs/crash.ts"],
+        "names": ["explode"],
+        "mappings": "AAAAA,G;AACA,IAAI"
+      }
+    },
+    {
+      "offset": { "line": 6, "column": 4 },
+      "map": {
+        "version": 3,
+        "sourceRoot": "https://src.example/pkg",
+        "sources": ["util.ts"],
+        "names": ["helper"],
+        "mappings": "AAAAA"
+      }
+    }
+  ]
+}

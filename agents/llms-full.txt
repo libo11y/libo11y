@@ -7970,8 +7970,10 @@ answers 503 at once. The gateway keeps serving for `shutdown_delay`
 requests get 15 seconds to finish and the gateway's own telemetry gets 10
 seconds to flush. A second signal ends the process at once. SIGHUP
 reloads `replay.read_token_file` (see
-[The read API and erasure](#the-read-api-and-erasure)) and never ends the
-process; during the drain it is ignored.
+[The read API and erasure](#the-read-api-and-erasure)) and any
+`edge.trusted_ingresses[].secret_file` (see
+[Dedicated trusted-edge listeners](#dedicated-trusted-edge-listeners)), and
+never ends the process; during the drain it is ignored.
 
 ### The batch sink and the OTEL_EXPORTER_OTLP_* fallback
 
@@ -8227,8 +8229,19 @@ the configuration. An S3 store comes from the `s3store` package through
 `POST /_o11y/v1/sourcemaps?service=&version=&url=[&update_id=]` takes one
 map as the body, optionally gzipped, with the app's upload token as
 `Authorization: Bearer`. It answers 201 with the object key. A map is
-checked by parsing it (422 when it is not a version 3 map, or is an index
-map) and kept under
+checked by parsing it. Both flat version 3 maps and embedded version 3
+index maps (`sections`, as produced by Metro) are accepted; an index map
+is flattened into a canonical flat version 3 JSON document before storage
+(preserving top-level `file` and `debugId` and applying each section's
+`sourceRoot`, while dropping `sourcesContent` and ignore lists) so older
+gateway replicas read it cleanly during rolling upgrades and rollbacks.
+Invalid maps answer 422: non-version-3 maps, index maps with a section
+`url` field (remote sections are never fetched), nested index maps,
+missing or negative or non-monotonic or overlapping section offsets, or
+maps exceeding the segment or section limits (default 5,000,000 segments
+and line breaks, 10,000 sections). An upload whose input or flattened
+output exceeds `sourcemaps.max_upload_bytes` answers 413. Stored maps are
+kept under
 `sourcemaps/<namespace>/<service.version>/<update_id or _>/<hash of the script path>.map`.
 The script path is the URL's path, so one upload serves every origin and
 `chrome-extension://` URLs. `sourcemaps.namespace` defaults to the
@@ -8567,7 +8580,9 @@ session's recording. It is cluster-internal only:
   `SIGHUP` again. The gateway reads the file at start and again on each
   `SIGHUP`, and logs `reloaded replay.read_token_file` or, when the file
   is missing or invalid, `keeping the tokens in use` with the reason.
-  Without a token file it logs `no replay.read_token_file to reload`. A
+  `SIGHUP` also reloads every configured
+  `edge.trusted_ingresses[].secret_file`. Without either configured it
+  logs `no replay.read_token_file to reload`. A
   failed reload never drops the tokens in use. Replace the file whole,
   by writing a new file and renaming it over the old one, so a reload
   never reads it half-written; a Kubernetes Secret volume does this
@@ -8756,6 +8771,69 @@ from the CDN to the cluster, or a shared secret header that the ingress
 checks all do this. Better still, let the ingress controller that verifies
 the CDN rewrite the headers, and list only that controller's addresses in
 `trusted_proxies` and `trusted_from`.
+
+### Dedicated trusted-edge listeners
+
+When a trusted edge hop (such as a Cloudflare Worker reaching the cluster
+over a private tunnel) shares a VPC CIDR with other cluster callers, list
+it under `edge.trusted_ingresses` to bind a dedicated listener per hop
+without changing the primary `:8080` listener:
+
+```yaml
+edge:
+  trusted_ingresses:
+    - name: teeming-staging
+      listen: ":8081"
+      trusted_proxies: ["10.40.0.0/16"]
+      forwarded_header: "X-Forwarded-For"    # default; RFC 7239 Forwarded is refused
+      country_header: "CF-IPCountry"         # optional
+      secret_header: "X-O11y-Edge-Secret"    # default; Authorization and Cookie are refused
+      secret_file: "/etc/o11yrum-secrets/teeming-staging-edge-secret"
+```
+
+When `edge.trusted_ingresses` is empty (the default), the gateway binds
+only `listen` and behaves identically to `v0.8.0`. Each configured ingress
+gets its own `http.Server` (with an address that must not overlap
+`listen`, `replay.read_listen`, `telemetry.pprof_listen`, or another
+trusted ingress) and drains alongside the primary server on shutdown.
+Probes (`/healthz`, `/readyz`) stay on the primary listener only.
+
+Hop authentication runs strictly before route matching, `OPTIONS`
+preflight handling, and legacy proxy trust (and `OPTIONS *` is disabled
+on trusted listeners):
+
+- The peer TCP address must match the ingress's `trusted_proxies` CIDRs,
+  else the listener answers 403.
+- The request must carry exactly one `secret_header` value whose trimmed
+  contents match the SHA-256 digest of `secret_file` in constant time,
+  else the listener answers 401. Failures never fall through to legacy
+  proxy trust.
+- Once verified, `secret_header` is stripped from the request so it never
+  reaches downstream handlers.
+- On every non-`OPTIONS` request (including authenticated source map and
+  dSYM uploads), the gateway extracts the visitor IP as the rightmost
+  valid address in `forwarded_header` outside `trusted_proxies` (answering
+  400 when absent or invalid) and hashes it immediately for rate limiting
+  without exposing the raw IP to later stages. Authenticated `OPTIONS`
+  preflights answer 204 with standard CORS headers even without
+  `forwarded_header`.
+- When `country_header` is configured, a single normalized ISO 3166-1
+  alpha-2 code (excluding `XX` and non-letter codes such as `T1`) is
+  trusted directly. Ensure the edge proxy strips any client-supplied
+  country header and sets it strictly from platform-authenticated
+  metadata (for example `request.cf.country`).
+
+`secret_header` refuses `Authorization`, `Cookie`, `Traceparent`,
+`Tracestate`, `Baggage`, and `Server-Timing` (case-insensitively) so
+credentials cannot collide with authentication or telemetry propagation,
+and must differ from `forwarded_header` and `country_header`;
+`forwarded_header` refuses `Forwarded`. `SIGHUP` reloads every
+`edge.trusted_ingresses[].secret_file` even when `replay.read_token_file`
+is unset, keeping the previous secret in use on a read or empty-file
+error. Library callers wire a trusted listener with
+`Handler.TrustedIngressMiddleware` (wrapping any `ServeMux` so mux
+redirects cannot run before hop auth), `Handler.TrustedIngressHandler`,
+and `Handler.ReloadTrustedIngressSecrets`.
 
 ---
 

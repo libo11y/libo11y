@@ -8,6 +8,30 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Source Map v3 index map (`sections`) support in `internal/sourcemap` and
+  `POST /_o11y/v1/sourcemaps`: embedded index maps (such as Metro bundles) are
+  parsed under aggregate segment and section limits (rejecting remote `url`
+  sections, nested index maps, and negative, non-monotonic or overlapping
+  offsets with 422), flattened to canonical flat v3 JSON (preserving top-level
+  `file` and `debugId` and enforcing `sourcemaps.max_upload_bytes` with 413),
+  and stored flat so `v0.8.0` replicas read them during rolling upgrades and
+  rollbacks.
+- `edge.trusted_ingresses`: opt-in dedicated listener mode for trusted edge
+  hops (such as a Cloudflare Worker over a private tunnel). Each ingress
+  verifies both peer CIDR (`trusted_proxies`, 403) and a constant-time
+  per-ingress shared secret header (`secret_header` / `secret_file`, 401,
+  stripped before downstream handling) strictly before CORS preflight and
+  legacy proxy trust, extracts and hashes the visitor IP from
+  `forwarded_header` (400 if absent or invalid on non-`OPTIONS` requests), and
+  trusts `country_header` directly. Exposes `Handler.TrustedIngressMiddleware`,
+  `Handler.TrustedIngressHandler`, and `Handler.ReloadTrustedIngressSecrets`
+  for library callers. `SIGHUP` reloads
+  `edge.trusted_ingresses[].secret_file` even when `replay.read_token_file` is
+  unset, keeping the previous secret on error. Off by default; primary `:8080`
+  behavior is unchanged.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

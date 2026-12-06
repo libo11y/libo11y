@@ -29,7 +29,7 @@ type clientInfo struct {
 // decoding time do not count as skew.
 func (h *Handler) clientInfo(r *http.Request, receiver netip.Addr, arrived time.Time) clientInfo {
 	ci := clientInfo{
-		country: h.trust.country(r, receiver),
+		country: h.country(r, receiver),
 		ua: uaparse.Parse(uaparse.Hints{
 			UA:         r.Header.Get("User-Agent"),
 			CHMobile:   r.Header.Get("Sec-CH-UA-Mobile"),

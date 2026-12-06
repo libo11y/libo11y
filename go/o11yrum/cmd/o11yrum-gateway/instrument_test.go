@@ -188,6 +188,16 @@ func TestInstrumentSkipsProbes(t *testing.T) {
 	}
 }
 
+func TestTraceFieldsExcludesConfiguredHeaders(t *testing.T) {
+	rec := o11ytest.Start(t)
+	fields := traceFields(rec.SDK, true, "traceparent", "X-O11y-Edge-Secret")
+	for _, f := range fields {
+		if f == "Traceparent" || f == "X-O11y-Edge-Secret" {
+			t.Errorf("excluded header %q leaked into traceFields: %v", f, fields)
+		}
+	}
+}
+
 func TestMuxNamesEveryEndpoint(t *testing.T) {
 	rec := o11ytest.Start(t)
 	var draining atomic.Bool

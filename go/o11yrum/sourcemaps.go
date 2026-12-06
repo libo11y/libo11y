@@ -68,13 +68,20 @@ func (h *Handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 		refuseBody(w, err, "the source map", limit)
 		return
 	}
-	if _, err := sourcemap.Parse(body, sourcemap.Limits{}); err != nil {
+	maxOutput := int(min(limit, int64(math.MaxInt)))
+	flat, _, err := sourcemap.Flatten(body, sourcemap.Limits{MaxOutputBytes: maxOutput})
+	if errors.Is(err, sourcemap.ErrOutputTooLarge) {
+		h.tel.upload(ctx, label, uploadBadRequest)
+		refuseBody(w, errTooLarge, "the flattened source map", limit)
+		return
+	}
+	if err != nil {
 		h.tel.upload(ctx, label, uploadInvalid)
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	key := sourcemapKey(a.namespace, version, updateID, script)
-	if err := h.store.Put(ctx, key, body); err != nil {
+	if err := h.store.Put(ctx, key, flat); err != nil {
 		h.log.WarnContext(ctx, "o11yrum: storing a source map failed",
 			slog.String(telApp, label), slog.Any("error", err))
 		h.tel.upload(ctx, label, uploadStoreError)
@@ -105,6 +112,13 @@ func (h *Handler) authorizeUpload(w http.ResponseWriter, r *http.Request, record
 	if a == nil || a.uploadToken == nil || !bearerMatches(r.Header.Get("Authorization"), a.uploadToken) {
 		h.refuseUpload(w, r, a, record)
 		return nil, false
+	}
+	if trustedIngressFromContext(r.Context()) != nil {
+		if _, _, ok := h.clientKey(r); !ok {
+			record(r.Context(), a.cfg.ServiceName, uploadBadRequest)
+			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+			return nil, false
+		}
 	}
 	return a, true
 }
