@@ -9,6 +9,7 @@ import {
   type Telemetry,
   type TelemetryOptions,
 } from "@libo11y/core";
+import { setPropagationConfig } from "@libo11y/core/internal";
 import { diag } from "@opentelemetry/api";
 import { flushInBackground } from "./background-flush.ts";
 import { activeConsent, setActiveConsent } from "./consent/active.ts";
@@ -19,6 +20,7 @@ import type { PersistentQueue, QueueOptions } from "./contracts/queue.ts";
 import type { Delivery, DeliveryOptions, SendMode, Transport } from "./contracts/transport.ts";
 import { recordDocumentLoad } from "./instrumentation/document-load.ts";
 import { installFetchInstrumentation } from "./instrumentation/fetch.ts";
+import { isIgnored, shouldPropagate } from "./instrumentation/origins.ts";
 import { installXhrInstrumentation } from "./instrumentation/xhr.ts";
 import { installFlushOnHide, type VisibilitySource } from "./lifecycle.ts";
 import type {
@@ -32,9 +34,10 @@ import { type WebPlatformOptions, webPlatformWith } from "./platform.ts";
 import { openQueue } from "./queue/open.ts";
 import { shutdownWithin } from "./shutdown.ts";
 import { createDelivery, leaseForTimeout } from "./transport/delivery.ts";
-import { resolveEndpoints, type SignalEndpoints } from "./transport/endpoints.ts";
+import { resolveEndpoints, resolveTransportOptions, type SignalEndpoints } from "./transport/endpoints.ts";
 import { createExporterSet } from "./transport/exporters.ts";
 import { createHttpTransport, type HttpTransportOptions } from "./transport/http.ts";
+import { pristineFetch } from "./transport/pristine.ts";
 
 /**
  * What setupWithDeps builds on. Internal: the default is the real modules and the page's document
@@ -117,16 +120,6 @@ function queueOptions(options: WebSetupOptions): QueueOptions {
   };
 }
 
-function transportOptions(options: WebSetupOptions, endpoints: SignalEndpoints): HttpTransportOptions {
-  const t = options.transport ?? {};
-  return {
-    endpoints,
-    ...(options.headers === undefined ? {} : { headers: options.headers }),
-    ...(t.compression === undefined ? {} : { compression: t.compression }),
-    ...(t.timeoutMillis === undefined ? {} : { timeoutMillis: t.timeoutMillis }),
-  };
-}
-
 /** Runs each cleanup step, reporting a failure through diag and going on. */
 async function cleanup(steps: readonly (() => unknown)[]): Promise<void> {
   for (const step of steps) {
@@ -169,7 +162,12 @@ export async function setupWithDeps(
   let built: Telemetry | undefined;
   try {
     endpoints = deps.resolveEndpoints(options, hermetic);
-    const transport = deps.createHttpTransport(transportOptions(options, endpoints));
+    const { transport: httpTransportOpts, leaseTimeoutMillis } = resolveTransportOptions(
+      options,
+      endpoints,
+      hermetic,
+    );
+    const transport = deps.createHttpTransport(httpTransportOpts);
 
     // The send mode follows visibility. pagehide also counts as hidden until
     // pageshow, for browsers that fire it while the document still reports visible.
@@ -202,7 +200,7 @@ export async function setupWithDeps(
       ...(t.initialBackoffMillis === undefined ? {} : { initialBackoffMillis: t.initialBackoffMillis }),
       ...(t.maxBackoffMillis === undefined ? {} : { maxBackoffMillis: t.maxBackoffMillis }),
       // A lease shorter than a send could let another tab claim the entry mid-send and send it twice.
-      ...(t.timeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(t.timeoutMillis) }),
+      ...(leaseTimeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(leaseTimeoutMillis) }),
     });
 
     const platformOptions: WebPlatformOptions = {
@@ -250,6 +248,19 @@ export async function setupWithDeps(
   // Core's handle extended in place, so identity-keyed lookups such as exemplarStoreOf still work.
   const handle = telemetry as Telemetry & { readonly consent: WebTelemetry["consent"] };
   Object.defineProperty(handle, "consent", { value: controller.consent, enumerable: true });
+  const instr = options.instrumentations ?? {};
+  const propagateTo = instr.propagateTo ?? [];
+  const ignoreUrls = [
+    ...(instr.ignoreUrls ?? []),
+    ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
+  ];
+  setPropagationConfig(handle, {
+    runtime: "browser",
+    isRecording: () => !sdkDisabled && controller.recording(),
+    shouldPropagate: (url) => shouldPropagate(url, propagateTo),
+    isIgnored: (url) => isIgnored(url, ignoreUrls),
+    ...(pristineFetch === undefined ? {} : { fetch: pristineFetch }),
+  });
   const coreShutdown = telemetry.shutdown.bind(telemetry);
   let shutdownPromise: Promise<SignalReport> | undefined;
   handle.shutdown = (opts) => {
@@ -273,14 +284,10 @@ export async function setupWithDeps(
   if (install) {
     try {
       setActiveConsent(controller.consent);
-      const instr = options.instrumentations ?? {};
       const http: HttpInstrumentationOptions = {
         telemetry: handle,
-        propagateTo: instr.propagateTo ?? [],
-        ignoreUrls: [
-          ...(instr.ignoreUrls ?? []),
-          ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
-        ],
+        propagateTo,
+        ignoreUrls,
       };
       if (instr.fetch !== false) uninstalls.push(deps.installFetchInstrumentation(http));
       if (instr.xhr !== false) uninstalls.push(deps.installXhrInstrumentation(http));

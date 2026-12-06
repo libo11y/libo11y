@@ -315,7 +315,11 @@ test("invalid OTEL_EXPORTER_OTLP_*_ENDPOINT warns and falls back to shared env U
     fallbackToShared.tracerProvider.getTracer("app").startSpan("s").end();
     assert.deepEqual(await fallbackToShared.shutdown(), { ok: true, errors: [] });
     assert.deepEqual(seen, ["/v1/traces"]);
-    assert.ok(warnings.length > 0, "expected diag.warn for invalid per-signal endpoint");
+    assert.equal(
+      warnings.length,
+      1,
+      `expected single diag.warn for invalid per-signal endpoint, got: ${warnings.join(" | ")}`,
+    );
 
     warnings.length = 0;
     const fallbackToDefault = await telemetryFor({
@@ -323,8 +327,25 @@ test("invalid OTEL_EXPORTER_OTLP_*_ENDPOINT warns and falls back to shared env U
       OTEL_METRICS_EXPORTER: "none",
       OTEL_LOGS_EXPORTER: "none",
     });
-    assert.ok(warnings.length > 0, "expected diag.warn for invalid shared endpoint");
+    assert.equal(
+      warnings.length,
+      1,
+      `expected single diag.warn for invalid shared endpoint, got: ${warnings.join(" | ")}`,
+    );
     await fallbackToDefault.shutdown({ timeoutMillis: 50 });
+
+    warnings.length = 0;
+    const schemeOnlyFallback = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    });
+    assert.equal(
+      warnings.length,
+      1,
+      `expected single diag.warn for scheme-only shared endpoint, got: ${warnings.join(" | ")}`,
+    );
+    await schemeOnlyFallback.shutdown({ timeoutMillis: 50 });
   } finally {
     diag.disable();
     await close(server);
@@ -345,7 +366,7 @@ test("upstream server env strips header semicolons, ignores empty signal headers
     const telemetry = await telemetryFor({
       OTEL_EXPORTER_OTLP_ENDPOINT: url,
       OTEL_EXPORTER_OTLP_HEADERS: "x-meta=val;ignored,authorization=Bearer%20shared",
-      OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=",
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=,x-sig=ok;extra=1",
       OTEL_EXPORTER_OTLP_COMPRESSION: "none",
       OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "GZIP",
       OTEL_EXPORTER_OTLP_TIMEOUT: "-5",
@@ -355,6 +376,7 @@ test("upstream server env strips header semicolons, ignores empty signal headers
     const traceHeaders = seen.get("/v1/traces");
     assert.equal(traceHeaders?.["x-meta"], "val");
     assert.equal(traceHeaders?.authorization, "Bearer shared");
+    assert.equal(traceHeaders?.["x-sig"], "ok");
     assert.equal(traceHeaders?.["content-encoding"], undefined);
   } finally {
     await close(server);

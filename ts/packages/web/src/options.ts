@@ -57,6 +57,12 @@ export interface BrowserExportOptions {
    * on. Options beat them. Ignored when hermetic is true. Default: none.
    */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * When true, also read OTEL_EXPORTER_OTLP_*_HEADERS, COMPRESSION, TIMEOUT and
+   * OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE from env. Default false (reads only endpoint
+   * and protocol from env, preserving 0.7.0/0.8.0 browser compatibility).
+   */
+  readonly envTransportOptions?: boolean;
   readonly transport?: TransportOptions;
   /**
    * Record user_agent.original on the resource. Default false, because the full user-agent string

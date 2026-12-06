@@ -17,6 +17,7 @@ const SRC = import.meta.dirname;
 /** The packages the platform imports values from. @libo11y/web's browser entry is not one of them. */
 const ALLOWED_PACKAGES = new Set([
   "@libo11y/core",
+  "@libo11y/core/internal",
   "@libo11y/spec",
   "@libo11y/web/portable",
   "@opentelemetry/api",

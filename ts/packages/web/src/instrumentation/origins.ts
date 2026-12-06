@@ -27,18 +27,35 @@ function currentOrigin(): string | undefined {
 }
 
 /**
- * True when url may receive trace context: its origin equals pageOrigin, or matches one entry of
- * allow (a string compared to url.origin exactly, after normalizing it through new URL(s).origin;
- * a RegExp tested against url.origin). An opaque origin ("null") never matches. pageOrigin
- * defaults to globalThis.location?.origin.
+ * Maps WebSocket origins to their corresponding HTTP origins (wss: -> https:, ws: -> http:) so a
+ * page or allowlist entry such as "https://api.example.com" also matches "wss://api.example.com"
+ * without ever downgrading https: to ws:.
+ */
+function mappedHttpOrigin(url: URL): string | undefined {
+  if (url.protocol === "wss:") return `https://${url.host}`;
+  if (url.protocol === "ws:") return `http://${url.host}`;
+  return undefined;
+}
+
+/**
+ * True when url may receive trace context: its origin (or mapped HTTP origin for ws:/wss:) equals
+ * pageOrigin, or matches one entry of allow (a string compared to the origin exactly, after
+ * normalizing it through new URL(s).origin; a RegExp tested against the origin). An opaque origin
+ * ("null") never matches. pageOrigin defaults to globalThis.location?.origin.
  */
 export function shouldPropagate(url: URL, allow: readonly OriginMatcher[], pageOrigin?: string): boolean {
   const origin = url.origin;
   if (origin === OPAQUE) return false;
+  const httpOrigin = mappedHttpOrigin(url);
   const page = pageOrigin ?? currentOrigin();
-  if (page !== undefined && page !== OPAQUE && origin === page) return true;
+  if (page !== undefined && page !== OPAQUE && (origin === page || httpOrigin === page)) return true;
   for (const entry of allow) {
-    if (typeof entry === "string" ? originOf(entry) === origin : matches(entry, origin)) return true;
+    if (typeof entry === "string") {
+      const allowed = originOf(entry);
+      if (allowed !== undefined && (allowed === origin || allowed === httpOrigin)) return true;
+    } else if (matches(entry, origin) || (httpOrigin !== undefined && matches(entry, httpOrigin))) {
+      return true;
+    }
   }
   return false;
 }

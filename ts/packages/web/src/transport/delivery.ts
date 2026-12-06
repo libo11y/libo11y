@@ -1,6 +1,7 @@
 /**
  * Delivery: the gate, persist-first, retry from the queue, Retry-After and drain.
  */
+import { clampTimerMillis, nextRetryDelay } from "@libo11y/core/internal";
 import { diag } from "@opentelemetry/api";
 import type { OtlpBatch, OtlpSignal } from "../contracts/otlp.ts";
 import type { QueueEntry } from "../contracts/queue.ts";
@@ -12,15 +13,11 @@ import type {
   SendMode,
   SendResult,
 } from "../contracts/transport.ts";
-import { backoffDelay } from "./retry.ts";
 
 const SENT: DeliveryResult = { outcome: "sent" };
 const QUEUED: DeliveryResult = { outcome: "queued" };
 const GATE_DROP: DeliveryResult = { outcome: "dropped" };
 const NOTHING_TIMED_OUT: DeliveryShutdownReport = { timedOut: [] };
-
-/** The longest a timer can wait. */
-const MAX_TIMER_MILLIS = 2_147_483_647;
 
 /** DeliveryOptions.leaseMillis when none is given. */
 export const DEFAULT_LEASE_MILLIS = 30_000;
@@ -61,7 +58,7 @@ function defaultClearTimer(handle: unknown): void {
 async function within(ms: number, work: Promise<unknown>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), Math.min(Math.max(ms, 0), MAX_TIMER_MILLIS));
+    timer = setTimeout(() => resolve(false), clampTimerMillis(ms));
     (timer as { unref?: () => void }).unref?.();
   });
   try {
@@ -91,15 +88,15 @@ function dropped(signal: string, reason: string, cause?: unknown): DeliveryResul
  * deliver(batch): with the gate closed, "dropped" with no error and no side effect. With
  * persistFirst, the batch is put leased, sent, then removed on ok, removed on fatal, or rescheduled
  * on retry ("queued"); if put stores nothing the batch is still sent once. Without persistFirst it
- * is sent; a retry result puts it with notBefore from backoffDelay(1), or Retry-After when that is
- * longer ("queued"),
+ * is sent; a retry result puts it with notBefore from nextRetryDelay (attempt 1), or Retry-After
+ * when that is longer ("queued"),
  * and a fatal one is "dropped" with an error. When isOnline() is false the batch skips the attempt
  * and is queued. Every "queued" outcome schedules a drain.
  * Closing the gate or clearing the queue invalidates deliveries and drains already in flight.
  * clear waits for any pending writes before emptying the queue.
  *
  * drain(): as the contract says. Each claimed entry is sent; ok and fatal remove it, retry
- * reschedules it after backoffDelay(attempts + 1), or Retry-After when that is longer. A round stops
+ * reschedules it after nextRetryDelay (attempts + 1), or Retry-After when that is longer. A round stops
  * before an entry with less than half its lease left, so a slow collector never lets another tab
  * claim an entry this one is about to send. The "online" event
  * on events triggers a drain. Timers are cleared by clear and shutdown.
@@ -181,10 +178,16 @@ export function createDelivery(opts: DeliveryOptions): Delivery {
 
   // retryDelay honours Retry-After (clamped to maxRetryAfterMillis) as a lower bound on the backoff,
   // so a collector answering "Retry-After: 0" to every request still sees the delay grow.
+  const backoffPolicy = {
+    initialBackoffMillis,
+    maxBackoffMillis,
+    backoffMultiplier: 2,
+    jitterMode: "full-jitter",
+    retryAfterMode: "floor",
+    maxRetryAfterMillis,
+  } as const;
   function retryDelay(result: SendResult & { kind: "retry" }, attempt: number): number {
-    const backoff = backoffDelay(attempt, initialBackoffMillis, maxBackoffMillis, random);
-    if (result.retryAfterMillis === undefined) return backoff;
-    return Math.max(Math.min(result.retryAfterMillis, maxRetryAfterMillis), backoff);
+    return nextRetryDelay(attempt, result.retryAfterMillis, backoffPolicy, random);
   }
 
   async function attempt(batch: OtlpBatch, m: SendMode): Promise<SendResult> {

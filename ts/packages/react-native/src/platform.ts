@@ -6,6 +6,7 @@ import {
   type createExporterSet,
   type Delivery,
   randomUuid,
+  resolveMetricTemporality,
   type SignalEndpoints,
 } from "@libo11y/web/portable";
 import type { ReactNativeEnv } from "./contracts/env.ts";
@@ -61,7 +62,17 @@ export function reactNativePlatform(o: ReactNativePlatformOptions): Platform {
     env: () => vars,
     detectResource: (hermetic) => detectReactNativeResource({ env: o.env, hermetic, vars }),
     contextManager: o.exportOptions.contextManager ?? createContextManager,
-    buildExporters: (req) => o.createExporterSet(req, o.delivery, o.endpoints, { gate: o.gate }),
+    buildExporters: (req) => {
+      const metricTemporality = resolveMetricTemporality(
+        o.exportOptions,
+        req.config?.hermetic ?? o.exportOptions.hermetic === true,
+        vars,
+      );
+      return o.createExporterSet(req, o.delivery, o.endpoints, {
+        gate: o.gate,
+        ...(metricTemporality === undefined ? {} : { metricTemporality }),
+      });
+    },
     writeConsoleLine: (line) => log(line),
     writeDiagnosticLine: (line) => warn(line),
     sha1: async (data) => sha1(data),

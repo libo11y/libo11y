@@ -8,7 +8,7 @@ import type { Delivery, SendMode } from "./contracts/transport.ts";
 import { randomUuid } from "./ids.ts";
 import type { BrowserExportOptions } from "./options.ts";
 import { detectBrowserResource } from "./resource.ts";
-import type { SignalEndpoints } from "./transport/endpoints.ts";
+import { resolveMetricTemporality, type SignalEndpoints } from "./transport/endpoints.ts";
 import { browserEnv } from "./transport/env.ts";
 import { createExporterSet } from "./transport/exporters.ts";
 
@@ -64,8 +64,14 @@ export function webPlatformWith(opts: WebPlatformOptions, deps: WebPlatformDeps)
     env: () => env,
     detectResource: (hermetic) => detectBrowserResource({ hermetic, userAgent, env }),
     contextManager: opts.contextManager ?? createContextManager,
-    buildExporters: (req) =>
-      deps.createExporterSet(req, opts.delivery, opts.endpoints, { mode, gate: opts.gate }),
+    buildExporters: (req) => {
+      const metricTemporality = resolveMetricTemporality(opts.exportOptions, req.config.hermetic, env);
+      return deps.createExporterSet(req, opts.delivery, opts.endpoints, {
+        mode,
+        gate: opts.gate,
+        ...(metricTemporality === undefined ? {} : { metricTemporality }),
+      });
+    },
     writeConsoleLine: (line) => log(line),
     writeDiagnosticLine: (line) => warn(line),
     sha1: async (data) => {

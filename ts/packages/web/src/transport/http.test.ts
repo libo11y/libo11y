@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { DiagLogLevel, diag } from "@opentelemetry/api";
 import type { SendRequest } from "../contracts/transport.ts";
 import type { SignalEndpoints } from "./endpoints.ts";
 import { createHttpTransport, type HttpTransportOptions, UNLOAD_BODY_LIMIT } from "./http.ts";
@@ -455,5 +456,174 @@ test("without AbortSignal.any the abort signal still aborts the fetch, and a tim
     assert.match(timedOut.kind === "retry" ? timedOut.reason : "", /timeout/);
   } finally {
     AbortSignal.any = saved;
+  }
+});
+
+test("signalOptions apply headers, compression, timeout, and sendBeacon eligibility per signal", async () => {
+  const f = fakeFetch();
+  const beacon = fakeBeacon();
+  const t = createHttpTransport({
+    endpoints: {
+      traces: "https://otel.example.com/v1/traces",
+      metrics: "https://otel.example.com/v1/metrics",
+      logs: "https://otel.example.com/v1/logs",
+    },
+    signalOptions: {
+      traces: { headers: { authorization: "Bearer traces-tok" }, compression: "gzip", timeoutMillis: 5000 },
+      metrics: { headers: {}, compression: "none", timeoutMillis: 5000 },
+      logs: { headers: { "x-logs": "only-logs" }, compression: "none", timeoutMillis: 5000 },
+    },
+    fetch: f,
+    sendBeacon: beacon,
+    isOnline: () => true,
+  });
+
+  assert.deepEqual(await t.send(req('{"t":1}', "normal", "traces")), { kind: "ok" });
+  assert.deepEqual(await t.send(req('{"m":1}', "normal", "metrics")), { kind: "ok" });
+  assert.deepEqual(await t.send(req('{"l":1}', "normal", "logs")), { kind: "ok" });
+
+  assert.equal(headersOf(f.calls[0]).get("authorization"), "Bearer traces-tok");
+  assert.equal(headersOf(f.calls[0]).get("x-logs"), null);
+  assert.equal(headersOf(f.calls[0]).get("content-encoding"), "gzip");
+
+  assert.equal(headersOf(f.calls[1]).get("authorization"), null);
+  assert.equal(headersOf(f.calls[1]).get("x-logs"), null);
+  assert.equal(headersOf(f.calls[1]).get("content-encoding"), null);
+
+  assert.equal(headersOf(f.calls[2]).get("authorization"), null);
+  assert.equal(headersOf(f.calls[2]).get("x-logs"), "only-logs");
+  assert.equal(headersOf(f.calls[2]).get("content-encoding"), null);
+
+  // Per-signal sendBeacon eligibility on unload when keepalive budget is full:
+  // traces has headers -> refused ("unload budget"), metrics has no headers -> sent via beacon.
+  let release: (r: Response) => void = () => {};
+  const heldFetch = fakeFetch(() => new Promise<Response>((r) => (release = r)));
+  const unloadBeacon = fakeBeacon();
+  const ut = createHttpTransport({
+    endpoints: {
+      traces: "https://otel.example.com/v1/traces",
+      metrics: "https://otel.example.com/v1/metrics",
+      logs: undefined,
+    },
+    signalOptions: {
+      traces: { headers: { authorization: "Bearer traces-tok" }, compression: "none" },
+      metrics: { headers: {}, compression: "none" },
+    },
+    fetch: heldFetch,
+    sendBeacon: unloadBeacon,
+    isOnline: () => true,
+  });
+  const first = ut.send(req("x".repeat(UNLOAD_BODY_LIMIT), "unload", "traces"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(await ut.send(req("{}", "unload", "traces")), { kind: "retry", reason: "unload budget" });
+  assert.equal(unloadBeacon.calls.length, 0);
+  assert.deepEqual(await ut.send(req("{}", "unload", "metrics")), { kind: "ok" });
+  assert.equal(unloadBeacon.calls.length, 1);
+  assert.equal(unloadBeacon.calls[0]?.url, "https://otel.example.com/v1/metrics");
+  release(new Response(null, { status: 200 }));
+  await first;
+});
+
+test("signalOptions apply per-signal request timeouts independently", async () => {
+  const hanging = (async (_: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_r, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })) as typeof fetch;
+  const t = createHttpTransport({
+    endpoints: ENDPOINTS,
+    signalOptions: {
+      traces: { compression: "none", timeoutMillis: 20 },
+      metrics: { compression: "none", timeoutMillis: 5000 },
+    },
+    fetch: (input, init) => {
+      if (String(input).endsWith("/v1/metrics")) return Promise.resolve(new Response("{}", { status: 200 }));
+      return hanging(input, init);
+    },
+    sendBeacon: undefined,
+    isOnline: () => true,
+  });
+  const tracesResult = await t.send(req("{}", "normal", "traces"));
+  assert.equal(tracesResult.kind, "retry");
+  assert.match(tracesResult.kind === "retry" ? tracesResult.reason : "", /timeout/);
+  assert.deepEqual(await t.send(req("{}", "normal", "metrics")), { kind: "ok" });
+});
+
+test("normal 2xx responses inspect partialSuccess via diag.warn without failing the send", async () => {
+  const warnings: string[] = [];
+  diag.setLogger(
+    {
+      verbose: () => {},
+      debug: () => {},
+      info: () => {},
+      warn: (msg) => warnings.push(msg),
+      error: () => {},
+    },
+    DiagLogLevel.WARN,
+  );
+  try {
+    const partial = transport({
+      fetch: fakeFetch(
+        new Response(JSON.stringify({ partialSuccess: { rejectedSpans: 3, errorMessage: "dropped" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    });
+    assert.deepEqual(await partial.send(req('{"resourceSpans":[]}')), { kind: "ok" });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /partial success.*rejected 3.*dropped/i);
+
+    warnings.length = 0;
+    const malformed = transport({
+      fetch: fakeFetch(new Response("not-json", { status: 200 })),
+    });
+    assert.deepEqual(await malformed.send(req("{}")), { kind: "ok" });
+    assert.equal(warnings.length, 0);
+  } finally {
+    diag.disable();
+  }
+});
+
+test("unload 2xx responses cancel and skip reading the response body", async () => {
+  const warnings: string[] = [];
+  diag.setLogger(
+    {
+      verbose: () => {},
+      debug: () => {},
+      info: () => {},
+      warn: (msg) => warnings.push(msg),
+      error: () => {},
+    },
+    DiagLogLevel.WARN,
+  );
+  let pulled = 0;
+  let cancelled = 0;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled++;
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ partialSuccess: { rejectedSpans: 5, errorMessage: "x" } }),
+          ),
+        );
+        controller.close();
+      },
+      cancel() {
+        cancelled++;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  try {
+    const t = transport({
+      fetch: fakeFetch(new Response(stream, { status: 200 })),
+    });
+    assert.deepEqual(await t.send(req("{}", "unload")), { kind: "ok" });
+    assert.equal(pulled, 0);
+    assert.equal(cancelled, 1);
+    assert.equal(warnings.length, 0);
+  } finally {
+    diag.disable();
   }
 });

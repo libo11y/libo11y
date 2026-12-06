@@ -31,22 +31,39 @@ export interface NetworkInstrumentation {
   uninstall(): void;
   /** fetchImpl with a client span per request; a wrapped fetch is returned as it is. */
   traceFetch<F extends typeof fetch>(fetchImpl: F): F;
+  /**
+   * Unpatched fetch wrapped in the same synchronous depth guard that suppresses duplicate XHR spans
+   * on bare React Native (whatwg-fetch over XMLHttpRequest), without opening a libo11y fetch span.
+   */
+  readonly untracedFetch?: typeof fetch | undefined;
 }
 
 /**
  * Patches g.fetch (g defaults to globalThis) and globalThis.XMLHttpRequest as opts says, and
- * returns the uninstall and traceFetch.
+ * returns uninstall, traceFetch and untracedFetch.
  */
 export function installNetworkInstrumentation(
   opts: NetworkInstrumentationOptions,
   g: { fetch?: typeof fetch } = globalThis,
 ): NetworkInstrumentation {
-  // How many traced fetch calls are running synchronously right now.
+  // How many traced or untraced fetch calls are running synchronously right now.
   let depth = 0;
   let done = false;
+  const rawFetch = typeof g.fetch === "function" ? g.fetch : undefined;
   const xhrInternals = { scope: RN_SCOPE, skip: () => depth > 0 };
   const wrappers = new WeakMap<object, typeof fetch>();
   const wrapped = new WeakSet<object>();
+  const untracedFetch: typeof fetch | undefined =
+    rawFetch === undefined
+      ? undefined
+      : (((input: string | URL | Request, init?: RequestInit) => {
+          depth++;
+          try {
+            return rawFetch(input, init);
+          } finally {
+            depth--;
+          }
+        }) as typeof fetch);
   const traceFetch = <F extends typeof fetch>(f: F): F => {
     if (wrapped.has(f)) return f;
     const known = wrappers.get(f);
@@ -66,12 +83,11 @@ export function installNetworkInstrumentation(
     return out;
   };
   const undo: (() => void)[] = [];
-  if (opts.fetch !== false && typeof g.fetch === "function") {
-    const previous = g.fetch;
-    const patched = traceFetch(previous);
+  if (opts.fetch !== false && rawFetch !== undefined) {
+    const patched = traceFetch(rawFetch);
     g.fetch = patched;
     undo.push(() => {
-      if (g.fetch === patched) g.fetch = previous;
+      if (g.fetch === patched) g.fetch = rawFetch;
     });
   }
   if (opts.xhr !== false) undo.push(installXhrInstrumentationWith(opts, xhrInternals));
@@ -82,5 +98,6 @@ export function installNetworkInstrumentation(
       for (const u of undo.reverse()) u();
     },
     traceFetch,
+    ...(untracedFetch === undefined ? {} : { untracedFetch }),
   };
 }

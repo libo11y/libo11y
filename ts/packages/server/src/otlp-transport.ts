@@ -38,6 +38,17 @@
  */
 import type { Agent, ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import { gzip } from "node:zlib";
+import {
+  clampTimerMillis,
+  classifyHttpStatus,
+  type HttpStatusPolicy,
+  MAX_PARTIAL_SUCCESS_BODY_BYTES,
+  MAX_TIMER_MILLIS,
+  type OtlpAttemptResult,
+  parseRetryAfter,
+  type RetryTimers,
+  retryOtlpSend,
+} from "@libo11y/core/internal";
 import { diag } from "@opentelemetry/api";
 import {
   type ExportResponse,
@@ -51,10 +62,10 @@ export const OTLP_EXPORTER_VERSION = "0.301.1";
 const DEFAULT_USER_AGENT = `OTel-OTLP-Exporter-JavaScript/${OTLP_EXPORTER_VERSION}`;
 
 /** The largest response body read. A larger one fails the export, whatever its status. */
-export const MAX_RESPONSE_BODY_SIZE: number = 4 * 1024 * 1024;
+export const MAX_RESPONSE_BODY_SIZE: number = MAX_PARTIAL_SUCCESS_BODY_BYTES;
 
 /** The longest delay a timer takes. Node and Bun treat anything larger as 1 ms. */
-export const MAX_TIMER_MILLIS: number = 2 ** 31 - 1;
+export { MAX_TIMER_MILLIS };
 
 const MAX_ATTEMPTS = 5;
 const INITIAL_BACKOFF = 1000;
@@ -62,7 +73,11 @@ const MAX_BACKOFF = 5000;
 const BACKOFF_MULTIPLIER = 1.5;
 const JITTER = 0.2;
 
-const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+const SERVER_STATUS_POLICY: HttpStatusPolicy = {
+  retryableStatuses: [429, 502, 503, 504],
+  retryAfterStatuses: "all-retryable",
+  retryAfterMode: "upstream-lenient",
+};
 
 const RETRYABLE_NETWORK_ERRORS: ReadonlySet<string> = new Set([
   "ECONNRESET",
@@ -95,13 +110,7 @@ export interface HttpTransportParameters {
  * The clock, the timers and the random numbers the transport uses. A test replaces them to decide
  * when time passes and how much jitter a retry gets.
  */
-export interface TransportTimers {
-  now(): number;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
-  /** A number from 0 up to, not including, 1, drawn once for the jitter of each wait. */
-  random(): number;
-}
+export type TransportTimers = RetryTimers;
 
 const REAL_TIMERS: TransportTimers = {
   random: () => Math.random(),
@@ -131,8 +140,12 @@ interface Io {
   readonly request: Requester;
 }
 
-function aborted(): ExportResponse {
-  return { status: "failure", error: new Error("the export was aborted at shutdown") };
+function abortedError(): Error {
+  return new Error("the export was aborted at shutdown");
+}
+
+function abortedAttempt(): OtlpAttemptResult<Uint8Array | undefined> {
+  return { status: "failure", error: abortedError() };
 }
 
 function asError(err: unknown): Error {
@@ -150,17 +163,21 @@ function retryableNetworkError(error: Error): boolean {
  * mean at once.
  */
 export function retryAfterMillis(header: string | undefined, now: number): number | undefined {
-  if (header === undefined) return undefined;
-  const seconds = Number.parseInt(header, 10);
-  if (Number.isInteger(seconds)) return seconds > 0 ? seconds * 1000 : -1;
-  const delay = new Date(header).getTime() - now;
-  if (delay >= 0) return delay;
-  return 0;
+  return parseRetryAfter(header, now, "upstream-lenient");
 }
 
-// jitter is upstream's: a fifth either way, from a random number in [0, 1).
-function jitter(random: number): number {
-  return random * (2 * JITTER) - JITTER;
+function toExportResponse(result: OtlpAttemptResult<Uint8Array | undefined>): ExportResponse {
+  if (result.status === "success") {
+    return result.value === undefined ? { status: "success" } : { status: "success", data: result.value };
+  }
+  if (result.status === "retryable") {
+    return {
+      status: "retryable",
+      ...(result.retryInMillis === undefined ? {} : { retryInMillis: result.retryInMillis }),
+      ...(result.error === undefined ? {} : { error: result.error }),
+    };
+  }
+  return { status: "failure", error: result.error };
 }
 
 class HttpTransport implements AbortableTransport {
@@ -168,11 +185,9 @@ class HttpTransport implements AbortableTransport {
   private readonly timers: TransportTimers;
   private readonly url: URL;
   private io: Promise<Io> | undefined;
-  private stopped = false;
+  private readonly abortController = new AbortController();
   /** Ends each attempt in flight with the response given. */
-  private readonly inFlight = new Set<(response: ExportResponse) => void>();
-  /** Ends each wait between two retries: true when the time passed, false when it was cut short. */
-  private readonly waiting = new Set<(passed: boolean) => void>();
+  private readonly inFlight = new Set<(response: OtlpAttemptResult<Uint8Array | undefined>) => void>();
 
   constructor(params: HttpTransportParameters, timers: TransportTimers) {
     this.params = params;
@@ -180,46 +195,54 @@ class HttpTransport implements AbortableTransport {
     this.url = new URL(params.url);
   }
 
-  // send is upstream's RetryingTransport.send, statement for statement, with the wait between two
-  // attempts made cancellable. A retry is given the time that was left when it was scheduled, as
-  // upstream gives it, so it can end later than the timeout by the length of the wait.
+  // send delegates retry scheduling, backoff, timer clamping, and abortable waits to core's shared
+  // retryOtlpSend using the server compatibility profile (5 retries, pre-wait remaining timeout,
+  // equal jitter 1s..5s +/-20%, upstream Retry-After override, and upstream diag messages).
   async send(data: Uint8Array, timeoutMillis: number): Promise<ExportResponse> {
-    let attempts = MAX_ATTEMPTS;
-    let nextBackoff = INITIAL_BACKOFF;
-    const deadline = this.timers.now() + timeoutMillis;
-    let result = await this.attempt(data, timeoutMillis);
-    while (result.status === "retryable" && attempts > 0) {
-      attempts--;
-      const backoff = Math.max(Math.min(nextBackoff * (1 + jitter(this.timers.random())), MAX_BACKOFF), 0);
-      nextBackoff = nextBackoff * BACKOFF_MULTIPLIER;
-      const retryInMillis = result.retryInMillis ?? backoff;
-      const remainingTimeoutMillis = deadline - this.timers.now();
-      if (retryInMillis > remainingTimeoutMillis) {
-        diag.info(
-          `Export retry time ${Math.round(retryInMillis)}ms exceeds remaining timeout ${Math.round(
-            remainingTimeoutMillis,
-          )}ms, not retrying further.`,
-        );
-        return result;
-      }
-      diag.verbose(`Scheduling export retry in ${Math.round(retryInMillis)}ms`);
-      if (!(await this.wait(retryInMillis))) return aborted();
-      result = await this.attempt(data, remainingTimeoutMillis);
-    }
-    if (result.status === "success") {
-      diag.verbose(`Export succeeded after ${MAX_ATTEMPTS - attempts} retry attempts.`);
-    } else if (result.status === "retryable") {
-      diag.info(`Export failed after maximum retry attempts (${MAX_ATTEMPTS}).`);
-    } else {
-      diag.info(`Export failed with non-retryable error: ${result.error}`);
-    }
-    return result;
+    const result = await retryOtlpSend<Uint8Array | undefined>(
+      (remainingMillis) => this.attempt(data, remainingMillis),
+      {
+        maxRetries: MAX_ATTEMPTS,
+        initialBackoffMillis: INITIAL_BACKOFF,
+        maxBackoffMillis: MAX_BACKOFF,
+        backoffMultiplier: BACKOFF_MULTIPLIER,
+        jitterMode: "equal-jitter",
+        jitterRatio: JITTER,
+        retryAfterMode: "override",
+        timeoutMode: "pre-wait-remaining",
+        timeoutMillis,
+        timers: this.timers,
+        abortedError,
+        onRetryExceedsDeadline: ({ retryInMillis, remainingMillis }) => {
+          diag.info(
+            `Export retry time ${Math.round(retryInMillis)}ms exceeds remaining timeout ${Math.round(
+              remainingMillis,
+            )}ms, not retrying further.`,
+          );
+        },
+        onRetryScheduled: ({ retryInMillis }) => {
+          diag.verbose(`Scheduling export retry in ${Math.round(retryInMillis)}ms`);
+        },
+        onFinished: ({ result: finalResult, retriesUsed, maxRetries }) => {
+          if (finalResult.status === "success") {
+            diag.verbose(`Export succeeded after ${retriesUsed} retry attempts.`);
+          } else if (finalResult.status === "retryable") {
+            diag.info(`Export failed after maximum retry attempts (${maxRetries}).`);
+          } else {
+            diag.info(`Export failed with non-retryable error: ${finalResult.error}`);
+          }
+        },
+      },
+      this.abortController.signal,
+    );
+    return toExportResponse(result);
   }
 
   abort(): void {
-    this.stopped = true;
-    for (const end of [...this.inFlight]) end(aborted());
-    for (const wake of [...this.waiting]) wake(false);
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort();
+    }
+    for (const end of [...this.inFlight]) end(abortedAttempt());
   }
 
   shutdown(): void {
@@ -233,7 +256,7 @@ class HttpTransport implements AbortableTransport {
 
   // arm sets a timer, clamped to what a timer can wait: a longer delay would fire after 1 ms.
   private arm(fn: () => void, ms: number): unknown {
-    return this.timers.setTimeout(fn, Math.min(Math.max(ms, 0), MAX_TIMER_MILLIS));
+    return this.timers.setTimeout(fn, clampTimerMillis(ms));
   }
 
   // load builds the agent and loads the request function once. Sends that start together share
@@ -258,38 +281,27 @@ class HttpTransport implements AbortableTransport {
     return this.io;
   }
 
-  // wait resolves true after ms, or false as soon as the transport is aborted.
-  private wait(ms: number): Promise<boolean> {
-    if (this.stopped) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const wake = (passed: boolean): void => {
-        this.timers.clearTimeout(timer);
-        this.waiting.delete(wake);
-        resolve(passed);
-      };
-      const timer = this.arm(() => wake(true), ms);
-      this.waiting.add(wake);
-    });
-  }
-
   // attempt makes one request and resolves with what became of it. It rejects only when the agent
   // or the headers cannot be built, as upstream's does, and upstream's export delegate reports
   // that rejection as a failed export.
-  private async attempt(data: Uint8Array, timeoutMillis: number): Promise<ExportResponse> {
-    if (this.stopped) return aborted();
+  private async attempt(
+    data: Uint8Array,
+    timeoutMillis: number,
+  ): Promise<OtlpAttemptResult<Uint8Array | undefined>> {
+    if (this.abortController.signal.aborted) return abortedAttempt();
     const io = await this.load();
     const headers: Record<string, string> = { ...(await this.params.headers()) };
-    if (this.stopped) return aborted();
+    if (this.abortController.signal.aborted) return abortedAttempt();
     const userAgent = this.params.userAgent;
     headers["User-Agent"] = userAgent ? `${userAgent} ${DEFAULT_USER_AGENT}` : DEFAULT_USER_AGENT;
     const gzipped = this.params.compression === "gzip";
     if (gzipped) headers["Content-Encoding"] = "gzip";
 
-    return new Promise<ExportResponse>((resolve) => {
+    return new Promise<OtlpAttemptResult<Uint8Array | undefined>>((resolve) => {
       let settled = false;
       let timer: unknown;
       let req: ClientRequest | undefined;
-      const settle = (response: ExportResponse): void => {
+      const settle = (response: OtlpAttemptResult<Uint8Array | undefined>): void => {
         if (settled) return;
         settled = true;
         this.timers.clearTimeout(timer);
@@ -297,7 +309,7 @@ class HttpTransport implements AbortableTransport {
         resolve(response);
       };
       // end settles the attempt and then destroys the request, whose own error is then ignored.
-      const end = (response: ExportResponse): void => {
+      const end = (response: OtlpAttemptResult<Uint8Array | undefined>): void => {
         settle(response);
         req?.destroy();
       };
@@ -325,16 +337,25 @@ class HttpTransport implements AbortableTransport {
             }
             chunks.push(chunk);
           });
-          const retryAfter = (): { retryInMillis?: number } => {
-            const retryInMillis = retryAfterMillis(res.headers["retry-after"], this.timers.now());
-            return retryInMillis === undefined ? {} : { retryInMillis };
-          };
           res.on("end", () => {
             const status = res.statusCode;
-            if (status && status <= 299) {
-              settle({ status: "success", data: Buffer.concat(chunks) });
-            } else if (status && RETRYABLE_STATUSES.has(status)) {
-              settle({ status: "retryable", ...retryAfter() });
+            const classified =
+              status === undefined
+                ? { kind: "fatal" as const, status: 0 }
+                : classifyHttpStatus(
+                    status,
+                    res.headers["retry-after"],
+                    SERVER_STATUS_POLICY,
+                    this.timers.now(),
+                  );
+            if (classified.kind === "ok") {
+              settle({ status: "success", value: Buffer.concat(chunks) });
+            } else if (classified.kind === "retry") {
+              settle(
+                classified.retryAfterMillis === undefined
+                  ? { status: "retryable" }
+                  : { status: "retryable", retryInMillis: classified.retryAfterMillis },
+              );
             } else {
               settle({
                 status: "failure",
@@ -346,10 +367,23 @@ class HttpTransport implements AbortableTransport {
           // retries a retryable status, and fails anything else.
           res.on("error", (error) => {
             const status = res.statusCode;
-            if (status && status <= 299) {
+            const classified =
+              status === undefined
+                ? { kind: "fatal" as const, status: 0 }
+                : classifyHttpStatus(
+                    status,
+                    res.headers["retry-after"],
+                    SERVER_STATUS_POLICY,
+                    this.timers.now(),
+                  );
+            if (classified.kind === "ok") {
               settle({ status: "success" });
-            } else if (status && RETRYABLE_STATUSES.has(status)) {
-              settle({ status: "retryable", error, ...retryAfter() });
+            } else if (classified.kind === "retry") {
+              settle(
+                classified.retryAfterMillis === undefined
+                  ? { status: "retryable", error }
+                  : { status: "retryable", error, retryInMillis: classified.retryAfterMillis },
+              );
             } else {
               settle({ status: "failure", error });
             }

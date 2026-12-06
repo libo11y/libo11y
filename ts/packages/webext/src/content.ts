@@ -8,6 +8,7 @@ import {
   setupWith,
   type TelemetryOptions,
 } from "@libo11y/core";
+import { setPropagationConfig } from "@libo11y/core/internal";
 import {
   type BrowserExportOptions,
   type DocumentLoadOptions,
@@ -26,10 +27,13 @@ import {
   type DeliveryOptions,
   installFetchInstrumentation,
   installFlushOnHide,
+  isIgnored,
   type PersistentQueue,
+  pristineFetch,
   type QueueOptions,
   type SignalEndpoints,
   setActiveConsent,
+  shouldPropagate,
   shutdownWithin,
   type VisibilitySource,
   type WebPlatformOptions,
@@ -217,6 +221,18 @@ export async function setupContentScriptWith(
   const handle = core as ContentScriptTelemetry;
   Object.defineProperty(handle, "consent", { value: controller.consent, enumerable: true });
   Object.assign(handle, { onMessage: messaging.onMessage, sendMessage: messaging.sendMessage });
+  const hermetic = options.hermetic === true;
+  const sdkDisabled = !hermetic && (options.env?.OTEL_SDK_DISABLED ?? "").trim().toLowerCase() === "true";
+  const instr = options.instrumentations ?? {};
+  const propagateTo = instr.propagateTo ?? [];
+  const ignoreUrls = instr.ignoreUrls ?? [];
+  setPropagationConfig(handle, {
+    runtime: "browser",
+    isRecording: () => !sdkDisabled && controller.recording(),
+    shouldPropagate: (url) => shouldPropagate(url, propagateTo),
+    isIgnored: (url) => isIgnored(url, ignoreUrls),
+    ...(pristineFetch === undefined ? {} : { fetch: pristineFetch }),
+  });
   const coreShutdown = core.shutdown.bind(core);
   let shutdownPromise: Promise<SignalReport> | undefined;
   handle.shutdown = (opts) => {
@@ -239,11 +255,10 @@ export async function setupContentScriptWith(
   if (!install) return handle;
   try {
     setActiveConsent(controller.consent);
-    const instr = options.instrumentations ?? {};
     const http: HttpInstrumentationOptions = {
       telemetry: handle,
-      propagateTo: instr.propagateTo ?? [],
-      ignoreUrls: instr.ignoreUrls ?? [],
+      propagateTo,
+      ignoreUrls,
     };
     if (instr.fetch !== false) uninstalls.push(deps.installFetchInstrumentation(http));
     if (instr.xhr !== false) uninstalls.push(deps.installXhrInstrumentation(http));

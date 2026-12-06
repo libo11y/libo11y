@@ -75,8 +75,16 @@ export {
 export { createMemoryQueue } from "./queue/memory.ts";
 export { parseResourceAttributes } from "./resource-env.ts";
 export { shutdownWithin } from "./shutdown.ts";
-export { createDelivery } from "./transport/delivery.ts";
-export { resolveEndpoints, type SignalEndpoints } from "./transport/endpoints.ts";
+export { createDelivery, leaseForTimeout } from "./transport/delivery.ts";
+export {
+  type ResolvedTransportOptions,
+  resolveEndpoints,
+  resolveMetricTemporality,
+  resolveTransportOptions,
+  type SignalEndpoints,
+  type TransportOptionSource,
+  WEB_ENV_PROFILE,
+} from "./transport/endpoints.ts";
 export { browserEnv } from "./transport/env.ts";
 export {
   createExporterSet,
@@ -85,6 +93,11 @@ export {
   createSpanExporter,
   type ExporterOptions,
 } from "./transport/exporters.ts";
-export { createHttpTransport, type HttpTransportOptions, UNLOAD_BODY_LIMIT } from "./transport/http.ts";
+export {
+  createHttpTransport,
+  type HttpTransportOptions,
+  type SignalTransportConfig,
+  UNLOAD_BODY_LIMIT,
+} from "./transport/http.ts";
 export { pristineFetch, pristineSendBeacon } from "./transport/pristine.ts";
 export { serializeLogs, serializeMetrics, serializeSpans } from "./transport/serialize.ts";

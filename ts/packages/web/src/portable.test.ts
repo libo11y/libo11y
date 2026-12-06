@@ -31,6 +31,7 @@ const DENIED = [
  */
 const ALLOWED_PACKAGES = new Set([
   "@libo11y/core",
+  "@libo11y/core/internal",
   "@opentelemetry/api",
   "@opentelemetry/core",
   "@opentelemetry/otlp-transformer",

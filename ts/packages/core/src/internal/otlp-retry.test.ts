@@ -83,11 +83,16 @@ test("parseRetryAfter supports both strict-rfc9110 and upstream-lenient modes", 
     parseRetryAfter("Monday, 01-Jan-74 00:00:00 GMT", jan1_2024, "strict-rfc9110"),
     Date.UTC(2074, 0, 1, 0, 0, 0) - jan1_2024,
   );
-  assert.equal(parseRetryAfter("Monday, 01-Jan-74 00:00:01 GMT", jan1_2024, "strict-rfc9110"), 0);
+  assert.equal(parseRetryAfter("Tuesday, 01-Jan-74 00:00:01 GMT", jan1_2024, "strict-rfc9110"), 0);
   assert.equal(
     parseRetryAfter("Saturday, 01-Jan-00 00:00:00 GMT", Date.UTC(1999, 11, 31, 23, 59, 59), "strict-rfc9110"),
     1000,
   );
+  // RFC 9110 Section 5.6.7 leap second (23:59:60) maps to the UTC boundary and validates weekday on that calendar day.
+  const beforeLeap = Date.UTC(2025, 11, 31, 23, 59, 55);
+  assert.equal(parseRetryAfter("Wed, 31 Dec 2025 23:59:60 GMT", beforeLeap, "strict-rfc9110"), 5000);
+  assert.equal(parseRetryAfter("Wednesday, 31-Dec-25 23:59:60 GMT", beforeLeap, "strict-rfc9110"), 5000);
+  assert.equal(parseRetryAfter("Wed Dec 31 23:59:60 2025", beforeLeap, "strict-rfc9110"), 5000);
   for (const bad of [
     "",
     "  ",
@@ -103,6 +108,12 @@ test("parseRetryAfter supports both strict-rfc9110 and upstream-lenient modes", 
     "Sun, 29 Feb 2026 12:00:30 GMT",
     "Sun, 31 Apr 2026 12:00:30 GMT",
     "Wed, 25 Nov 2026 24:00:00 GMT",
+    "Wed, 25 Nov 2026 12:00:61 GMT",
+    // Mismatched weekdays (25 Nov 2026 is Wednesday; 31 Dec 2025 is Wednesday).
+    "Thu, 25 Nov 2026 12:00:30 GMT",
+    "Thursday, 25-Nov-26 12:00:30 GMT",
+    "Thu Nov 25 12:00:30 2026",
+    "Thu, 31 Dec 2025 23:59:60 GMT",
   ]) {
     assert.equal(parseRetryAfter(bad, NOW, "strict-rfc9110"), undefined, bad);
   }

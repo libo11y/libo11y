@@ -201,6 +201,7 @@ export interface NativeDiagnostic {
 export interface NetworkInstrumentation {
     traceFetch<F extends typeof fetch>(fetchImpl: F): F;
     uninstall(): void;
+    readonly untracedFetch?: typeof fetch | undefined;
 }
 
 // @public
@@ -294,6 +295,7 @@ export interface ReactNativeSetupOptions extends TelemetryOptions {
     readonly contextManager?: () => ContextManager;
     readonly endpoint?: string;
     readonly env?: Readonly<Record<string, string>>;
+    readonly envTransportOptions?: boolean;
     readonly getRandomValues?: (array: Uint8Array) => Uint8Array;
     readonly headers?: Readonly<Record<string, string>>;
     readonly instrumentations?: ReactNativeInstrumentationOptions;

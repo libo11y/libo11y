@@ -15,6 +15,9 @@
         "paths": {
           "@libo11y/rum": ["./node_modules/@libo11y/rum/dist/index.d.ts"],
           "@libo11y/core": ["./node_modules/@libo11y/rum/node_modules/@libo11y/core/dist/index.d.ts"],
+          "@libo11y/core/internal": [
+            "./node_modules/@libo11y/rum/node_modules/@libo11y/core/dist/internal.d.ts"
+          ],
           "@libo11y/spec": ["./node_modules/@libo11y/rum/node_modules/@libo11y/spec/dist/index.d.ts"],
           "@libo11y/web": ["./node_modules/@libo11y/rum/node_modules/@libo11y/web/dist/index.d.ts"],
           "@libo11y/web/internal": [

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O11yError, type TelemetryOptions } from "@libo11y/core";
+import { getPropagationConfig } from "@libo11y/core/internal";
 import { exemplarStoreOf } from "@libo11y/core/testing";
 import { trace } from "@opentelemetry/api";
 import type { ReadableSpan, SpanProcessor } from "@opentelemetry/sdk-trace";
@@ -25,6 +26,7 @@ import { type SetupDeps, setupWithDeps } from "./setup.ts";
 import { createFakeQueue, createFakeTransport, type FakeQueue } from "./test-support/index.ts";
 import { createDelivery } from "./transport/delivery.ts";
 import type { SignalEndpoints } from "./transport/endpoints.ts";
+import { createExporterSet } from "./transport/exporters.ts";
 import type { HttpTransportOptions } from "./transport/http.ts";
 
 const ENDPOINTS: SignalEndpoints = {
@@ -875,6 +877,141 @@ test("env reads endpoint and protocol only by default, ignoring headers, compres
     assert.equal(transportOpts?.headers, undefined);
     assert.equal(transportOpts?.compression, undefined);
     assert.equal(transportOpts?.timeoutMillis, undefined);
+  } finally {
+    await web.shutdown();
+  }
+});
+
+test("envTransportOptions true resolves per-signal headers, compression, timeout, lease and temporality without cross-leaking", async () => {
+  const { resolveEndpoints } = await import("./transport/endpoints.ts");
+  const { AggregationTemporality, InstrumentType } = await import("@opentelemetry/sdk-metrics");
+  const capturedExporterOpts: (Parameters<SetupDeps["createExporterSet"]>[3] | undefined)[] = [];
+  const h = harness({
+    resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://app.example.com/"),
+    createExporterSet: (req, delivery, endpoints, opts) => {
+      capturedExporterOpts.push(opts);
+      return createExporterSet(req, delivery, endpoints, opts);
+    },
+  });
+  const web = await setupWithDeps(
+    {
+      ...BASE,
+      hermetic: false,
+      envTransportOptions: true,
+      headers: { "x-code": "1" },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://env.example.com",
+        OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+        OTEL_EXPORTER_OTLP_HEADERS: "x-shared=shared,Authorization=Bearer%20shared,X-Code=from-env",
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=Bearer%20trace-secret",
+        OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=Bearer%20metric-secret",
+        OTEL_EXPORTER_OTLP_LOGS_HEADERS: "x-logs=only-logs",
+        OTEL_EXPORTER_OTLP_TRACES_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_METRICS_COMPRESSION: "gzip",
+        OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "1234",
+        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: "25000",
+        OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "5000",
+        OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+      },
+    },
+    h.deps,
+    false,
+  );
+  try {
+    const transportOpts = h.transportOptions[0];
+    assert.equal(transportOpts?.endpoints.traces, "https://env.example.com/v1/traces");
+    assert.deepEqual(transportOpts?.signalOptions?.traces, {
+      headers: { "x-shared": "shared", authorization: "Bearer trace-secret", "x-code": "1" },
+      compression: "none",
+      timeoutMillis: 1234,
+    });
+    assert.deepEqual(transportOpts?.signalOptions?.metrics, {
+      headers: { "x-shared": "shared", authorization: "Bearer metric-secret", "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 25000,
+    });
+    assert.deepEqual(transportOpts?.signalOptions?.logs, {
+      headers: { "x-shared": "shared", Authorization: "Bearer shared", "x-logs": "only-logs", "x-code": "1" },
+      compression: "gzip",
+      timeoutMillis: 5000,
+    });
+    // Lease uses max timeout across active signals (3 * 25000 = 75000).
+    assert.equal(h.deliveryOptions[0]?.leaseMillis, 75000);
+    assert.equal(capturedExporterOpts[0]?.metricTemporality, "delta");
+    // Verify the actual metric reader prefers DELTA under envTransportOptions: true.
+    const reader = (
+      web.meterProvider as unknown as {
+        _sharedState?: {
+          metricCollectors?: {
+            _metricReader?: {
+              selectAggregationTemporality?: (t: typeof InstrumentType.COUNTER) => number;
+            };
+          }[];
+        };
+      }
+    )._sharedState?.metricCollectors?.[0]?._metricReader;
+    if (reader?.selectAggregationTemporality !== undefined) {
+      assert.equal(reader.selectAggregationTemporality(InstrumentType.COUNTER), AggregationTemporality.DELTA);
+    }
+  } finally {
+    await web.shutdown();
+  }
+
+  // With default envTransportOptions (false), OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE is ignored.
+  capturedExporterOpts.length = 0;
+  const hDefault = harness({
+    resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://app.example.com/"),
+    createExporterSet: (req, delivery, endpoints, opts) => {
+      capturedExporterOpts.push(opts);
+      return createExporterSet(req, delivery, endpoints, opts);
+    },
+  });
+  const webDefault = await setupWithDeps(
+    {
+      ...BASE,
+      hermetic: false,
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://env.example.com",
+        OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+      },
+    },
+    hDefault.deps,
+    false,
+  );
+  try {
+    assert.equal(capturedExporterOpts[0]?.metricTemporality, undefined);
+  } finally {
+    await webDefault.shutdown();
+  }
+});
+
+test("setup attaches PROPAGATION_SYMBOL metadata reflecting consent, sdkDisabled, propagateTo and ignoreUrls", async () => {
+  const h = harness();
+  const web = await setupWithDeps(
+    {
+      ...BASE,
+      consent: { initial: "pending" },
+      instrumentations: { propagateTo: ["https://api.example.com"], ignoreUrls: [/\/health$/] },
+    },
+    h.deps,
+    true,
+  );
+  try {
+    const prop = getPropagationConfig(web);
+    assert.ok(prop !== undefined);
+    assert.equal(prop.runtime, "browser");
+    assert.equal(prop.isRecording(), false);
+    web.consent.grant();
+    assert.equal(prop.isRecording(), true);
+    await web.consent.revoke();
+    assert.equal(prop.isRecording(), false);
+    assert.equal(prop.shouldPropagate(new URL("https://api.example.com/rpc")), true);
+    assert.equal(prop.shouldPropagate(new URL("wss://api.example.com/ws")), true);
+    assert.equal(prop.shouldPropagate(new URL("ws://api.example.com/ws")), false);
+    assert.equal(prop.shouldPropagate(new URL("https://other.example.com/rpc")), false);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/health")), true);
+    assert.equal(prop.isIgnored(new URL(ENDPOINTS.traces as string)), true);
+    assert.equal(prop.isIgnored(new URL("https://api.example.com/rpc")), false);
   } finally {
     await web.shutdown();
   }

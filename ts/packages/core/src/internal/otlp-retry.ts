@@ -41,13 +41,15 @@ const MONTH_INDEX: Readonly<Record<string, number>> = {
   Dec: 11,
 };
 
+const WEEKDAY_PREFIXES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
 // RFC 9110 Section 5.6.7 HTTP-date formats (exact full-string grammar; no Date.parse permissiveness).
 const IMF_FIXDATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const RFC850_DATE =
-  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+  /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const ASCTIME_DATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
 
 function daysInMonth(year: number, monthIndex: number): number {
   switch (monthIndex) {
@@ -64,6 +66,7 @@ function daysInMonth(year: number, monthIndex: number): number {
 }
 
 function buildStrictUtcMillis(
+  weekdayName: string,
   year: number,
   monthName: string,
   day: number,
@@ -71,11 +74,15 @@ function buildStrictUtcMillis(
   minute: number,
   second: number,
 ): number | undefined {
+  const weekdayIndex = WEEKDAY_PREFIXES.indexOf(weekdayName.slice(0, 3) as (typeof WEEKDAY_PREFIXES)[number]);
   const monthIndex = MONTH_INDEX[monthName];
-  if (monthIndex === undefined) return undefined;
+  if (weekdayIndex < 0 || monthIndex === undefined) return undefined;
   if (day < 1 || day > daysInMonth(year, monthIndex)) return undefined;
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return undefined;
-  return Date.UTC(year, monthIndex, day, hour, minute, second);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return undefined;
+  // Validate weekday against the calendar date before adding a leap second (23:59:60 stays on the same day).
+  const baseMs = Date.UTC(year, monthIndex, day, hour, minute, second === 60 ? 59 : second);
+  if (new Date(baseMs).getUTCDay() !== weekdayIndex) return undefined;
+  return second === 60 ? baseMs + 1000 : baseMs;
 }
 
 function compareUtcTimestamp(
@@ -108,24 +115,26 @@ function parseStrictRfc9110Date(value: string, now: number): number | undefined 
   let m = IMF_FIXDATE.exec(value);
   if (m !== null) {
     return buildStrictUtcMillis(
-      Number(m[3]),
-      m[2] as string,
-      Number(m[1]),
+      m[1] as string,
       Number(m[4]),
+      m[3] as string,
+      Number(m[2]),
       Number(m[5]),
       Number(m[6]),
+      Number(m[7]),
     );
   }
   m = RFC850_DATE.exec(value);
   if (m !== null) {
-    const monthName = m[2] as string;
+    const weekdayName = m[1] as string;
+    const monthName = m[3] as string;
     const monthIndex = MONTH_INDEX[monthName];
     if (monthIndex === undefined) return undefined;
-    const day = Number(m[1]);
-    const twoDigit = Number(m[3]);
-    const hour = Number(m[4]);
-    const minute = Number(m[5]);
-    const second = Number(m[6]);
+    const day = Number(m[2]);
+    const twoDigit = Number(m[4]);
+    const hour = Number(m[5]);
+    const minute = Number(m[6]);
+    const second = Number(m[7]);
     const nowDate = new Date(now);
     const nowYear = nowDate.getUTCFullYear();
     const limitYear = nowYear + 50;
@@ -175,17 +184,18 @@ function parseStrictRfc9110Date(value: string, now: number): number | undefined 
     ) {
       year -= 100;
     }
-    return buildStrictUtcMillis(year, monthName, day, hour, minute, second);
+    return buildStrictUtcMillis(weekdayName, year, monthName, day, hour, minute, second);
   }
   m = ASCTIME_DATE.exec(value);
   if (m !== null) {
     return buildStrictUtcMillis(
-      Number(m[6]),
       m[1] as string,
-      Number((m[2] as string).trim()),
-      Number(m[3]),
+      Number(m[7]),
+      m[2] as string,
+      Number((m[3] as string).trim()),
       Number(m[4]),
       Number(m[5]),
+      Number(m[6]),
     );
   }
   return undefined;

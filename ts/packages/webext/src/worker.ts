@@ -8,6 +8,7 @@ import {
   setupWith,
   type TelemetryOptions,
 } from "@libo11y/core";
+import { setPropagationConfig } from "@libo11y/core/internal";
 import type { BrowserExportOptions, HttpInstrumentationOptions } from "@libo11y/web";
 import {
   activeConsent,
@@ -20,13 +21,18 @@ import {
   type DeliveryOptions,
   type HttpTransportOptions,
   installFetchInstrumentation,
+  isIgnored,
+  leaseForTimeout,
   OTLP_SIGNALS,
   openQueue,
   type PersistentQueue,
+  pristineFetch,
   type QueueOptions,
   resolveEndpoints,
+  resolveTransportOptions,
   type SignalEndpoints,
   setActiveConsent,
+  shouldPropagate,
   shutdownWithin,
   type Transport,
   type WebPlatformOptions,
@@ -119,15 +125,6 @@ export function defaultWorkerDeps(): WorkerDeps {
  */
 export function setupWorker(options: WorkerSetupOptions = {}): Promise<WorkerTelemetry> {
   return setupWorkerWith(options, defaultWorkerDeps());
-}
-
-/**
- * The delivery lease for a transport timeout: three times it, never less than the delivery's
- * 30-second default. As leaseForTimeout in @libo11y/web, whose internal entry point does not
- * export it.
- */
-function leaseForTimeout(timeoutMillis: number): number {
-  return Math.max(30_000, 3 * timeoutMillis);
 }
 
 /**
@@ -389,12 +386,14 @@ export async function setupWorkerWith(
     };
     const endpoints = deps.resolveEndpoints(options, hermetic);
     const t = options.transport ?? {};
-    const transport = deps.createHttpTransport({
+    const { transport: httpTransportOpts, leaseTimeoutMillis } = resolveTransportOptions(
+      options,
       endpoints,
+      hermetic,
+    );
+    const transport = deps.createHttpTransport({
+      ...httpTransportOpts,
       sendBeacon: undefined,
-      ...(options.headers === undefined ? {} : { headers: options.headers }),
-      ...(t.compression === undefined ? {} : { compression: t.compression }),
-      ...(t.timeoutMillis === undefined ? {} : { timeoutMillis: t.timeoutMillis }),
     });
     const delivery = deps.createDelivery({
       transport,
@@ -406,7 +405,7 @@ export async function setupWorkerWith(
       ...(t.initialBackoffMillis === undefined ? {} : { initialBackoffMillis: t.initialBackoffMillis }),
       ...(t.maxBackoffMillis === undefined ? {} : { maxBackoffMillis: t.maxBackoffMillis }),
       // A lease shorter than a send could let the next drain claim the entry mid-send and resend it.
-      ...(t.timeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(t.timeoutMillis) }),
+      ...(leaseTimeoutMillis === undefined ? {} : { leaseMillis: leaseForTimeout(leaseTimeoutMillis) }),
     });
     stopDelivery = () => delivery.shutdown();
     const web = deps.webPlatform({
@@ -470,6 +469,19 @@ export async function setupWorkerWith(
     sendTabMessage: <R>(tabId: number, payload: unknown): Promise<R> =>
       sendTracedTabMessage<R>(chrome, telemetry.propagator, tabId, payload),
   });
+  const fetchOpts = typeof options.fetch === "object" ? options.fetch : {};
+  const propagateTo = fetchOpts.propagateTo ?? [];
+  const ignoreUrls = [
+    ...(fetchOpts.ignoreUrls ?? []),
+    ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
+  ];
+  setPropagationConfig(handle, {
+    runtime: "browser",
+    isRecording: () => !sdkDisabled && controller.recording(),
+    shouldPropagate: (url) => shouldPropagate(url, propagateTo),
+    isIgnored: (url) => isIgnored(url, ignoreUrls),
+    ...(pristineFetch === undefined ? {} : { fetch: pristineFetch }),
+  });
   const coreShutdown = telemetry.shutdown.bind(telemetry);
   let shutdownPromise: Promise<SignalReport> | undefined;
   handle.shutdown = (opts) => {
@@ -498,15 +510,11 @@ export async function setupWorkerWith(
     refreshed = await sync.refresh();
     setActiveConsent(controller.consent);
     if (options.fetch !== false) {
-      const f = typeof options.fetch === "object" ? options.fetch : {};
       uninstalls.push(
         deps.installFetchInstrumentation({
           telemetry: handle,
-          propagateTo: f.propagateTo ?? [],
-          ignoreUrls: [
-            ...(f.ignoreUrls ?? []),
-            ...OTLP_SIGNALS.flatMap((s) => (endpoints[s] === undefined ? [] : [endpoints[s]])),
-          ],
+          propagateTo,
+          ignoreUrls,
         }),
       );
     }

@@ -110,6 +110,33 @@ export interface ResolvedOtlpSignalConfig {
   readonly temporalityPreference: OtlpTemporalityPreference;
 }
 
+function setHeaderCaseInsensitive(
+  out: Record<string, string>,
+  lowerKeys: Map<string, string>,
+  key: string,
+  value: string,
+): void {
+  const lower = key.toLowerCase();
+  const existing = lowerKeys.get(lower);
+  if (existing !== undefined && existing !== key) delete out[existing];
+  lowerKeys.set(lower, key);
+  Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
+function mergeHeadersCaseInsensitive(
+  ...layers: readonly (Readonly<Record<string, string>> | undefined)[]
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const lowerKeys = new Map<string, string>();
+  for (const layer of layers) {
+    if (layer === undefined) continue;
+    for (const [key, value] of Object.entries(layer)) {
+      setHeaderCaseInsensitive(out, lowerKeys, key, value);
+    }
+  }
+  return out;
+}
+
 /**
  * Parses a W3C/OTLP comma-separated key=value header list (such as OTEL_EXPORTER_OTLP_HEADERS).
  * Keys and values are trimmed and percent-decoded; pairs without "=" or with empty keys or invalid
@@ -125,6 +152,7 @@ export function parseOtlpHeaders(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   if (raw === undefined) return out;
+  const lowerKeys = new Map<string, string>();
   for (const pair of raw.split(",")) {
     const keyPairPart =
       mode === "upstream-baggage"
@@ -144,7 +172,7 @@ export function parseOtlpHeaders(
       const value = decodeURIComponent(rawVal);
       if (key === "") continue;
       if (mode === "upstream-baggage" && value === "") continue;
-      out[key] = value;
+      setHeaderCaseInsensitive(out, lowerKeys, key, value);
     } catch {
       // Malformed percent-encoding is skipped.
     }
@@ -233,19 +261,16 @@ function resolveUrl(
     profile.defaultEndpoint === undefined ? undefined : joinOtlpSignalPath(profile.defaultEndpoint, signal);
 
   if (profile.urlMode === "standard") {
-    const candidates: readonly (readonly [string | undefined, string])[] = [
-      [signalOption, `${signal} endpoint option`],
-      [sharedOption === undefined ? undefined : joinOtlpSignalPath(sharedOption, signal), "endpoint option"],
-      [signalEnv, `OTEL_EXPORTER_OTLP_${upper}_ENDPOINT`],
-      [
-        sharedEnv === undefined ? undefined : joinOtlpSignalPath(sharedEnv, signal),
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-      ],
+    const candidates: readonly (readonly [string | undefined, boolean, string])[] = [
+      [signalOption, false, `${signal} endpoint option`],
+      [sharedOption, true, "endpoint option"],
+      [signalEnv, false, `OTEL_EXPORTER_OTLP_${upper}_ENDPOINT`],
+      [sharedEnv, true, "OTEL_EXPORTER_OTLP_ENDPOINT"],
     ];
-    for (const [candidate, source] of candidates) {
+    for (const [candidate, appendSignalPath, source] of candidates) {
       if (candidate === undefined) continue;
       const valid = validateStandardUrl(candidate, signal, source);
-      if (valid !== undefined) return valid;
+      if (valid !== undefined) return appendSignalPath ? joinOtlpSignalPath(valid, signal) : valid;
     }
     return fallback;
   }
@@ -268,7 +293,25 @@ function resolveUrl(
     }
   }
 
-  // urlMode === "require-absolute"
+  // urlMode === "require-absolute": validate shared base URL before joining /v1/<signal>
+  const baseCandidate = signalOption ?? sharedOption ?? signalEnv ?? sharedEnv;
+  if (
+    signalOption === undefined &&
+    (sharedOption !== undefined || (signalEnv === undefined && sharedEnv !== undefined))
+  ) {
+    let baseParsed: URL | undefined;
+    try {
+      baseParsed = baseCandidate === undefined ? undefined : new URL(baseCandidate);
+    } catch {
+      baseParsed = undefined;
+    }
+    if (baseParsed === undefined || (baseParsed.protocol !== "http:" && baseParsed.protocol !== "https:")) {
+      throw new O11yError(
+        "INVALID_OPTION",
+        `o11y: OTLP ${signal} endpoint must be an absolute http(s) URL, got ${JSON.stringify(baseCandidate)}`,
+      );
+    }
+  }
   let parsed: URL | undefined;
   try {
     parsed = new URL(raw);
@@ -304,12 +347,12 @@ export function resolveOtlpSignalConfig(
   const headerMode: OtlpHeaderParseMode = profile.headerParseMode ?? "standard";
   const compressionMode: OtlpCompressionParseMode = profile.compressionParseMode ?? "case-insensitive";
 
-  const headers: Record<string, string> = {
-    ...(fullEnv ? parseOtlpHeaders(effectiveEnv.OTEL_EXPORTER_OTLP_HEADERS, headerMode) : {}),
-    ...(fullEnv ? parseOtlpHeaders(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_HEADERS`], headerMode) : {}),
-    ...(options.headers ?? {}),
-    ...(sigOpts?.headers ?? {}),
-  };
+  const headers: Record<string, string> = mergeHeadersCaseInsensitive(
+    fullEnv ? parseOtlpHeaders(effectiveEnv.OTEL_EXPORTER_OTLP_HEADERS, headerMode) : undefined,
+    fullEnv ? parseOtlpHeaders(effectiveEnv[`OTEL_EXPORTER_OTLP_${upper}_HEADERS`], headerMode) : undefined,
+    options.headers,
+    sigOpts?.headers,
+  );
 
   const compression: OtlpCompression =
     parseCompression(sigOpts?.compression, compressionMode) ??

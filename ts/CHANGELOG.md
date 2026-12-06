@@ -32,17 +32,46 @@ adhere to [Semantic Versioning](https://semver.org/).
 - `@libo11y/core/internal`: new internal subpath hosting shared OTLP configuration,
   retry/backoff, partial-success response inspection, Web `CompressionStream` gzip,
   React-Native-safe `AbortSignal` helpers, and the `PROPAGATION_SYMBOL` metadata hook.
+- `@libo11y/web`, `@libo11y/webext`, `@libo11y/react-native`: optional
+  `envTransportOptions` on `BrowserExportOptions` and `ReactNativeSetupOptions`
+  (default `false`, preserving 0.7.0 and 0.8.0 endpoint-and-protocol env reading)
+  to opt into per-signal reading of `OTEL_EXPORTER_OTLP_*_HEADERS`, `COMPRESSION`,
+  `TIMEOUT`, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` from
+  `options.env`.
+- `@libo11y/web`, `@libo11y/webext`, `@libo11y/react-native`, `@libo11y/rum`: attach
+  non-enumerable `PROPAGATION_SYMBOL` metadata (`runtime`, `isRecording`,
+  `shouldPropagate`, `isIgnored`, and untraced/pristine `fetch`) onto returned
+  `Telemetry` handles. `@libo11y/react-native` exposes a depth-guarded `untracedFetch`
+  wrapper so bare React Native `whatwg-fetch` over `XMLHttpRequest` does not emit
+  duplicate XHR spans.
 
 ### Changed
 
 - `@libo11y/server/edge` now re-exports `instrumentServe`, `instrumentFetch`, `setRoute`,
   and `OtlpProtobufMetricsSerializer` directly from `@libo11y/core/edge` with full
   0.7.0 and 0.8.0 source and wire compatibility.
+- `@libo11y/server`: OTLP exporters now resolve `url`, `headers`, `compression`,
+  `timeoutMillis`, `protocol`, and `temporalityPreference` solely through
+  `@libo11y/core/internal`'s `resolveOtlpSignalConfig` (building the Node TLS/mTLS
+  `agentFactory` directly via upstream `httpAgentFactoryFromOptions`), and
+  `otlp-transport` delegates status classification, `Retry-After`, backoff/jitter,
+  timer clamping, and abortable retry loops to `@libo11y/core/internal`.
+- `@libo11y/web`, `@libo11y/react-native`, `@libo11y/rum`: browser, extension, React
+  Native, and RUM transports delegate OTLP endpoint/protocol resolution, status
+  classification, RFC 9110 `Retry-After` parsing, full-jitter backoff, gzip
+  compression, and `AbortSignal` composition to `@libo11y/core/internal`.
+- `@libo11y/web`: `shouldPropagate` now maps `wss:` origins to `https:` and `ws:`
+  origins to `http:` for same-origin and `propagateTo` matching (never downgrading
+  `https:` to `ws:`), while continuing to honor explicit `ws:`/`wss:` allowlist entries.
 
 ### Fixed
 
 - `@libo11y/core`: trim whitespace before checking whether `OTEL_EXPORTER_OTLP_*_ENDPOINT`
   is blank in `resolveConfig`.
+- `@libo11y/rum`: remote config kill switch (`enabled: false`) now stops outbound trace
+  context propagation on RUM's fetch and XHR instrumentations as well as
+  `PropagationConfig.isRecording()` (`!sdkDisabled && gate.recording() && !killed`),
+  enforcing the single-carrier propagation invariant.
 
 ## [0.8.0] - 2026-12-05
 

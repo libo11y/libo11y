@@ -70,3 +70,46 @@ test("isIgnored matches a string prefix of the absolute URL or a RegExp", () => 
   assert.equal(isIgnored(url, [global]), true);
   assert.equal(isIgnored(url, [global]), true);
 });
+
+test("wss: maps to https: and ws: maps to http: for page origin and allowlist without downgrading https: to ws:", () => {
+  // Same-origin wss: matches https: page, and ws: matches http: page.
+  assert.equal(shouldPropagate(new URL("wss://app.example.com/c"), [], "https://app.example.com"), true);
+  assert.equal(shouldPropagate(new URL("wss://app.example.com:443/c"), [], "https://app.example.com"), true);
+  assert.equal(
+    shouldPropagate(new URL("wss://app.example.com:8443/c"), [], "https://app.example.com:8443"),
+    true,
+  );
+  assert.equal(shouldPropagate(new URL("ws://app.example.com/c"), [], "http://app.example.com"), true);
+  assert.equal(shouldPropagate(new URL("ws://app.example.com:80/c"), [], "http://app.example.com"), true);
+
+  // Never downgrade https: to ws: (or match http: page to wss:).
+  assert.equal(shouldPropagate(new URL("ws://app.example.com/c"), [], "https://app.example.com"), false);
+  assert.equal(shouldPropagate(new URL("wss://app.example.com/c"), [], "http://app.example.com"), false);
+
+  // Allowlist entries with https:/http: match wss:/ws: respectively, and never downgrade https: to ws:.
+  assert.equal(shouldPropagate(new URL("wss://api.example.com/c"), ["https://api.example.com"], PAGE), true);
+  assert.equal(shouldPropagate(new URL("ws://api.example.com/c"), ["https://api.example.com"], PAGE), false);
+  assert.equal(shouldPropagate(new URL("ws://api.example.com/c"), ["http://api.example.com"], PAGE), true);
+
+  // Explicit wss:/ws: allowlist entries match directly, and never match https:/http: requests.
+  assert.equal(shouldPropagate(new URL("wss://api.example.com/c"), ["wss://api.example.com"], PAGE), true);
+  assert.equal(shouldPropagate(new URL("ws://api.example.com/c"), ["ws://api.example.com"], PAGE), true);
+  assert.equal(
+    shouldPropagate(new URL("https://api.example.com/v1"), ["wss://api.example.com"], PAGE),
+    false,
+  );
+
+  // RegExp entries match both ws:/wss: origin and mapped http:/https: origin.
+  assert.equal(
+    shouldPropagate(new URL("wss://eu.api.example.com/c"), [/^https:\/\/[a-z]+\.api\.example\.com$/], PAGE),
+    true,
+  );
+  assert.equal(
+    shouldPropagate(new URL("wss://eu.api.example.com/c"), [/^wss:\/\/[a-z]+\.api\.example\.com$/], PAGE),
+    true,
+  );
+  assert.equal(
+    shouldPropagate(new URL("ws://eu.api.example.com/c"), [/^https:\/\/[a-z]+\.api\.example\.com$/], PAGE),
+    false,
+  );
+});
