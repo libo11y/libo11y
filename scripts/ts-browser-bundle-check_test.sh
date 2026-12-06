@@ -51,6 +51,10 @@ fixture @fx/deep '{ "name": "@fx/deep", "type": "module", "exports": { ".": "./i
 fixture @fx/conditional '{ "name": "@fx/conditional", "type": "module", "exports": { ".": { "workerd": "./worker.js", "default": "./node.js" } } }' \
 	'worker.js=export const setup = () => globalThis.fetch;' \
 	'node.js=import { readFileSync } from "node:fs"; export const setup = readFileSync;'
+fixture @fx/universal '{ "name": "@fx/universal", "type": "module", "exports": { ".": "./index.js", "./universal": { "types": "./universal.d.ts", "browser": "./web.js", "react-native": "./native.js", "default": "./web.js" } } }' \
+	'index.js=import { useRouter } from "expo-router"; export const hook = useRouter;' \
+	'web.js=export const platform = "web";' \
+	'native.js=import { View } from "react-native"; export const platform = View;'
 fixture @fx/patterns '{ "name": "@fx/patterns", "type": "module", "exports": { ".": "./index.js", "./locale/*": "./locale/*.js" } }' \
 	'index.js=export const setup = () => 1;'
 
@@ -98,6 +102,8 @@ expect_pass "skips export patterns" "$project" @fx/patterns
 expect_pass "bundles several packages" "$project" @fx/clean=setup @fx/string
 expect_pass "passes an allowed builtin" --allow node:async_hooks "$project" @fx/deep=setup
 expect_pass "resolves the given export conditions" --conditions workerd,worker,browser "$project" @fx/conditional=setup
+expect_pass "picks browser over react-native and keeps --external peer external" --external expo-router "$project" @fx/universal=hook
+expect_failure "refuses --external without a module" 2 "usage" --external
 expect_failure "fails the default condition without them" 1 "node:fs" "$project" @fx/conditional=setup
 expect_failure "fails a builtin that is not allowed" 1 "node:fs" --allow node:async_hooks "$project" @fx/deep @fx/stub
 expect_failure "refuses --allow without a module" 2 "usage" --allow

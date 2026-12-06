@@ -7,7 +7,13 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./universal": {
+      "types": "./src/universal.ts",
+      "browser": "./src/universal-web.ts",
+      "react-native": "./src/universal-native.ts",
+      "default": "./src/universal-web.ts"
+    }
   },
   "repository": {
     "type": "git",
@@ -16,22 +22,34 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "api": "api-extractor run --local",
-    "api:check": "api-extractor run"
+    "api": "api-extractor run --local && api-extractor run --local -c api-extractor.universal.json",
+    "api:check": "api-extractor run && api-extractor run -c api-extractor.universal.json"
   },
   "peerDependencies": {
     "@libo11y/rum": "workspace:*",
+    "@libo11y/rum-react": "workspace:*",
+    "@libo11y/rum-react-native": "workspace:*",
     "expo-router": ">=58.0.0",
     "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
+    "@libo11y/rum-react": {
+      "optional": true
+    },
+    "@libo11y/rum-react-native": {
+      "optional": true
+    },
     "expo-router": {
       "optional": true
     }
   },
   "devDependencies": {
     "@libo11y/rum": "workspace:*",
+    "@libo11y/rum-react": "workspace:*",
+    "@libo11y/rum-react-native": "workspace:*",
     "@types/react": "19.3.0",
-    "react": "19.3.1"
+    "@types/react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   }
 }

@@ -96,13 +96,28 @@ function distPath(path: string, ext: ".js" | ".d.ts"): string {
   return m === null ? path : `./dist/${m[1]}${ext}`;
 }
 
+function stageCondition(target: unknown, inTypes = false): unknown {
+  if (typeof target === "string") {
+    return distPath(target, inTypes ? ".d.ts" : ".js");
+  }
+  if (Array.isArray(target)) {
+    return target.map((entry) => stageCondition(entry, inTypes));
+  }
+  if (target !== null && typeof target === "object") {
+    return Object.fromEntries(
+      Object.entries(target).map(([k, v]) => [k, stageCondition(v, inTypes || k === "types")]),
+    );
+  }
+  return target;
+}
+
 function stageExport(target: unknown): unknown {
   if (typeof target === "string") {
     return distPath(target, ".js") === target
       ? target
       : { types: distPath(target, ".d.ts"), default: distPath(target, ".js") };
   }
-  return target;
+  return stageCondition(target);
 }
 
 /** Returns the package.json to publish for pkg at version. pkg itself is not changed. */
@@ -121,7 +136,12 @@ export function stagePackageJson(pkg: PackageJson, version: string): PackageJson
   if (typeof staged.exports === "string") {
     staged.exports = { ".": stageExport(staged.exports) };
   } else if (staged.exports !== undefined) {
-    staged.exports = Object.fromEntries(Object.entries(staged.exports).map(([k, v]) => [k, stageExport(v)]));
+    const entries = Object.entries(staged.exports);
+    if (entries.length > 0 && entries.every(([k]) => !k.startsWith("."))) {
+      staged.exports = stageCondition(staged.exports) as Record<string, unknown>;
+    } else {
+      staged.exports = Object.fromEntries(entries.map(([k, v]) => [k, stageExport(v)]));
+    }
   }
   if (typeof staged.bin === "string") {
     staged.bin = distPath(staged.bin, ".js");

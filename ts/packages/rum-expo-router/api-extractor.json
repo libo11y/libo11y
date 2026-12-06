@@ -14,6 +14,26 @@
         "types": [],
         "paths": {
           "@libo11y/rum": ["./node_modules/@libo11y/rum/dist/index.d.ts"],
+          "@libo11y/rum/bootstrap": ["./node_modules/@libo11y/rum/dist/bootstrap.d.ts"],
+          "@libo11y/rum/core": ["./node_modules/@libo11y/rum/dist/core.d.ts"],
+          "@libo11y/rum-react": ["./node_modules/@libo11y/rum-react/dist/index.d.ts"],
+          "@libo11y/rum-react-native": ["./node_modules/@libo11y/rum-react-native/dist/index.d.ts"],
+          "@libo11y/rum-react-native/expo": ["./node_modules/@libo11y/rum-react-native/dist/expo.d.ts"],
+          "@libo11y/rum-react-native/internal": [
+            "./node_modules/@libo11y/rum-react-native/dist/internal.d.ts"
+          ],
+          "@libo11y/react-native": [
+            "./node_modules/@libo11y/rum-react-native/node_modules/@libo11y/react-native/dist/index.d.ts"
+          ],
+          "@libo11y/react-native/env": [
+            "./node_modules/@libo11y/rum-react-native/node_modules/@libo11y/react-native/dist/env.d.ts"
+          ],
+          "@libo11y/react-native/expo": [
+            "./node_modules/@libo11y/rum-react-native/node_modules/@libo11y/react-native/dist/expo.d.ts"
+          ],
+          "@libo11y/react-native/internal": [
+            "./node_modules/@libo11y/rum-react-native/node_modules/@libo11y/react-native/dist/internal.d.ts"
+          ],
           "@libo11y/core": ["./node_modules/@libo11y/rum/node_modules/@libo11y/core/dist/index.d.ts"],
           "@libo11y/core/internal": [
             "./node_modules/@libo11y/rum/node_modules/@libo11y/core/dist/internal.d.ts"

@@ -4,7 +4,7 @@
 # builtin.
 #
 # Usage: ts-browser-bundle-check.sh [--conditions LIST] [--allow MODULE]...
-#            DIR PACKAGE[=NAME,...]...
+#            [--external MODULE]... DIR PACKAGE[=NAME,...]...
 #
 # DIR is a project with every PACKAGE installed under DIR/node_modules.
 # The entry re-exports every subpath in each package's exports map, so
@@ -27,7 +27,7 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: ts-browser-bundle-check.sh [--conditions LIST] [--allow MODULE]... DIR PACKAGE[=NAME,...]..." >&2
+	echo "usage: ts-browser-bundle-check.sh [--conditions LIST] [--allow MODULE]... [--external MODULE]... DIR PACKAGE[=NAME,...]..." >&2
 	exit 2
 }
 
@@ -37,12 +37,18 @@ fail() {
 }
 
 allowed=()
+externals=()
 conditions=""
 while (($# > 0)); do
 	case "$1" in
 	--allow)
 		(($# >= 2)) && [[ -n "$2" ]] || usage
 		allowed+=("$2")
+		shift 2
+		;;
+	--external)
+		(($# >= 2)) && [[ -n "$2" ]] || usage
+		externals+=("$2")
 		shift 2
 		;;
 	--conditions)
@@ -100,6 +106,9 @@ if [[ -n "$conditions" ]]; then
 		[[ -n "$condition" ]] && build_flags+=("--conditions=$condition")
 	done
 fi
+for ext in ${externals[@]+"${externals[@]}"}; do
+	build_flags+=("--external=$ext")
+done
 if ! (cd "$dir" && bun build "${build_flags[@]}" "$entry" >"$work/build.log" 2>&1); then
 	cat "$work/build.log" >&2
 	fail "bun build --target=browser failed for $*"

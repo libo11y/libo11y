@@ -55,6 +55,19 @@ test("@libo11y/rum-react-native exports ./expo and ./internal, and @libo11y/rum 
   expect(Object.keys(manifest(join(modules, "@libo11y/rum")).exports)).toContain("./core");
 });
 
+test("@libo11y/rum-expo-router exports ./universal with browser before react-native and default", () => {
+  const exportsMap = manifest(join(modules, "@libo11y/rum-expo-router")).exports;
+  expect(Object.keys(exportsMap)).toEqual(expect.arrayContaining([".", "./universal"]));
+  const universal = exportsMap["./universal"] as Record<string, string>;
+  expect(Object.keys(universal)).toEqual(["types", "browser", "react-native", "default"]);
+  expect(universal).toEqual({
+    types: "./dist/universal.d.ts",
+    browser: "./dist/universal-web.js",
+    "react-native": "./dist/universal-native.js",
+    default: "./dist/universal-web.js",
+  });
+});
+
 test("one copy of each @libo11y package, at one version, none nested in another package", () => {
   const names = [
     "@libo11y/core",

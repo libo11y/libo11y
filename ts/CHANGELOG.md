@@ -69,6 +69,35 @@ adhere to [Semantic Versioning](https://semver.org/).
 - `@libo11y/core/internal`: `hasPendingExemplars` helper for dirty-aware metric readers and
   `LOG_PROCESSOR_SYMBOL` (`LogProcessorFactory`, `getLogProcessorFactory`,
   `setLogProcessorFactory`) for platforms with invocation-isolated log flushing.
+- `@libo11y/rum-expo-router/universal`: new conditional subpath export (`browser`
+  ordered before `react-native` and `default`) for universal Expo Router apps
+  (`UniversalRumProvider`, `createUniversalRum`, `useUniversalRum`,
+  `createBufferingRum`, `darkRum`). On web, guards SSR, defers dynamic
+  `import("@libo11y/rum")` until after first paint so the RUM and OpenTelemetry
+  SDK splits into an async chunk outside the initial bundle, supports
+  `web: { maskRoot: true }` (`data-o11y-mask`), and replays bounded early errors
+  through `target.rum.addError` under RUM's consent gate. On native, wraps
+  `setupRumExpo`, `screens()`, `errors()`, `taps({ accessibilityNames })`,
+  `RumTouchBoundary`, `RumProvider`, `RumErrorBoundary`, and `useExpoRouterRum`
+  in safe mode.
+- Release and size tooling (`ts/scripts/release.ts`, `ts/scripts/size.ts`,
+  `scripts/ts-browser-bundle-check.sh`): recursive staging and condition-aware
+  resolution for nested conditional `package.json` `exports` objects (`types`,
+  `browser`, `react-native`, `default`), plus `--external` support in
+  `ts-browser-bundle-check.sh` and size-budget rows for
+  `@libo11y/rum-expo-router/universal` (web initial chunk and native).
+
+### Migration Notes (`0.9.0`)
+
+- Universal Expo apps migrating from hand-rolled platform `.tsx`/`.native.tsx`
+  RUM wrappers can switch to `<UniversalRumProvider>` / `createUniversalRum` from
+  `@libo11y/rum-expo-router/universal`. Pass `web: { maskRoot: true }` to set
+  `data-o11y-mask` on `document.documentElement` before setup and
+  `native: { accessibilityNames: false }` when accessibility labels may contain
+  user data such as channel names or topics.
+- `@libo11y/rum-expo-router` adds optional peer dependencies `@libo11y/rum-react`
+  and `@libo11y/rum-react-native`; existing native-only consumers importing only
+  the root `@libo11y/rum-expo-router` entry require no changes.
 
 ### Changed
 

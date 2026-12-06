@@ -6,6 +6,7 @@ import {
   compareBudgets,
   deltaBuild,
   formatTable,
+  resolveExportTarget,
   splitSizes,
 } from "./size.ts";
 
@@ -107,4 +108,35 @@ test("a delta bundles with its base entry's externals and export conditions", ()
   });
   assert.deepEqual(deltaBuild(file, "web collector"), {});
   assert.throws(() => deltaBuild(file, "nope"), /unknown delta/);
+});
+
+test("resolveExportTarget resolves string and nested conditional exports for browser and react-native", () => {
+  assert.equal(resolveExportTarget("./src/index.ts"), "./src/index.ts");
+  assert.equal(resolveExportTarget("./src/index.ts", ["react-native"]), "./src/index.ts");
+
+  const universal = {
+    types: "./src/universal.ts",
+    browser: "./src/universal-web.ts",
+    "react-native": "./src/universal-native.ts",
+    default: "./src/universal-web.ts",
+  };
+  assert.equal(resolveExportTarget(universal), "./src/universal-web.ts");
+  assert.equal(resolveExportTarget(universal, ["browser"]), "./src/universal-web.ts");
+  assert.equal(resolveExportTarget(universal, ["react-native"]), "./src/universal-native.ts");
+  assert.equal(resolveExportTarget(universal, ["browser", "react-native"]), "./src/universal-web.ts");
+
+  const nested = {
+    types: "./src/types.ts",
+    "react-native": {
+      types: "./src/rn-types.ts",
+      import: "./src/rn.ts",
+    },
+    default: {
+      default: "./src/fallback.ts",
+    },
+  };
+  assert.equal(resolveExportTarget(nested), "./src/fallback.ts");
+  assert.equal(resolveExportTarget(nested, ["react-native"]), "./src/rn.ts");
+  assert.equal(resolveExportTarget({ types: "./src/only-types.ts" }), undefined);
+  assert.equal(resolveExportTarget(null), undefined);
 });
