@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { constFalse, constTrue } from "effect/Function";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpMethod } from "effect/http/HttpMethod";
@@ -327,9 +328,18 @@ function isHopTracerDisabled(
   method: string,
   url: URL,
   headers: Headers,
+  body: HttpBody.HttpBody,
 ): boolean {
   try {
-    const hopRequest = HttpClientRequest.make(method as HttpMethod)(url.href, { headers });
+    const base = HttpClientRequest.make(method as HttpMethod)(url.href, { headers });
+    const hopRequest = HttpClientRequest.makeWith(
+      base.method,
+      base.url,
+      base.urlParams,
+      base.hash,
+      base.headers,
+      body,
+    );
     return disabledWhen(hopRequest);
   } catch {
     return true;
@@ -346,6 +356,7 @@ function makeGatedFetch(
   fallbackFetch: typeof fetch | undefined,
   requestTracerDisabled: boolean,
   disabledWhen: TracerDisabledWhenPredicate,
+  requestBody: HttpBody.HttpBody,
 ): typeof fetch {
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const predicates: GatePredicates = {
@@ -411,6 +422,7 @@ function makeGatedFetch(
       let currentMethod = (init?.method ?? requestObj?.method ?? "GET").toUpperCase();
       let currentBody: RequestInit["body"] | undefined =
         init !== undefined && "body" in init ? init.body : requestObj?.body;
+      let currentEffectBody: HttpBody.HttpBody = requestBody;
       let currentHeaders = headers;
       let currentDuplex = (init as { readonly duplex?: "half" } | undefined)?.duplex;
 
@@ -454,6 +466,7 @@ function makeGatedFetch(
         const nextHeaders = new Headers(currentHeaders);
         let nextMethod = currentMethod;
         let nextBody: RequestInit["body"] | undefined = currentBody;
+        let nextEffectBody: HttpBody.HttpBody = currentEffectBody;
         let nextDuplex = currentDuplex;
 
         if (
@@ -462,6 +475,7 @@ function makeGatedFetch(
         ) {
           nextMethod = "GET";
           nextBody = undefined;
+          nextEffectBody = HttpBody.empty;
           nextDuplex = undefined;
           for (const h of BODY_ENTITY_HEADERS) nextHeaders.delete(h);
         } else if (isReadableStreamBody(nextBody)) {
@@ -481,7 +495,13 @@ function makeGatedFetch(
         for (const name of seenStripFields) {
           nextHeaders.delete(name);
         }
-        const hopDisabled = isHopTracerDisabled(disabledWhen, nextMethod, nextUrl, nextHeaders);
+        const hopDisabled = isHopTracerDisabled(
+          disabledWhen,
+          nextMethod,
+          nextUrl,
+          nextHeaders,
+          nextEffectBody,
+        );
         if (
           !hopDisabled &&
           canPropagate(hopTelemetry, hopPropagation, nextUrl, predicates) &&
@@ -499,6 +519,7 @@ function makeGatedFetch(
         currentUrl = nextUrl;
         currentMethod = nextMethod;
         currentBody = nextBody;
+        currentEffectBody = nextEffectBody;
         currentHeaders = nextHeaders;
         currentDuplex = nextDuplex;
       }
@@ -544,6 +565,7 @@ function buildHttpClientLayer(
                 explicitFiberFetch ?? buildTimeFetch,
                 tracerDisabled,
                 disabledWhen,
+                request.body,
               );
               return baseClient
                 .execute(request)

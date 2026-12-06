@@ -1104,4 +1104,83 @@ test("httpClientLayer honors Layer-provided TracerDisabledWhen, evaluates it onc
     );
     assert.ok(seen[0]?.headers.get("traceparent")?.startsWith("00-"), "fiber override must win over layer");
     assert.equal(fiberPredCalls, 1, "fiber TracerDisabledWhen must be evaluated once per request");
+
+    // 5. Server redirect preserves Effect request.body for TracerDisabledWhen on 307 (retained)
+    //    and resets it to Empty on 303 (dropped).
+    const bodyHops: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly headers: Headers;
+      readonly bodyText: string;
+    }> = [];
+    const seenBodyTags: Array<{ readonly url: string; readonly tag: string }> = [];
+    const redirectFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      bodyHops.push({
+        url,
+        method: init?.method ?? "GET",
+        headers: new Headers(init?.headers),
+        bodyText: readBodyText(init?.body),
+      });
+      if (url === "https://api.example.test/post-307") {
+        return new Response(null, { status: 307, headers: { location: "/sink" } });
+      }
+      if (url === "https://api.example.test/post-303") {
+        return new Response(null, { status: 303, headers: { location: "/sink" } });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    const bodyPred = (req: HttpClientRequest.HttpClientRequest): boolean => {
+      seenBodyTags.push({ url: req.url, tag: req.body._tag });
+      return req.url.includes("/sink") && req.body._tag !== "Empty";
+    };
+    const redirectLayer = Layer.merge(
+      clientLayer(rec.telemetry),
+      httpClientLayer(rec.telemetry, { fetch: redirectFetch }).pipe(
+        Layer.provide(Layer.succeed(HttpClient.TracerDisabledWhen, bodyPred)),
+      ),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const post307 = HttpClientRequest.post("https://api.example.test/post-307").pipe(
+          HttpClientRequest.bodyText("payload-307"),
+        );
+        const res307 = yield* client.execute(post307);
+        assert.equal(yield* res307.text, "ok");
+
+        const post303 = HttpClientRequest.post("https://api.example.test/post-303").pipe(
+          HttpClientRequest.bodyText("payload-303"),
+        );
+        const res303 = yield* client.execute(post303);
+        assert.equal(yield* res303.text, "ok");
+      }).pipe(Effect.withSpan("caller"), Effect.provide(redirectLayer)),
+    );
+
+    assert.equal(bodyHops.length, 4);
+    assert.ok(bodyHops[0]?.headers.get("traceparent")?.startsWith("00-"), "307 hop 0 injects");
+    assert.equal(bodyHops[1]?.url, "https://api.example.test/sink");
+    assert.equal(bodyHops[1]?.method, "POST");
+    assert.equal(bodyHops[1]?.bodyText, "payload-307");
+    assert.equal(
+      bodyHops[1]?.headers.get("traceparent"),
+      null,
+      "307 hop 1 retains body so TracerDisabledWhen suppresses traceparent",
+    );
+    assert.ok(bodyHops[2]?.headers.get("traceparent")?.startsWith("00-"), "303 hop 0 injects");
+    assert.equal(bodyHops[3]?.url, "https://api.example.test/sink");
+    assert.equal(bodyHops[3]?.method, "GET");
+    assert.equal(bodyHops[3]?.bodyText, "");
+    assert.ok(
+      bodyHops[3]?.headers.get("traceparent")?.startsWith("00-"),
+      "303 hop 1 drops body so TracerDisabledWhen sees Empty and allows traceparent",
+    );
+    assert.deepEqual(seenBodyTags, [
+      { url: "https://api.example.test/post-307", tag: "Uint8Array" },
+      { url: "https://api.example.test/sink", tag: "Uint8Array" },
+      { url: "https://api.example.test/post-303", tag: "Uint8Array" },
+      { url: "https://api.example.test/sink", tag: "Empty" },
+    ]);
   }));
