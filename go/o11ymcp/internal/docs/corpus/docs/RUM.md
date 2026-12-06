@@ -82,12 +82,13 @@ Release milestones for the packages in the table above:
 - `@libo11y/rum-expo-router`, the Expo Router adapter for
   `@libo11y/rum-react-native`, first shipped in `ts/v0.6.0` as a preview.
 
-All shipped browser, extension, replay, source-map, and React Native
+For the shipped browser, extension, replay, source-map, and React Native
 packages (`@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
 `@libo11y/rum-connect`, `@libo11y/sourcemaps`, `@libo11y/rum-replay`,
-`@libo11y/react-native`, `@libo11y/rum-react-native` and
-`@libo11y/rum-expo-router`) are published on npm at `0.8.0` and also
-attached as tarballs to the `ts/v0.8.0` GitHub Release.
+`@libo11y/react-native`, `@libo11y/rum-react-native`, and
+`@libo11y/rum-expo-router`), `0.7.0` is the latest release published on npm;
+`ts/v0.8.0` (all 17 TypeScript packages) is distributed as tarballs attached
+to the `ts/v0.8.0` GitHub Release (due to npm/cli#9969).
 
 ## Data model
 

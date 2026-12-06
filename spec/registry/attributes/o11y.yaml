@@ -210,3 +210,15 @@ groups:
         annotations:
           o11y.sensitivity: public
           o11y.cardinality: enum
+
+      - id: o11y.durable_object.class
+        type: string
+        stability: development
+        brief: >
+          Class name of a Cloudflare Durable Object handling or invoked by
+          the operation, for uniform filtering across RPC, method, and
+          alarm spans.
+        examples: ["ChannelObject", "WorkspaceObject"]
+        annotations:
+          o11y.sensitivity: public
+          o11y.cardinality: bounded

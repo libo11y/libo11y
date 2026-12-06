@@ -11,6 +11,11 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `@libo11y/spec`: spec 1.5.0 (`SCHEMA_URL` `https://schemas.o11y.ing/libo11y/1.5.0`,
+  `SPEC_VERSION` `1.5.0`), adding `ATTR_DURABLE_OBJECT_CLASS` (`o11y.durable_object.class`).
+
 ## [0.8.0] - 2026-12-05
 
 ### Added

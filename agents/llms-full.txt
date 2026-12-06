@@ -216,9 +216,9 @@ alert rules as rule files and a `PrometheusRule`. Import the JSON files into
 Grafana, provision them, or install the whole pack with kustomize from the
 `libo11y-ops-vX.Y.Z.tar.gz` archive on its GitHub Release.
 
-The latest Go release, `go/v0.6.0`, implements spec 1.4.0 and stamps that
-version's schema URL on every resource. The TypeScript packages at
-`ts/v0.8.0` implement spec 1.4.0 too.
+The latest Go release, `go/v0.6.0`, and the TypeScript `ts/v0.8.0` release
+implement spec 1.4.0 and stamp that version's schema URL on every resource
+(the specification on `main` is at 1.5.0, unreleased).
 
 ## Quick start (Go)
 
@@ -287,6 +287,8 @@ tested HTTP service.
 ## Installation (TypeScript)
 
 ```sh
+# The 15 existing packages below resolve to 0.7.0 on npm (latest published on npm);
+# for ts/v0.8.0 (all 17 packages), install the tarballs from the ts/v0.8.0 GitHub Release.
 npm install @libo11y/server          # setup, instrumentServe, instrumentFetch
 npm install @libo11y/core            # only for forceEmit, wide records and the core types
 npm install @libo11y/spec            # only for the spec constants or the libo11y bin on its own
@@ -302,8 +304,8 @@ npm install @libo11y/react-native    # React Native apps (preview)
 npm install @libo11y/rum-react-native # RUM for React Native apps (preview)
 npm install @libo11y/rum-expo-router  # Expo Router screen names for React Native RUM (preview)
 npm install --save-dev @libo11y/sourcemaps # uploads source maps to the RUM gateway
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz # Cloudflare Workers and Durable Objects (not on npm yet)
-npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz  # Effect 4 over any platform above (not on npm yet)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz # Cloudflare Workers and Durable Objects (GitHub Release tarball)
+npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz  # Effect 4 over any platform above (GitHub Release tarball)
 ```
 
 The packages release together at one version, and they are built on
@@ -322,11 +324,11 @@ that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
 `@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
 and `@libo11y/effect`, which reports Effect 4 programs through any of the
 platform packages, first ship in `ts/v0.8.0`.
-Fifteen packages are published on npm at `0.8.0`, and all seventeen are
-attached as tarballs to the
+On npm, `0.7.0` is the latest published version for the 15 existing packages.
+`ts/v0.8.0` (all 17 packages, including `@libo11y/workers` and
+`@libo11y/effect`) is distributed as tarballs attached to the
 [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-(including `@libo11y/workers` and `@libo11y/effect`, which install from there
-until their first npm publish).
+(npm publishing for `0.8.0` hit npm/cli#9969).
 
 ## Quick start (TypeScript)
 
@@ -761,18 +763,25 @@ as `go/o11yrum/vX.Y.Z`, listed in
 publishes the `ghcr.io/libo11y/o11yrum-gateway` image with attested
 build provenance.
 
-The TypeScript packages release in lockstep. One `ts/vX.Y.Z` tag publishes
+The 17 TypeScript packages release in lockstep. One `ts/vX.Y.Z` tag publishes
 `@libo11y/spec`, `@libo11y/core`, `@libo11y/server`, `@libo11y/test`,
 `@libo11y/web`, `@libo11y/webext`, `@libo11y/rum`, `@libo11y/rum-react`,
 `@libo11y/rum-tanstack-router`, `@libo11y/rum-connect`,
-`@libo11y/rum-replay`, `@libo11y/react-native` and
-`@libo11y/sourcemaps` to npm at version X.Y.Z, with provenance, through
-npm trusted publishing. The first version on npm is 0.1.1, and
-`@libo11y/web` and `@libo11y/webext` join at 0.2.1. The RUM packages and
-`@libo11y/sourcemaps` first ship in `ts/v0.3.0`, and
-`@libo11y/rum-replay` and `@libo11y/react-native` in `ts/v0.4.0`; all
-seven join npm at `0.4.0`.
-The TypeScript packages implement spec 1.3.0. Each
+`@libo11y/rum-replay`, `@libo11y/react-native`,
+`@libo11y/rum-react-native`, `@libo11y/rum-expo-router`,
+`@libo11y/sourcemaps`, `@libo11y/workers`, and `@libo11y/effect` at version
+X.Y.Z, with npm provenance through npm trusted publishing for packages
+already registered on npm. The first version on npm is `0.1.1`, and
+`@libo11y/web` and `@libo11y/webext` join at `0.2.1`. The RUM packages and
+`@libo11y/sourcemaps` first ship in `ts/v0.3.0`, and `@libo11y/rum-replay`
+and `@libo11y/react-native` in `ts/v0.4.0`; all seven join npm at `0.4.0`.
+`@libo11y/rum-react-native` and `@libo11y/rum-expo-router` first ship in
+`ts/v0.6.0` and join npm there. `@libo11y/workers` and `@libo11y/effect`
+first ship in `ts/v0.8.0`. `0.7.0` is the latest release published on npm for
+the 15 existing packages; `ts/v0.8.0` (all 17 packages) is distributed as
+GitHub Release tarballs due to npm/cli#9969.
+The TypeScript packages on `main` implement spec 1.5.0 (`ts/v0.7.0` and
+`ts/v0.8.0` implement spec 1.4.0). Each
 TypeScript release is listed in [`ts/CHANGELOG.md`](ts/CHANGELOG.md).
 Trusted publishing cannot create a package on npm, so a release leaves a
 package that is new to npm out of npm. The GitHub Release for the tag
@@ -948,7 +957,7 @@ Each language and product versions independently using path-prefixed semver tags
 <!-- generated:begin releases:table -->
 | Family | Latest tag | Spec version | Status |
 |---|---|---|---|
-| `spec` | `spec/v1.4.0` | `1.4.0` | released |
+| `spec` | `spec/v1.5.0` | `1.5.0` | unreleased |
 | `go` | `go/v0.6.0` | `1.4.0` | released |
 | `go/o11yrum` | `go/o11yrum/v0.8.0` | `1.4.0` | released |
 | `ts` | `ts/v0.8.0` | `1.4.0` | released |
@@ -4359,6 +4368,35 @@ globals: extraction and injection behave identically whether or not global
 propagators are installed. The released libraries do not meet this rule
 everywhere yet, and [PARITY.md](PARITY.md) lists where.
 
+### Client propagation and redirect constraints
+
+Client HTTP instrumentation injects propagation headers only when recording is
+active (consent granted, SDK enabled, not killed) and the target URL passes the
+destination and ignore-URL gates, stripping configured propagator headers on
+blocked requests.
+
+Redirect enforcement depends on what the host platform's HTTP stack exposes:
+
+- **Server and edge runtimes** (Go, Node, Bun, Cloudflare Workers, and other
+  non-browser HTTP clients): redirects can be inspected hop by hop (`redirect:
+  "manual"`), re-evaluating destination and ignore-URL gates on every hop and
+  stripping configured propagator headers before following an unapproved or
+  ignored redirect target.
+- **Browsers**: WHATWG Fetch returns an opaque `opaqueredirect` response
+  (`status: 0`, empty `Location`) under `redirect: "manual"`, so browsers cannot
+  inspect redirects hop by hop in JavaScript. RPC clients whose endpoints do not
+  redirect default to `redirect: "error"` (overridable), preventing redirected
+  requests from carrying trace headers past the gate. Generic browser HTTP
+  instrumentation preserves `redirect: "follow"` by default so telemetry never
+  breaks redirecting requests (with opt-in `redirect: "error"`): under
+  `redirect: "follow"`, a permissive-CORS cross-origin redirect target or a
+  same-origin redirect to an ignored URL can still receive headers injected on
+  the initial request.
+- **Bare React Native**: `whatwg-fetch` runs over `XMLHttpRequest` and ignores
+  `redirect` modes (`"manual"` and `"error"` have no effect in JavaScript). As a
+  platform residual, callers must restrict `propagateTo` to trusted,
+  non-redirecting API origins.
+
 ## Three-way reconciliation (logs, traces, metrics)
 
 Every implementation must close the correlation triangle across all three
@@ -4408,6 +4446,131 @@ applications can assert the triangle in their own suites.
   exporter on one signal cannot starve the others), and reports per-signal
   failures in an aggregated, inspectable error. A telemetry library must never be the reason its host
   fails; it must also never silently drop buffered telemetry without saying so.
+
+## ForceFlush
+
+`ForceFlush` exports buffered spans, metrics, and logs on demand without
+shutting the SDK down. Like shutdown, it is bounded by a caller deadline (with
+a sane default), flushes all three signals concurrently under that one deadline
+so a slow or failing exporter on one signal cannot starve the others, never
+panics, and returns an aggregated, inspectable per-signal error when any signal
+fails to flush. In isolate runtimes where concurrent requests cannot share
+in-flight I/O handles across invocations, a flush waits only for the exports it
+initiates itself rather than waiting on exports started by another invocation.
+
+## Short-lived isolates and serverless runtimes
+
+Serverless and isolate runtimes (such as Cloudflare Workers and Durable
+Objects) freeze timers between invocations and can evict an isolate without
+running a shutdown hook. Implementations targeting these runtimes follow four
+rules:
+
+1. **Event-scoped flush**: each completed event's telemetry is flushed within
+   the event's lifetime (for example via `waitUntil`), bounded by a deadline
+   and best effort. Export failures never fail the host event and are reported
+   through structured diagnostics (`o11y.telemetry.dropped` / per-signal export
+   reports).
+2. **Dirty-aware metrics flushing and the batched-metrics exception**: to avoid
+   both eviction loss on low-volume handlers and redundant `/v1/metrics` POSTs
+   on read-only invocations, plain `setup()` defaults to flush-on-change
+   (`metricsFlushIntervalMillis: 0`) for cumulative snapshots, exporting when
+   collected cumulative metrics (or pending exemplars) have changed since the
+   last confirmed export. As an explicit batched-metrics exception, HTTP-wrapped
+   `fetch` handlers (such as `instrument()` with per-request HTTP RED metrics
+   enabled) default to 15 s batching (`metricsFlushIntervalMillis: 15000`,
+   overridable), while `queue` and `scheduled` handlers force changed metrics
+   within the event so mixed workers do not lose queue or cron counts to the
+   `fetch` throttle.
+   - **Warning**: calling plain `setup()` together with `instrumentServe`
+     without setting an explicit `metricsFlushIntervalMillis` flushes changed
+     HTTP metrics on every request, sending one metrics POST per HTTP request.
+   - **Delta temporality and time-varying instruments**: `DELTA` snapshots
+     (under `delta` or `lowmemory` temporality preferences) with data points,
+     as well as observables and time-varying cumulative gauges, change on every
+     collection and export once per event. Because collecting a `DELTA` snapshot
+     drains the accumulator, a failed `DELTA` export cannot be re-collected on a
+     later flush and is reported as dropped.
+3. **Isolate `service.instance.id`**: isolate runtimes reuse the existing
+   specification rules for `service.instance.id` (deriving a random UUIDv4 per
+   isolate when no Kubernetes pod identity is present).
+4. **Cumulative resets across cold starts**: cumulative counters and histograms
+   reset whenever a new isolate starts. Reconciliation across cold starts sums
+   per-instance series (grouped by `service.instance.id`) rather than relying on
+   single-series `increase()` or `rate()` across isolate lifetimes.
+
+## OTLP export guarantees and retry
+
+OTLP/HTTP exporters follow a shared export and retry contract while preserving
+runtime compatibility profiles where host physics differ:
+
+- **Retryable status codes**: HTTP `429`, `502`, `503`, and `504` (plus
+  transient network errors) are retryable across all runtimes. Browser and
+  mobile transports also retry `408` (Request Timeout) and may persist failed
+  batches to an offline queue. Non-retryable `4xx` responses fail immediately.
+- **`Retry-After` handling**: retryable responses carrying a `Retry-After`
+  header (delta-seconds or HTTP-date) adjust the next retry delay according to
+  the runtime's profile (strict RFC 9110 parsing on browser, mobile, and edge
+  transports; upstream-compatible parsing on server transports), bounded by the
+  remaining export deadline.
+- **Bounded backoff with jitter**: retry delays grow exponentially with jitter
+  up to a profile-defined cap and never exceed the caller or export deadline
+  (timers are clamped to safe platform limits such as `2^31 - 1` ms).
+- **Partial-success reporting**: on HTTP `2xx` responses (except fire-and-forget
+  unload/beacon paths), exporters inspect a bounded response body for OTLP
+  `partialSuccess` rejection counts and warn or report rejected items without
+  failing the `2xx` export.
+- **Runtime compatibility profiles**:
+  - *Server (Node / Bun and native server SDKs)*: up to 5 retries after the
+    initial attempt with equal jitter (1 s to 5 s), per-attempt timeout computed
+    before backoff waits, `node:http`/`node:https` mTLS and custom CA support,
+    and abortable in-flight requests and retry waits.
+  - *Browser and mobile*: retries `408`, `429`, `502`, `503`, and `504` with
+    strict RFC 9110 `Retry-After` acting as a floor over full-jitter backoff
+    (on `429`/`503`), consent gating, offline persistence, and `keepalive` /
+    `sendBeacon` unload delivery; default environment reading is limited to
+    endpoint and protocol unless full transport environment options are opted
+    in.
+  - *Short-lived isolates (Workers)*: bounded retry (up to 2 retries / 3 total
+    attempts, 200 ms to 1000 ms equal jitter) strictly capped within the shared
+    export and `waitUntil` flush deadline, failing fast if the next wait or
+    `Retry-After` would exceed the remaining deadline.
+
+## Detached context (Carrier)
+
+When an operation hands off asynchronous work (a database outbox row, a queue
+message, a scheduled job, or a Durable Object alarm), implementations capture a
+self-contained `Carrier` so the later operation can start a new root trace with
+a span link back to the originating operation rather than stretching one trace
+across unbounded delays.
+
+- **Wire format**: a compact URL-encoded query string produced by Go's
+  `url.Values.Encode()` rules (sorted keys `baggage`, `traceparent`,
+  `tracestate`; space encoded as `+`; Go `QueryEscape` unescaped byte set). The
+  zero carrier serializes to `""` (and SQL `NULL`). Every implementation is
+  checked against `conformance/vectors/detached-carrier.json`.
+- **Capture**: serializes the active span context into canonical W3C
+  `traceparent` and `tracestate` directly, independent of the configured
+  propagator. `baggage` is obtained by injecting the context through the
+  configured propagator so the SDK's baggage egress filter applies. Capturing
+  outside a valid span or on an inert/disabled handle yields the zero carrier.
+- **32 KiB bound**: serialized carrier text never exceeds `32768` bytes (32
+  KiB). If encoding exceeds the limit, capture drops `tracestate` first; if the
+  result still exceeds 32 KiB, it drops `baggage` and preserves `traceparent`.
+- **Parsing**: empty text yields the zero carrier. Text longer than 32 KiB,
+  malformed query strings, or missing/invalid `traceparent` values fail with a
+  typed invalid-carrier error. Malformed W3C baggage members are skipped while
+  valid members stay in their original order, capped at the W3C limits of 64
+  members and 8192 bytes (baggage text exceeding 8192 bytes is dropped whole),
+  leaving valid `traceparent` and `tracestate` intact. Parsed carriers are
+  re-canonicalized and re-bounded to 32 KiB.
+- **Linking (`StartLinked`)**: starts a new root span from the caller's context
+  after stripping only the active span (preserving the caller's ambient
+  baggage), merges restored carrier baggage into the caller's baggage with
+  carrier keys replacing matching caller keys, and links the new root span to
+  the carrier's remote span context (or starts an unlinked root span for a zero
+  carrier). Multi-producer batch consumers link to all valid originating
+  carriers in the batch, deduplicated by `(trace_id, span_id)` in first-seen
+  order.
 
 ## Specification and enforcement
 
@@ -4559,8 +4722,8 @@ Two kinds of cross-language conformance exist, and only the first is built.
 
 Shared cases and vectors live under `conformance/` today. They fix the
 outputs every implementation must reproduce exactly: the application
-registry check, the instance ID derivation, the PII token and endpoint
-sanitizing. The registry cases are hand-written, and Go generates the JSON
+registry check, the instance ID derivation, the PII token, endpoint
+sanitizing, and detached carrier encoding and parsing. The registry cases are hand-written, and Go generates the JSON
 vectors. The Go, TypeScript, Zig, Python, C, and Rust suites all test against them.
 
 The OTLP payload corpus is future work. It will run each implementation's
@@ -5190,12 +5353,13 @@ Release milestones for the packages in the table above:
 - `@libo11y/rum-expo-router`, the Expo Router adapter for
   `@libo11y/rum-react-native`, first shipped in `ts/v0.6.0` as a preview.
 
-All shipped browser, extension, replay, source-map, and React Native
+For the shipped browser, extension, replay, source-map, and React Native
 packages (`@libo11y/rum`, `@libo11y/rum-react`, `@libo11y/rum-tanstack-router`,
 `@libo11y/rum-connect`, `@libo11y/sourcemaps`, `@libo11y/rum-replay`,
-`@libo11y/react-native`, `@libo11y/rum-react-native` and
-`@libo11y/rum-expo-router`) are published on npm at `0.8.0` and also
-attached as tarballs to the `ts/v0.8.0` GitHub Release.
+`@libo11y/react-native`, `@libo11y/rum-react-native`, and
+`@libo11y/rum-expo-router`), `0.7.0` is the latest release published on npm;
+`ts/v0.8.0` (all 17 TypeScript packages) is distributed as tarballs attached
+to the `ts/v0.8.0` GitHub Release (due to npm/cli#9969).
 
 ## Data model
 
@@ -5963,7 +6127,7 @@ See section 5 of [SPEC.md](SPEC.md) for sensitivity classes and PII modes.
 
 # The libo11y telemetry specification
 
-Version 1.4.0. Normative keywords (MUST, SHOULD, MAY)
+Version 1.5.0. Normative keywords (MUST, SHOULD, MAY)
 follow RFC 2119.
 
 This document is the human-readable form of the machine registry under
@@ -6506,6 +6670,14 @@ runs, such as an Expo Updates update ID. It is absent when the app runs
 its embedded bundle. Source maps for the update are looked up by
 `service.version` and this ID.
 
+### Durable Objects
+
+Spec 1.5.0 adds `o11y.durable_object.class` (`string`, `public`, `bounded`)
+in `registry.o11y`. It identifies the Cloudflare Durable Object class handling
+or invoked by an operation so RPC, method, and alarm spans can be filtered
+uniformly by class name alongside semconv 1.41.0 RPC attributes
+(`rpc.system.name`, `rpc.method`).
+
 ## 7. Versioning
 
 The specification is versioned independently of the language modules. Each
@@ -6513,11 +6685,11 @@ release stamps one schema URL and pins one semconv version. A stable spec
 item is never renamed or removed without a major version bump.
 
 - **Schema URL.** The URL ends in the bare spec version:
-  `https://schemas.o11y.ing/libo11y/1.4.0` (`spec.SchemaURL` in
+  `https://schemas.o11y.ing/libo11y/1.5.0` (`spec.SchemaURL` in
   Go, `SCHEMA_URL` in TypeScript, `o11y.spec.schema_url` in Zig,
   `O11Y_SCHEMA_URL` in C), stamped on every resource.
 - **Version history.** The manifest lists every spec version in
-  `versions`, currently `[1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0]`. The list starts at
+  `versions`, currently `[1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0]`. The list starts at
   1.0.0, ends at the version in `schema_url`, and ascends.
   `make spec-check` and `make spec-generate` both fail on a history that
   breaks these rules.
@@ -6540,10 +6712,10 @@ item is never renamed or removed without a major version bump.
   `make schema-published` fails unless the schema URL serves the generated
   file byte for byte, and it must pass before the tag is created.
 
-Status: spec 1.4.0 is released. Its schema file is served at its schema
-URL, and the commit is tagged `spec/v1.4.0`. Spec 1.3.0 is tagged
-`spec/v1.3.0`, spec 1.2.0 is tagged `spec/v1.2.0`, spec 1.1.0 is tagged
-`spec/v1.1.0`, and spec 1.0.0 is tagged `spec/v1.0.0` together with
+Status: spec 1.5.0 is not released yet. Spec 1.4.0 is released: its schema
+file is served at its schema URL, and the commit is tagged `spec/v1.4.0`. Spec
+1.3.0 is tagged `spec/v1.3.0`, spec 1.2.0 is tagged `spec/v1.2.0`, spec 1.1.0
+is tagged `spec/v1.1.0`, and spec 1.0.0 is tagged `spec/v1.0.0` together with
 `go/v0.1.0`. The Go modules implement spec 1.4.0 from `go/v0.6.0`. The
 TypeScript packages implement spec 1.4.0 from `ts/v0.7.0` and spec 1.3.0
 from `ts/v0.3.0` to `ts/v0.6.0`, and `ts/v0.2.1` implements spec 1.2.0.
@@ -6641,7 +6813,7 @@ and the same meaning as the spec-check rule.
 
 <!-- source: docs/taxonomy/resource.md -->
 
-# libo11y resource taxonomy (spec 1.4.0)
+# libo11y resource taxonomy (spec 1.5.0)
 
 Generated from `spec/registry`; do not edit. Semconv pin: v1.41.0.
 
@@ -7869,9 +8041,9 @@ with empty values.
   guard and never mutates globals.
 - Semantic conventions are pinned per release (currently v1.41.0), and
   every resource carries the spec schema URL
-  `https://schemas.o11y.ing/libo11y/1.4.0` (`spec.SchemaURL`). The
+  `https://schemas.o11y.ing/libo11y/1.5.0` (`spec.SchemaURL`). The
   repository holds one schema file per spec version under `spec/schemas`,
-  and `spec/schemas/1.4.0` is the current one.
+  and `spec/schemas/1.5.0` is the current one.
 
 See the runnable example in [`examples/httpserver`](examples/httpserver).
 
@@ -10378,12 +10550,13 @@ in `ts/v0.4.0`, and `@libo11y/rum-react-native` and
 never published). `@libo11y/workers` and `@libo11y/effect` first ship in
 `ts/v0.8.0`. `@libo11y/react-native`, `@libo11y/rum-react-native` and
 `@libo11y/rum-expo-router` are previews: their
-APIs can change in a minor release. Fifteen packages are published on npm
-at `0.8.0`, and all seventeen are attached as tarballs to the
+APIs can change in a minor release. On npm, `0.7.0` is the latest published version for the 15 existing packages.
+`ts/v0.8.0` (all 17 packages, including `@libo11y/workers` and
+`@libo11y/effect`) is distributed as tarballs attached to the
 [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
-(including `@libo11y/workers` and `@libo11y/effect`, which install from there
-until their first npm publish).
-Every package implements spec 1.4.0.
+(npm publishing for `0.8.0` hit npm/cli#9969).
+Every package on `main` implements spec 1.5.0 (`ts/v0.7.0` and `ts/v0.8.0`
+implement spec 1.4.0).
 [docs/PARITY.md](../docs/PARITY.md) compares every capability with Go.
 
 ## Install
@@ -13445,7 +13618,7 @@ import { ATTR_OUTCOME, SCHEMA_URL, SENSITIVITY_OF } from "@libo11y/spec";
 
 SENSITIVITY_OF.get("o11y.tenant.id"); // "internal"
 SENSITIVITY_OF.get(ATTR_OUTCOME); // "public", for o11y.outcome
-SCHEMA_URL; // "https://schemas.o11y.ing/libo11y/1.4.0"
+SCHEMA_URL; // "https://schemas.o11y.ing/libo11y/1.5.0"
 ```
 
 ## Application registries

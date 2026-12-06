@@ -42,7 +42,7 @@ type Entry struct {
 // Releases lists the latest released version of each libo11y family.
 func Releases() []Release {
 	return []Release{
-		{Family: "spec", Tag: "spec/v1.4.0", Version: "1.4.0", SpecVersion: "1.4.0", Status: "released"},
+		{Family: "spec", Tag: "spec/v1.5.0", Version: "1.5.0", SpecVersion: "1.5.0", Status: "unreleased"},
 		{Family: "go", Tag: "go/v0.6.0", Version: "0.6.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "go/o11yrum", Tag: "go/o11yrum/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "ts", Tag: "ts/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
