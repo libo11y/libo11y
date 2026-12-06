@@ -284,8 +284,8 @@
       "path": "docs/PARITY.md",
       "title": "Cross-language feature parity",
       "category": "docs",
-      "sha256": "7dea59cad325fa2c4275e5ff9088769611059c945c8a61b02bc80ba8196d3377",
-      "bytes": 139368
+      "sha256": "6183207095159c5cb95ba831accbdb6221d1724cb5c7436e5be325582779a500",
+      "bytes": 140356
     },
     {
       "path": "docs/RUM.md",
@@ -557,8 +557,8 @@
       "path": "ts/packages/workers/README.md",
       "title": "@libo11y/workers",
       "category": "readme",
-      "sha256": "47d4d9a684e9a48eddb07856a752e2c9bf2b945accf0cd588af84682ad93acb3",
-      "bytes": 11912
+      "sha256": "719c0e9c72e597710f205ccd9099abb5b1c81f9b192913e657f20244506df4db",
+      "bytes": 15852
     },
     {
       "path": "zig/README.md",
