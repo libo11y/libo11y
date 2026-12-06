@@ -784,9 +784,10 @@ wrapper; automatically covers sync instruments, observables, global `metrics.get
   1. `const forced = forceMetricsStorage.getStore() === true;`
   2. If `!forced && !this.due()`, return immediately (note: under a throttled `fetch` handler with
      `metricsFlushIntervalMillis > 0`, returning before `collect()` means `DELTA` snapshots,
-     observables, and time-varying gauges also follow the configured batching window and only export
-     once per eligible flush, or once per event when `metricsFlushIntervalMillis: 0` or on a forced
-     `queue`/`scheduled` flush).
+     observables, and time-varying gauges also follow the configured batching window and are only
+     collected once per eligible flush, or once per event when `metricsFlushIntervalMillis: 0` or
+     on a forced `queue`/`scheduled` flush; changing cumulative observables export when their
+     values differ, while unchanged cumulative observables are suppressed).
   3. `const { resourceMetrics } = await this.collect({ timeoutMillis })`. If
      `resourceMetrics.scopeMetrics.length === 0`, return immediately.
   4. `const hasDelta = hasDeltaPoints(resourceMetrics);`
@@ -1161,9 +1162,10 @@ Two focused changes only, requiring zero edits to the parent `go/` module:
      POST per HTTP request, distinguish collection eligibility (throttled `fetch` returns before
      collection) from export eligibility (non-empty `DELTA` snapshots always export on eligible
      collections; `CUMULATIVE` snapshots including observables export only when values or pending
-     exemplars changed), and document that failed `DELTA` exports cannot be re-collected; isolate `service.instance.id` reuses existing rules (random
-     UUIDv4 fallback when no pod identity); cumulative series reset per isolate (reconciliation
-     sums per-instance series rather than relying on `increase()`/`rate()` across cold starts).
+     exemplars changed), and document that failed `DELTA` exports cannot be re-collected; isolate
+     `service.instance.id` reuses existing rules (random UUIDv4 fallback when no pod identity);
+     cumulative series reset per isolate (reconciliation sums per-instance series rather than
+     relying on `increase()`/`rate()` across cold starts).
    - Add section **OTLP export guarantees and retry**: standard retryable status codes,
      `Retry-After`, bounded backoff, partial-success reporting, and documented runtime compatibility
      profiles.

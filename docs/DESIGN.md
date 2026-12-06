@@ -148,7 +148,9 @@ initiates itself rather than waiting on exports started by another invocation.
 Serverless and isolate runtimes (such as Cloudflare Workers and Durable
 Objects) freeze timers between invocations and can evict an isolate without
 running a shutdown hook. Implementations targeting these runtimes follow four
-rules:
+rules (for TypeScript `@libo11y/workers`, the dirty-aware and throttled metrics
+flushing below is the `ts/v0.9.0` target contract; `ts/v0.8.0` flushes on a
+15 s interval without snapshot comparison):
 
 1. **Event-scoped flush**: each completed event's telemetry is flushed within
    the event's lifetime (for example via `waitUntil`), bounded by a deadline
@@ -237,7 +239,8 @@ runtime compatibility profiles where host physics differ:
   - *Short-lived isolates (Workers)*: bounded retry (up to 2 retries / 3 total
     attempts, 200 ms to 1000 ms equal jitter) strictly capped within the shared
     export and `waitUntil` flush deadline, failing fast if the next wait or
-    `Retry-After` would exceed the remaining deadline.
+    `Retry-After` would exceed the remaining deadline (the `ts/v0.9.0` target
+    contract for `@libo11y/workers`; `ts/v0.8.0` sends once without retry).
 
 ## Detached context (Carrier)
 

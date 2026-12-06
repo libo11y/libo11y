@@ -4472,7 +4472,9 @@ initiates itself rather than waiting on exports started by another invocation.
 Serverless and isolate runtimes (such as Cloudflare Workers and Durable
 Objects) freeze timers between invocations and can evict an isolate without
 running a shutdown hook. Implementations targeting these runtimes follow four
-rules:
+rules (for TypeScript `@libo11y/workers`, the dirty-aware and throttled metrics
+flushing below is the `ts/v0.9.0` target contract; `ts/v0.8.0` flushes on a
+15 s interval without snapshot comparison):
 
 1. **Event-scoped flush**: each completed event's telemetry is flushed within
    the event's lifetime (for example via `waitUntil`), bounded by a deadline
@@ -4561,7 +4563,8 @@ runtime compatibility profiles where host physics differ:
   - *Short-lived isolates (Workers)*: bounded retry (up to 2 retries / 3 total
     attempts, 200 ms to 1000 ms equal jitter) strictly capped within the shared
     export and `waitUntil` flush deadline, failing fast if the next wait or
-    `Retry-After` would exceed the remaining deadline.
+    `Retry-After` would exceed the remaining deadline (the `ts/v0.9.0` target
+    contract for `@libo11y/workers`; `ts/v0.8.0` sends once without retry).
 
 ## Detached context (Carrier)
 
@@ -11232,7 +11235,8 @@ npm install @libo11y/effect effect @effect/opentelemetry
 The package first ships in `ts/v0.8.0`. Until its first npm publish,
 install it from the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
 together with the matching `0.8.0` dependency tarballs (and pin them in
-`package.json` `overrides`, alongside your chosen `0.8.0` platform tarball):
+`package.json` `overrides`, because `0.8.0` is not on npm, alongside your
+chosen `0.8.0` platform tarball):
 
 ```sh
 npm install \
@@ -11581,8 +11585,8 @@ over-the-air update running on an older binary gets.
 
 ## Status
 
-A preview. The package first ships in `ts/v0.4.0`, is published on npm at `0.8.0` (and attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)),
+A preview. The package first ships in `ts/v0.4.0`; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0) (`0.7.0` is the latest version on npm),
 and its API can change in a minor release:
 
 ```sh
@@ -11612,10 +11616,10 @@ and 2.x transports.
 
 ## Status
 
-The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.8.0` (also attached as a
-tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0` and releases with `@libo11y/rum` at
+the same version; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 ## Usage
 
@@ -11777,8 +11781,8 @@ in the app directory: groups such as `(tabs)` are left out, a trailing
 ## Status
 
 A preview. The package first ships in `ts/v0.6.0`, with
-`@libo11y/rum-react-native` at the same version. It is published on npm at `0.8.0` (and attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)):
+`@libo11y/rum-react-native` at the same version. `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0) (`0.7.0` is the latest version on npm):
 
 ```sh
 npm install @libo11y/rum-react-native @libo11y/rum-expo-router
@@ -12181,8 +12185,8 @@ every `onPress`, which would put RUM inside every press of the app.
 
 ## Status
 
-A preview. The package first ships in `ts/v0.6.0`, is published on npm at `0.8.0` (and attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)),
+A preview. The package first ships in `ts/v0.6.0`; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0) (`0.7.0` is the latest version on npm),
 and its API can change in a minor release. Errors, taps and the Expo
 Router adapter [`@libo11y/rum-expo-router`](../rum-expo-router) ship with
 it. Native crashes and hangs on iOS and the native app start come with
@@ -12209,10 +12213,10 @@ It needs React 18.3 or 19 as a peer dependency.
 
 ## Status
 
-The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.8.0` (also attached as a
-tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0` and releases with `@libo11y/rum` at
+the same version; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 ## Usage
 
@@ -12305,10 +12309,10 @@ npm install @libo11y/rum @libo11y/rum-replay
 
 ## Status
 
-The package first ships in `ts/v0.4.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.8.0` (also attached as a
-tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.4.0` and releases with `@libo11y/rum` at
+the same version; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 The RUM gateway stores what it uploads from `go/o11yrum/v0.2.0` on, once
 an app enables replay; see
@@ -12527,10 +12531,10 @@ Its tests run against `@tanstack/router-core` 1.171 and
 
 ## Status
 
-The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.8.0` (also attached as a
-tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0` and releases with `@libo11y/rum` at
+the same version; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 ## Usage
 
@@ -12613,9 +12617,9 @@ npm install @libo11y/rum
 
 ## Status
 
-The package first ships in `ts/v0.3.0` and is published on npm at `0.8.0`
-(also attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0`; `0.8.0` is attached as a tarball to
+the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 The package has the core (sessions, consent, sampling, the retention
 buffer and view summaries), the `views()`, `actions()`, `errors()`,
@@ -13476,9 +13480,9 @@ fingerprint. It runs on Bun 1.3.13 and Node 24.
 npm install --save-dev @libo11y/sourcemaps
 ```
 
-The package first ships in `ts/v0.3.0` and is published on npm at `0.8.0`
-(also attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0`; `0.8.0` is attached as a tarball to
+the [`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 The gateway stores each map under the app's `service.name`, the release's
 `service.version`, the over-the-air update ID when there is one, and the

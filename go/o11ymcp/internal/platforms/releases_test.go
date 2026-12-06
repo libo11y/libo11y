@@ -156,8 +156,41 @@ func TestSpecReleaseMatchesManifest(t *testing.T) {
 
 // versionRef matches a version pinned in an install line or note: a Go or npm
 // module query (@v1.2.3 or @1.2.3), a container or Maven tag (:1.2.3), a git
-// ref (#zig/v1.2.3), or an archive name (-v1.2.3.tar.gz / -1.2.3.tgz).
-var versionRef = regexp.MustCompile(`(?:@v?|:|#[a-z/]+/v|-v)(\d+\.\d+\.\d+)`)
+// ref (#zig/v1.2.3), a GitHub Release download tag (/releases/download/ts/v1.2.3),
+// or an archive name (-v1.2.3.tar.gz / -1.2.3.tgz).
+var versionRef = regexp.MustCompile(`(?:@v?|:|#[a-z/]+/v|/releases/download/[a-z/]+/v|-v?)(\d+\.\d+\.\d+)`)
+
+func TestVersionRefMatchesCatalogPins(t *testing.T) {
+	cases := []struct {
+		text string
+		want []string
+	}{
+		{"go get github.com/libo11y/libo11y/go@v0.6.0", []string{"0.6.0"}},
+		{"npm install @libo11y/server@0.7.0", []string{"0.7.0"}},
+		{"ghcr.io/libo11y/o11yrum-gateway:0.8.0", []string{"0.8.0"}},
+		{"zig fetch --save git+https://github.com/libo11y/libo11y#zig/v0.2.0", []string{"0.2.0"}},
+		{"https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz", []string{"0.8.0", "0.8.0"}},
+		{"https://github.com/libo11y/libo11y/releases/download/ts/v0.7.0/libo11y-server-0.7.0.tgz", []string{"0.7.0", "0.7.0"}},
+		{"libo11y-c-v0.1.0.tar.gz", []string{"0.1.0"}},
+		{"Preview; first shipped in ts/v0.4.0 (0.7.0 is the latest on npm)", nil},
+	}
+	for _, tc := range cases {
+		matches := versionRef.FindAllStringSubmatch(tc.text, -1)
+		var got []string
+		for _, m := range matches {
+			got = append(got, m[1])
+		}
+		if len(got) != len(tc.want) {
+			t.Errorf("versionRef(%q) = %v, want %v", tc.text, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("versionRef(%q)[%d] = %q, want %q", tc.text, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
 
 func TestPackagesMatchFamilyRelease(t *testing.T) {
 	ids := map[string]bool{}
