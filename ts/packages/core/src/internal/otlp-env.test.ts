@@ -186,6 +186,24 @@ test("header merging across env and option layers is case-insensitive with overr
     "X-Code": "from-code",
     "X-Sig": "from-signal-opt",
   });
+
+  // __proto__ is stored as an own enumerable property without invoking Object.prototype.__proto__
+  const protoOpt: Record<string, string> = {};
+  Object.defineProperty(protoOpt, "__proto__", {
+    value: "from-opt",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+  const withProto = resolveOtlpSignalConfig(
+    "traces",
+    { headers: protoOpt },
+    { OTEL_EXPORTER_OTLP_HEADERS: "__PROTO__=from-env" },
+    SERVER_PROFILE,
+  );
+  assert.equal(Object.hasOwn(withProto.headers, "__proto__"), true);
+  assert.equal(Object.getOwnPropertyDescriptor(withProto.headers, "__proto__")?.value, "from-opt");
+  assert.deepEqual(Object.entries(withProto.headers), [["__proto__", "from-opt"]]);
 });
 
 test("workers profile uses strict-uint timeout parsing and code options beat env", () => {

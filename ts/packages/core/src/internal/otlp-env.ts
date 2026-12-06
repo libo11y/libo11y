@@ -120,7 +120,7 @@ function setHeaderCaseInsensitive(
   const existing = lowerKeys.get(lower);
   if (existing !== undefined && existing !== key) delete out[existing];
   lowerKeys.set(lower, key);
-  out[key] = value;
+  Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 function mergeHeadersCaseInsensitive(
@@ -293,7 +293,25 @@ function resolveUrl(
     }
   }
 
-  // urlMode === "require-absolute"
+  // urlMode === "require-absolute": validate shared base URL before joining /v1/<signal>
+  const baseCandidate = signalOption ?? sharedOption ?? signalEnv ?? sharedEnv;
+  if (
+    signalOption === undefined &&
+    (sharedOption !== undefined || (signalEnv === undefined && sharedEnv !== undefined))
+  ) {
+    let baseParsed: URL | undefined;
+    try {
+      baseParsed = baseCandidate === undefined ? undefined : new URL(baseCandidate);
+    } catch {
+      baseParsed = undefined;
+    }
+    if (baseParsed === undefined || (baseParsed.protocol !== "http:" && baseParsed.protocol !== "https:")) {
+      throw new O11yError(
+        "INVALID_OPTION",
+        `o11y: OTLP ${signal} endpoint must be an absolute http(s) URL, got ${JSON.stringify(baseCandidate)}`,
+      );
+    }
+  }
   let parsed: URL | undefined;
   try {
     parsed = new URL(raw);
