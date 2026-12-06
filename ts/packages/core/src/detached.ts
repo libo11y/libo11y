@@ -313,8 +313,8 @@ function goUtf8ToString(bytes: Uint8Array): string {
   return out;
 }
 
-// Exact Go net/url.QueryUnescape over UTF-8 bytes. Returns undefined on malformed percent escapes.
-function goQueryUnescape(raw: string): string | undefined {
+// Exact Go net/url.QueryUnescape raw bytes over UTF-8 input. Returns undefined on malformed % escapes.
+function goQueryUnescapeBytes(raw: string): Uint8Array | undefined {
   const bytes: number[] = [];
   const src = utf8Encode(raw);
   for (let i = 0; i < src.length; i++) {
@@ -332,7 +332,7 @@ function goQueryUnescape(raw: string): string | undefined {
       bytes.push(b);
     }
   }
-  return goUtf8ToString(Uint8Array.from(bytes));
+  return Uint8Array.from(bytes);
 }
 
 // Exact Go net/url.PathUnescape + replaceInvalidUTF8Sequences (does not map '+' to space;
@@ -356,19 +356,28 @@ function goPathUnescape(raw: string): string | undefined {
   return goUtf8ToString(Uint8Array.from(bytes));
 }
 
+interface ParsedQueryValue {
+  readonly text: string;
+  readonly rawBytes: number;
+}
+
 // Exact Go net/url.ParseQuery (keeps first value per key for Get semantics, rejects semicolons and bad % escapes).
-function goParseQuery(query: string): Map<string, string> | undefined {
-  const out = new Map<string, string>();
+// Retains raw unescaped byte length so downstream Go byte limits match len(string) before U+FFFD expansion.
+function goParseQuery(query: string): Map<string, ParsedQueryValue> | undefined {
+  const out = new Map<string, ParsedQueryValue>();
   for (const part of query.split("&")) {
     if (part === "") continue;
     if (part.includes(";")) return undefined;
     const eq = part.indexOf("=");
     const rawKey = eq >= 0 ? part.slice(0, eq) : part;
     const rawVal = eq >= 0 ? part.slice(eq + 1) : "";
-    const key = goQueryUnescape(rawKey);
-    const val = goQueryUnescape(rawVal);
-    if (key === undefined || val === undefined) return undefined;
-    if (!out.has(key)) out.set(key, val);
+    const keyBytes = goQueryUnescapeBytes(rawKey);
+    const valBytes = goQueryUnescapeBytes(rawVal);
+    if (keyBytes === undefined || valBytes === undefined) return undefined;
+    const key = goUtf8ToString(keyBytes);
+    if (!out.has(key)) {
+      out.set(key, { text: goUtf8ToString(valBytes), rawBytes: valBytes.byteLength });
+    }
   }
   return out;
 }
@@ -473,6 +482,14 @@ function encodeBaggageValue(decoded: string): string {
   return out;
 }
 
+// Exact Go unicode.IsSpace (used by Go strings.TrimSpace): includes U+0085 (NEL) and excludes U+FEFF (BOM).
+const GO_SPACE_START = /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/;
+const GO_SPACE_END = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/;
+
+function goTrimSpace(value: string): string {
+  return value.replace(GO_SPACE_START, "").replace(GO_SPACE_END, "");
+}
+
 function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined {
   const semi = raw.indexOf(";");
   const keyVal = semi >= 0 ? raw.slice(0, semi) : raw;
@@ -481,8 +498,8 @@ function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined 
   if (eq < 0) return undefined;
   // Match Go v1.47 otel/baggage parseMember: member key/value use strings.TrimSpace, while
   // property fields (parsePropertyFields/skipSpace below) strip HTTP OWS (' ' and '\t') only.
-  const key = keyVal.slice(0, eq).trim();
-  const value = keyVal.slice(eq + 1).trim();
+  const key = goTrimSpace(keyVal.slice(0, eq));
+  const value = goTrimSpace(keyVal.slice(eq + 1));
   if (key === "" || !BAGGAGE_TOKEN.test(key)) return undefined;
   if (!isValidBaggageOctets(value)) return undefined;
 
@@ -544,9 +561,9 @@ interface ParsedBaggageResult {
 
 // Mirrors go.opentelemetry.io/otel/baggage.Parse limits (8192 bytes whole, 64 members, 8192 kept bytes).
 // Stops (breaks) once the 64-member or 8192-byte limit is reached so later duplicates never overwrite.
-function parseW3cBaggage(bag: string): ParsedBaggageResult {
+function parseW3cBaggage(bag: string, rawBytes?: number): ParsedBaggageResult {
   if (bag === "") return { allValid: true, members: new Map(), segments: [] };
-  if (utf8Encode(bag).byteLength > MAX_BAGGAGE_BYTES) {
+  if ((rawBytes ?? utf8Encode(bag).byteLength) > MAX_BAGGAGE_BYTES) {
     return { allValid: false, members: new Map(), segments: [] };
   }
   const rawSegments = bag.split(",");
@@ -593,9 +610,9 @@ function parseW3cBaggage(bag: string): ParsedBaggageResult {
 
 // Matches go/detached.go validBaggage: returns bag unmodified when Parse succeeds without error;
 // otherwise keeps the surviving members in their original order (last duplicate wins).
-function validBaggage(bag: string | undefined): string | undefined {
+function validBaggage(bag: string | undefined, rawBytes?: number): string | undefined {
   if (bag === undefined || bag === "") return undefined;
-  const parsed = parseW3cBaggage(bag);
+  const parsed = parseW3cBaggage(bag, rawBytes);
   if (parsed.allValid) return bag;
   if (parsed.members.size === 0) return undefined;
 
@@ -654,16 +671,17 @@ function parseCarrierInternal(text: string | null | undefined): Carrier | Error 
   if (query === undefined) {
     return invalidCarrierError("malformed query string");
   }
-  const traceparent = query.get(CARRIER_TRACEPARENT);
+  const traceparent = query.get(CARRIER_TRACEPARENT)?.text;
   if (traceparent === undefined || traceparent === "") {
     return invalidCarrierError("no valid traceparent");
   }
-  const tracestate = query.get(CARRIER_TRACESTATE);
+  const tracestate = query.get(CARRIER_TRACESTATE)?.text;
   const sc = carrierSpanContext(makeCarrier(traceparent, tracestate, undefined));
   if (sc === undefined) {
     return invalidCarrierError("no valid traceparent");
   }
-  return newCarrier(sc, validBaggage(query.get(CARRIER_BAGGAGE)));
+  const bagEntry = query.get(CARRIER_BAGGAGE);
+  return newCarrier(sc, validBaggage(bagEntry?.text, bagEntry?.rawBytes));
 }
 
 /**

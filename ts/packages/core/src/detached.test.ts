@@ -557,4 +557,24 @@ test("strict Go traceparent, tracestate, and baggage edge cases match Go byte fo
   assert.equal(capped.baggage?.includes("OVERWRITE"), false);
   const { context: cappedCtx } = startLinkedSpan(undefined, capped, "capped-job");
   assert.equal(propagation.getBaggage(cappedCtx)?.getEntry("k00")?.value, "v00");
+
+  // Go strings.TrimSpace strips U+0085 (NEL) on baggage key/value and does NOT strip U+FEFF (BOM).
+  const nelCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent("\u0085a=1\u0085")}`,
+  );
+  assert.equal(nelCarrier.baggage, "\u0085a=1\u0085");
+  const { context: nelCtx } = startLinkedSpan(undefined, nelCarrier, "nel-job");
+  assert.equal(propagation.getBaggage(nelCtx)?.getEntry("a")?.value, "1");
+
+  const bomCarrier = parseCarrierStrict(
+    `traceparent=00-${T}-${S}-01&baggage=${encodeURIComponent("\uFEFFa=1,b=2")}`,
+  );
+  assert.equal(bomCarrier.baggage, "b=2");
+
+  // Go checks raw query-unescaped byte length (<= 8192) before U+FFFD expansion:
+  // "a=1," (4 bytes) + 8188 raw 0xFF bytes = 8192 raw bytes -> keeps "a=1" instead of rejecting as > 8192.
+  const rawMax = `traceparent=00-${T}-${S}-01&baggage=a%3D1%2C${"%FF".repeat(8188)}`;
+  assert.equal(parseCarrierStrict(rawMax).baggage, "a=1");
+  const rawOver = `traceparent=00-${T}-${S}-01&baggage=a%3D1%2C${"%FF".repeat(8189)}`;
+  assert.equal(parseCarrierStrict(rawOver).baggage, undefined);
 });
