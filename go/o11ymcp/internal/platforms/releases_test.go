@@ -42,6 +42,7 @@ var notReleaseFamilies = map[string]bool{"O11YMCP_RELEASE_VERSION": true}
 var entryFamily = map[string]string{
 	"go":           "go",
 	"ts-server":    "ts",
+	"workers":      "ts",
 	"browser":      "ts",
 	"webext":       "ts",
 	"react-native": "ts",

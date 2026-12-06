@@ -97,7 +97,20 @@ func Catalog() []Entry {
 				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs in package.json overrides; 0.7.0 is the latest on npm"},
 				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarball in package.json overrides; 0.7.0 is the latest on npm"},
 				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz", Notes: "0.7.0 is the latest on npm"},
-				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install --save-dev https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-test-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs (spec, core) in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/effect", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz", Notes: "Effect 4 bridge over @libo11y/server, @libo11y/workers or @libo11y/web; pin matching ts/v0.8.0 tarballs in package.json overrides (not yet on npm)"},
+				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz && npm install --save-dev https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-test-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs (spec, core) in package.json overrides; 0.7.0 is the latest on npm"},
+			},
+		},
+		{
+			ID:       "workers",
+			Name:     "Cloudflare Workers (workerd)",
+			Language: "typescript",
+			Products: []string{"core"},
+			Runtime:  "Cloudflare Workers (workerd) with nodejs_compat",
+			DocPath:  "ts/packages/workers/README.md",
+			Packages: []Package{
+				{Name: "@libo11y/workers", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs (spec, core, server) in package.json overrides; not yet on npm"},
+				{Name: "@libo11y/effect", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz", Notes: "Effect 4 bridge over @libo11y/workers; pin matching ts/v0.8.0 tarballs in package.json overrides (not yet on npm)"},
 			},
 		},
 		{

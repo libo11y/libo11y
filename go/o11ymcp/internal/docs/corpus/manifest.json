@@ -39,8 +39,8 @@
       "path": "agents/skills/libo11y-contributing/references/repo-map.md",
       "title": "Repository Map",
       "category": "skill",
-      "sha256": "81b04693275d186289953e095ebf2c0bee6be1773f119ba9e606ba8b1ac41254",
-      "bytes": 5027
+      "sha256": "2508b77bb2c571172cd5da9fa6efbb7138ff9a22182a2bb4e2f16350ec42dab2",
+      "bytes": 5148
     },
     {
       "path": "agents/skills/libo11y-contributing/references/spec-changes.md",
@@ -60,8 +60,8 @@
       "path": "agents/skills/libo11y/references/concepts.md",
       "title": "libo11y Concepts and Data Model",
       "category": "skill",
-      "sha256": "a42e2bd956b8cb3bdd61558ed0a4c0e9aebe641aa598f487f0a9d2513d1fe4ed",
-      "bytes": 11197
+      "sha256": "651dc892bc4e4a893d0a3ecb0216d03f124dbecd9bb5907f7946a4046e909e58",
+      "bytes": 11318
     },
     {
       "path": "agents/skills/libo11y/references/conventions.md",
