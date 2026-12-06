@@ -13,11 +13,16 @@ export {
   type Telemetry,
   type TelemetryOptions,
 } from "@libo11y/core";
+export {
+  type FetchOptions,
+  instrumentFetch,
+  instrumentServe,
+  OtlpProtobufMetricsSerializer,
+  type ServeOptions,
+  setRoute,
+} from "@libo11y/core/edge";
 export { createContextManager } from "./context.ts";
-export { type FetchOptions, instrumentFetch } from "./fetch.ts";
-export { OtlpProtobufMetricsSerializer } from "./otlp-proto-metrics.ts";
 export { serverPlatform } from "./platform.ts";
 export { loadAppRegistry } from "./registry.ts";
-export { instrumentServe, type ServeOptions, setRoute } from "./serve.ts";
 export { createTelemetry, setup } from "./setup.ts";
 export { type ShutdownOnSignalsOptions, shutdownOnSignals } from "./signals.ts";

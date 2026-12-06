@@ -5,6 +5,20 @@
  */
 
 export type { BatchOptions, ResolvedConfig, SignalRoute } from "./config.ts";
+export {
+  type Carrier,
+  captureContext,
+  carrierSpanContext,
+  isZeroCarrier,
+  linksFromCarriers,
+  MAX_CARRIER_BYTES,
+  parseCarrier,
+  parseCarrierStrict,
+  type StartLinkedSpanOptions,
+  serializeCarrier,
+  startLinkedSpan,
+  ZERO_CARRIER,
+} from "./detached.ts";
 export { O11yError, type O11yErrorCode } from "./errors.ts";
 export {
   type DataPointWithExemplars,

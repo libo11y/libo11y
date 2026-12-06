@@ -14,6 +14,7 @@ import { HrTime } from '@opentelemetry/api';
 import { IExportMetricsServiceResponse } from '@opentelemetry/otlp-transformer';
 import type { IMetricReader } from '@opentelemetry/sdk-metrics';
 import { ISerializer } from '@opentelemetry/otlp-transformer';
+import { Link } from '@opentelemetry/api';
 import { LoggerProvider } from '@opentelemetry/api';
 import type { LogRecordExporter } from '@opentelemetry/sdk-logs';
 import type { LogRecordProcessor } from '@opentelemetry/sdk-logs';
@@ -22,7 +23,10 @@ import { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type { Resource } from '@opentelemetry/resources';
 import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
 import { Sampler } from '@opentelemetry/sdk-trace';
+import { Span } from '@opentelemetry/api';
+import { SpanContext } from '@opentelemetry/api';
 import type { SpanExporter } from '@opentelemetry/sdk-trace';
+import { SpanOptions } from '@opentelemetry/api';
 import type { SpanProcessor } from '@opentelemetry/sdk-trace';
 import { TextMapPropagator } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/api';
@@ -45,6 +49,22 @@ export interface BatchOptions {
     // (undocumented)
     readonly scheduledDelayMillis: number;
 }
+
+// @public
+export function captureContext(telemetry?: Telemetry, ctx?: Context): Carrier;
+
+// @public
+export interface Carrier {
+    // (undocumented)
+    readonly baggage?: string;
+    // (undocumented)
+    readonly traceparent: string;
+    // (undocumented)
+    readonly tracestate?: string;
+}
+
+// @public
+export function carrierSpanContext(carrier: Carrier | null | undefined): SpanContext | undefined;
 
 // @public
 export function createTelemetryWith(options: TelemetryOptions, platform: Platform): Promise<Telemetry>;
@@ -139,9 +159,15 @@ export interface ExporterSet {
 export function forceEmit(ctx?: Context): Context;
 
 // @public
+export function isZeroCarrier(carrier: Carrier | null | undefined): boolean;
+
+// @public
 export interface LifecycleOptions {
     readonly timeoutMillis?: number;
 }
+
+// @public
+export function linksFromCarriers(carriers: Iterable<Carrier | null | undefined>): Link[];
 
 // @public
 export type LogAttributes = {
@@ -174,6 +200,9 @@ export type LogValue = string | number | boolean | bigint | null | undefined | U
 };
 
 // @public
+export const MAX_CARRIER_BYTES: number;
+
+// @public
 export interface MetricBaseline {
     readonly at: HrTime;
     // (undocumented)
@@ -189,7 +218,7 @@ export class O11yError extends Error {
 }
 
 // @public
-export type O11yErrorCode = "ALREADY_SETUP" | "NO_SERVICE_NAME" | "NO_ENVIRONMENT" | "INVALID_ENVIRONMENT" | "PII_HASH_KEY" | "INVALID_APP_REGISTRY" | "CANARY_REJECTED" | "UNSUPPORTED_PROTOCOL" | "UNSUPPORTED_PROPAGATOR" | "INVALID_OPTION" | "EXPORTER";
+export type O11yErrorCode = "ALREADY_SETUP" | "NO_SERVICE_NAME" | "NO_ENVIRONMENT" | "INVALID_ENVIRONMENT" | "PII_HASH_KEY" | "INVALID_APP_REGISTRY" | "CANARY_REJECTED" | "UNSUPPORTED_PROTOCOL" | "UNSUPPORTED_PROPAGATOR" | "INVALID_OPTION" | "INVALID_CARRIER" | "EXPORTER";
 
 // @public
 export interface OtlpAnyValueJson {
@@ -315,6 +344,12 @@ export interface OtlpScopeMetricsJson {
 }
 
 // @public
+export function parseCarrier(text: string | null | undefined): Carrier | undefined;
+
+// @public
+export function parseCarrierStrict(text: string | null | undefined): Carrier;
+
+// @public
 export type PIIMode = "drop" | "hash" | "allow";
 
 // @public
@@ -416,6 +451,9 @@ export interface RuntimeMetrics {
 }
 
 // @public
+export function serializeCarrier(carrier: Carrier | null | undefined): string;
+
+// @public
 export function setupWith(options: TelemetryOptions, platform: Platform): Promise<Telemetry>;
 
 // @public
@@ -440,6 +478,17 @@ export type SignalRoute = "otlp" | "console" | "none" | "injected";
 
 // @public
 export function sinceBaseline(rm: ResourceMetrics, baseline: MetricBaseline): ResourceMetrics | undefined;
+
+// @public
+export function startLinkedSpan(telemetry: Telemetry | undefined, carrier: Carrier | null | undefined, name: string, options?: StartLinkedSpanOptions): {
+    readonly context: Context;
+    readonly span: Span;
+};
+
+// @public
+export interface StartLinkedSpanOptions extends SpanOptions {
+    readonly context?: Context;
+}
 
 // @public
 export function startRecord(ctx?: Context): {
@@ -515,6 +564,9 @@ export interface WideRecord {
     set(attrs: LogAttributes): void;
     snapshot(): LogAttributes;
 }
+
+// @public
+export const ZERO_CARRIER: Carrier;
 
 // (No @packageDocumentation comment for this package)
 

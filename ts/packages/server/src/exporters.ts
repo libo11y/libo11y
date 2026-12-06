@@ -20,6 +20,7 @@ import {
   O11yError,
   OtlpJsonMetricsSerializer,
 } from "@libo11y/core";
+import { OtlpProtobufMetricsSerializer } from "@libo11y/core/edge";
 import { OTLPMetricExporterBase } from "@opentelemetry/exporter-metrics-otlp-http";
 import {
   createOtlpNetworkExportDelegate,
@@ -54,7 +55,6 @@ import {
   type ResourceMetrics,
 } from "@opentelemetry/sdk-metrics";
 import { ConsoleSpanExporter, type ReadableSpan, type SpanExporter } from "@opentelemetry/sdk-trace";
-import { OtlpProtobufMetricsSerializer } from "./otlp-proto-metrics.ts";
 import { type AbortableTransport, createHttpTransport } from "./otlp-transport.ts";
 
 /** The otel.component.type upstream's OTLP HTTP exporters report. */

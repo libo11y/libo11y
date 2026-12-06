@@ -4,41 +4,24 @@
 
 ```ts
 
-import { IExportMetricsServiceResponse } from '@opentelemetry/otlp-transformer';
-import { ISerializer } from '@opentelemetry/otlp-transformer';
-import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
-import { ResourceMetricsWithExemplars } from '@libo11y/core';
-import { Telemetry } from '@libo11y/core';
+import { FetchOptions } from '@libo11y/core/edge';
+import { instrumentFetch } from '@libo11y/core/edge';
+import { instrumentServe } from '@libo11y/core/edge';
+import { OtlpProtobufMetricsSerializer } from '@libo11y/core/edge';
+import { ServeOptions } from '@libo11y/core/edge';
+import { setRoute } from '@libo11y/core/edge';
 
-// @public
-export interface FetchOptions {
-    readonly peerService?: string;
-    readonly propagate?: (url: URL) => boolean;
-    readonly telemetry?: Telemetry;
-}
+export { FetchOptions }
 
-// @public
-export function instrumentFetch(fetchImpl?: typeof fetch, opts?: FetchOptions): typeof fetch;
+export { instrumentFetch }
 
-// @public
-export function instrumentServe<A extends unknown[]>(handler: (req: Request, ...rest: A) => Response | Promise<Response>, opts?: ServeOptions): (req: Request, ...rest: A) => Promise<Response>;
+export { instrumentServe }
 
-// @public
-export const OtlpProtobufMetricsSerializer: ISerializer<ResourceMetrics | ResourceMetricsWithExemplars, IExportMetricsServiceResponse>;
+export { OtlpProtobufMetricsSerializer }
 
-// @public
-export interface ServeOptions {
-    readonly canonicalLine?: boolean;
-    readonly ignorePaths?: readonly string[];
-    readonly publicEndpoint?: boolean;
-    readonly route?: (req: Request) => string | undefined;
-    readonly serverTiming?: boolean;
-    readonly telemetry?: Telemetry;
-    readonly watchBody?: (res: Response) => boolean;
-}
+export { ServeOptions }
 
-// @public
-export function setRoute(route: string): void;
+export { setRoute }
 
 // (No @packageDocumentation comment for this package)
 

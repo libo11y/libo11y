@@ -847,3 +847,35 @@ test("shutdown keeps its deadline with a drain send held open, and reports the t
     release();
   }
 });
+
+test("env reads endpoint and protocol only by default, ignoring headers, compression and timeout", async () => {
+  const { resolveEndpoints } = await import("./transport/endpoints.ts");
+  const h = harness({
+    resolveEndpoints: (opts, hermetic) => resolveEndpoints(opts, hermetic, "https://app.example.com/"),
+  });
+  const web = await setupWithDeps(
+    {
+      ...BASE,
+      hermetic: false,
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://env.example.com",
+        OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+        OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20from-env",
+        OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+        OTEL_EXPORTER_OTLP_TIMEOUT: "1234",
+      },
+    },
+    h.deps,
+    false,
+  );
+  try {
+    assert.equal(h.transportOptions.length, 1);
+    const transportOpts = h.transportOptions[0];
+    assert.equal(transportOpts?.endpoints.traces, "https://env.example.com/v1/traces");
+    assert.equal(transportOpts?.headers, undefined);
+    assert.equal(transportOpts?.compression, undefined);
+    assert.equal(transportOpts?.timeoutMillis, undefined);
+  } finally {
+    await web.shutdown();
+  }
+});

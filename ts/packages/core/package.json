@@ -8,6 +8,8 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./edge": "./src/edge.ts",
+    "./internal": "./src/internal.ts",
     "./testing": "./src/testing.ts"
   },
   "repository": {
@@ -17,8 +19,8 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "api": "api-extractor run --local && api-extractor run --local -c api-extractor.testing.json",
-    "api:check": "api-extractor run && api-extractor run -c api-extractor.testing.json"
+    "api": "api-extractor run --local && api-extractor run --local -c api-extractor.edge.json && api-extractor run --local -c api-extractor.internal.json && api-extractor run --local -c api-extractor.testing.json",
+    "api:check": "api-extractor run && api-extractor run -c api-extractor.edge.json && api-extractor run -c api-extractor.internal.json && api-extractor run -c api-extractor.testing.json"
   },
   "dependencies": {
     "@libo11y/spec": "workspace:*",

@@ -176,8 +176,9 @@ test("endpoints are sanitized", () => {
   const c = resolveConfig(
     {},
     {
-      OTEL_EXPORTER_OTLP_ENDPOINT: "https://user:tok3n@collector.example:4318/v1?api_key=k3y",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "  https://user:tok3n@collector.example:4318/v1?api_key=k3y  ",
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "   ",
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "://bad",
     },
   );

@@ -9,7 +9,6 @@
  * because JSON has no NaN or Infinity: a NaN gauge or an empty exponential histogram's infinite
  * bounds would come back as null.
  */
-import { exemplarsOf, type ResourceMetricsWithExemplars } from "@libo11y/core";
 import { type Attributes, type HrTime, ValueType } from "@opentelemetry/api";
 import {
   type IExportMetricsServiceResponse,
@@ -26,6 +25,7 @@ import {
   type ResourceMetrics,
   type ScopeMetrics,
 } from "@opentelemetry/sdk-metrics";
+import { exemplarsOf, type ResourceMetricsWithExemplars } from "../exemplars.ts";
 
 const VARINT = 0;
 const FIXED64 = 1;

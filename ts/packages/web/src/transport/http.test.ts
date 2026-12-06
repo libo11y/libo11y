@@ -182,6 +182,15 @@ test("Retry-After is parsed for 429 and 503", async () => {
   assert.deepEqual(await t.send(req("{}")), { kind: "retry", reason: "HTTP 429" });
 });
 
+test("Retry-After is ignored for 408, 502 and 504 on web", async () => {
+  for (const status of [408, 502, 504]) {
+    const t = transport({
+      fetch: fakeFetch(new Response("", { status, headers: { "Retry-After": "7" } })),
+    });
+    assert.deepEqual(await t.send(req("{}")), { kind: "retry", reason: `HTTP ${status}` }, String(status));
+  }
+});
+
 test("a network error is a retry", async () => {
   const t = transport({ fetch: fakeFetch(new TypeError("Failed to fetch")) });
   const got = await t.send(req("{}"));

@@ -7,8 +7,7 @@ import { test } from "node:test";
 import { O11yError, type Telemetry } from "@libo11y/core";
 import { context, propagation, type TextMapPropagator, trace } from "@opentelemetry/api";
 import { createContextManager } from "./context.ts";
-import { instrumentFetch } from "./fetch.ts";
-import { instrumentServe } from "./serve.ts";
+import { instrumentFetch, instrumentServe } from "./edge.ts";
 import { createTelemetry, setup } from "./setup.ts";
 import { clearedOtelEnv, withEnv } from "./test-support/env.ts";
 

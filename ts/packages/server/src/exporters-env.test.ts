@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { TLSSocket } from "node:tls";
 import { createTelemetryWith, type SignalReport, type Telemetry } from "@libo11y/core";
+import { DiagLogLevel, diag } from "@opentelemetry/api";
 import { serverPlatform } from "./platform.ts";
 import { generateCertificates, type TestCertificates } from "./test-support/certs.ts";
 import { clearedOtelEnv, withEnv } from "./test-support/env.ts";
@@ -238,5 +239,94 @@ test("TLS control: without the client certificate the collector refuses the conn
     assert.deepEqual(collector.served, []);
   } finally {
     await collector.close();
+  }
+});
+
+test("OTEL_EXPORTER_OTLP_TIMEOUT accepts finite positive floats such as 1000.5", async () => {
+  const seen: string[] = [];
+  const { server, url } = await listen((req, res) => {
+    seen.push(req.url ?? "");
+    req.resume();
+    req.on("end", () => {
+      if (req.url === "/v1/traces") {
+        // Hold traces open past a fractional 50.5 ms timeout so the timeout fires fast.
+        setTimeout(() => {
+          if (!res.destroyed) {
+            res.writeHead(200);
+            res.end();
+          }
+        }, 400).unref();
+        return;
+      }
+      res.writeHead(200);
+      res.end();
+    });
+  });
+  try {
+    const telemetry = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: url,
+      OTEL_EXPORTER_OTLP_TIMEOUT: "1000.5",
+      OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "50.5",
+    });
+    emit(telemetry);
+    const started = Date.now();
+    const report = await telemetry.shutdown({ timeoutMillis: 2000 });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 1500, `fractional timeout should fire quickly, took ${elapsed} ms`);
+    assert.deepEqual(
+      report.errors.map((e) => e.signal),
+      ["traces"],
+      failures(report).join("\n"),
+    );
+    assert.ok(seen.includes("/v1/logs"));
+    assert.ok(seen.includes("/v1/metrics"));
+  } finally {
+    await close(server);
+  }
+});
+
+test("invalid OTEL_EXPORTER_OTLP_*_ENDPOINT warns and falls back to shared env URL or default", async () => {
+  const seen: string[] = [];
+  const { server, url } = await listen((req, res) => {
+    seen.push(req.url ?? "");
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200);
+      res.end();
+    });
+  });
+  const warnings: string[] = [];
+  const diagLogger = Object.fromEntries(
+    (["error", "warn", "info", "debug", "verbose"] as const).map((level) => [
+      level,
+      (...args: unknown[]) => {
+        if (level === "warn") warnings.push(args.join(" "));
+      },
+    ]),
+  ) as unknown as Parameters<typeof diag.setLogger>[0];
+  diag.setLogger(diagLogger, { logLevel: DiagLogLevel.WARN, suppressOverrideMessage: true });
+  try {
+    const fallbackToShared = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: url,
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "not-a-valid-url",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    });
+    fallbackToShared.tracerProvider.getTracer("app").startSpan("s").end();
+    assert.deepEqual(await fallbackToShared.shutdown(), { ok: true, errors: [] });
+    assert.deepEqual(seen, ["/v1/traces"]);
+    assert.ok(warnings.length > 0, "expected diag.warn for invalid per-signal endpoint");
+
+    warnings.length = 0;
+    const fallbackToDefault = await telemetryFor({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "not-a-valid-url",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    });
+    assert.ok(warnings.length > 0, "expected diag.warn for invalid shared endpoint");
+    await fallbackToDefault.shutdown({ timeoutMillis: 50 });
+  } finally {
+    diag.disable();
+    await close(server);
   }
 });

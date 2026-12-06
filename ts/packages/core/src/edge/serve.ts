@@ -1,8 +1,8 @@
 /**
  * instrumentServe: server instrumentation for fetch-style handlers, `(Request) => Response`, as
- * Bun.serve, Hono, Elysia and node:http adapters use. It is the counterpart of Go's
- * o11yhttp.NewHandler: a SERVER span named "<METHOD> <route>", http.server.request.duration with
- * exemplars, and optionally the o11y.request.summary canonical line.
+ * Bun.serve, Hono, Elysia, Cloudflare Workers and node:http adapters use. It is the counterpart of
+ * Go's o11yhttp.NewHandler: a SERVER span named "<METHOD> <route>", http.server.request.duration
+ * with exemplars, and optionally the o11y.request.summary canonical line.
  *
  * For a watched body (HTML and event streams by default), the span, the duration and the summary
  * end when the response body finishes, errors or is cancelled, from a body wrapper that holds the
@@ -10,7 +10,6 @@
  * the active context, because Bun 1.3 loses it inside an async generator body after its first
  * await (oven-sh/bun#24199).
  */
-import { type LogAttributes, startRecord, type Telemetry, type WideRecord } from "@libo11y/core";
 import {
   ATTR_DURATION,
   ATTR_OUTCOME,
@@ -32,6 +31,9 @@ import {
   SpanStatusCode,
   trace,
 } from "@opentelemetry/api";
+import type { LogAttributes } from "../log-values.ts";
+import { startRecord, type WideRecord } from "../record.ts";
+import type { Telemetry } from "../telemetry.ts";
 import { matchesAny } from "./glob.ts";
 import {
   asException,

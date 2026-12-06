@@ -1,0 +1,523 @@
+/**
+ * Detached trace context propagation (Carrier, captureContext, parseCarrier, serializeCarrier,
+ * startLinkedSpan, linksFromCarriers), matching Go's go/detached.go byte for byte.
+ *
+ * A Carrier serializes to a URL-encoded query string ("baggage=...&traceparent=...&tracestate=...")
+ * using Go's url.Values.Encode() byte table so serialized carriers round-trip identically across
+ * Go, TypeScript, Zig, Python, C, Rust, Ruby, Java, and .NET.
+ */
+import {
+  type BaggageEntry,
+  baggageEntryMetadataFromString,
+  type Context,
+  context,
+  isSpanContextValid,
+  type Link,
+  propagation,
+  ROOT_CONTEXT,
+  type Span,
+  type SpanContext,
+  type SpanOptions,
+  type TextMapGetter,
+  type TextMapSetter,
+  trace,
+} from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { invalidCarrierError } from "./errors.ts";
+import type { Telemetry } from "./telemetry.ts";
+import { utf8Decode, utf8Encode } from "./utf8.ts";
+import { VERSION } from "./version.ts";
+import { CORE_SCOPE } from "./violations.ts";
+
+/** Maximum UTF-8 byte length of a serialized Carrier (32 KiB, matching Go maxCarrierText). */
+export const MAX_CARRIER_BYTES: number = 32 * 1024;
+
+const MAX_BAGGAGE_MEMBERS = 64;
+const MAX_BAGGAGE_BYTES = 8192;
+
+const CARRIER_TRACEPARENT = "traceparent";
+const CARRIER_TRACESTATE = "tracestate";
+const CARRIER_BAGGAGE = "baggage";
+
+const W3C_TRACE_PROPAGATOR = new W3CTraceContextPropagator();
+
+const MAP_GETTER: TextMapGetter<Record<string, string>> = {
+  get: (carrier, key) => carrier[key],
+  keys: (carrier) => Object.keys(carrier),
+};
+
+const MAP_SETTER: TextMapSetter<Record<string, string>> = {
+  set: (carrier, key, value) => {
+    carrier[key] = value;
+  },
+};
+
+/**
+ * Captured trace context of one operation for durable handoff (jobs, outbox rows, queues).
+ * An empty `traceparent` represents the zero Carrier (nothing captured).
+ */
+export interface Carrier {
+  readonly traceparent: string;
+  readonly tracestate?: string;
+  readonly baggage?: string;
+}
+
+/** The zero Carrier: nothing captured; serializes to "". */
+export const ZERO_CARRIER: Carrier = Object.freeze({ traceparent: "" });
+
+/** Reports whether carrier holds no captured trace context. */
+export function isZeroCarrier(carrier: Carrier | null | undefined): boolean {
+  return carrier === undefined || carrier === null || carrier.traceparent === "";
+}
+
+/**
+ * Extracts the remote SpanContext from carrier, or undefined for a zero or invalid carrier.
+ */
+export function carrierSpanContext(carrier: Carrier | null | undefined): SpanContext | undefined {
+  if (isZeroCarrier(carrier)) return undefined;
+  const c = carrier as Carrier;
+  const map: Record<string, string> = { [CARRIER_TRACEPARENT]: c.traceparent };
+  if (c.tracestate !== undefined && c.tracestate !== "") map[CARRIER_TRACESTATE] = c.tracestate;
+  const extracted = W3C_TRACE_PROPAGATOR.extract(ROOT_CONTEXT, map, MAP_GETTER);
+  const sc = trace.getSpanContext(extracted);
+  return sc !== undefined && isSpanContextValid(sc) ? sc : undefined;
+}
+
+const UPPER_HEX = "0123456789ABCDEF";
+
+function isGoQueryUnreserved(b: number): boolean {
+  return (
+    (b >= 0x61 && b <= 0x7a) || // a-z
+    (b >= 0x41 && b <= 0x5a) || // A-Z
+    (b >= 0x30 && b <= 0x39) || // 0-9
+    b === 0x2d || // -
+    b === 0x5f || // _
+    b === 0x2e || // .
+    b === 0x7e // ~
+  );
+}
+
+// Exact Go net/url.QueryEscape: space -> '+', unreserved bytes untouched, all other UTF-8 bytes -> %XX.
+function goQueryEscape(value: string): string {
+  const bytes = utf8Encode(value);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i] as number;
+    if (b === 0x20) {
+      out += "+";
+    } else if (isGoQueryUnreserved(b)) {
+      out += String.fromCharCode(b);
+    } else {
+      out += `%${UPPER_HEX[b >> 4]}${UPPER_HEX[b & 0x0f]}`;
+    }
+  }
+  return out;
+}
+
+function hexNibble(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
+  return -1;
+}
+
+// Exact Go net/url.QueryUnescape over UTF-8 bytes. Returns undefined on malformed percent escapes.
+function goQueryUnescape(raw: string): string | undefined {
+  const bytes: number[] = [];
+  const src = utf8Encode(raw);
+  for (let i = 0; i < src.length; i++) {
+    const b = src[i] as number;
+    if (b === 0x2b) {
+      bytes.push(0x20);
+    } else if (b === 0x25) {
+      if (i + 2 >= src.length) return undefined;
+      const hi = hexNibble(src[i + 1] as number);
+      const lo = hexNibble(src[i + 2] as number);
+      if (hi < 0 || lo < 0) return undefined;
+      bytes.push((hi << 4) | lo);
+      i += 2;
+    } else {
+      bytes.push(b);
+    }
+  }
+  return utf8Decode(Uint8Array.from(bytes));
+}
+
+// Exact Go net/url.ParseQuery (keeps first value per key for Get semantics, rejects semicolons and bad % escapes).
+function goParseQuery(query: string): Map<string, string> | undefined {
+  const out = new Map<string, string>();
+  for (const part of query.split("&")) {
+    if (part === "") continue;
+    if (part.includes(";")) return undefined;
+    const eq = part.indexOf("=");
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : "";
+    const key = goQueryUnescape(rawKey);
+    const val = goQueryUnescape(rawVal);
+    if (key === undefined || val === undefined) return undefined;
+    if (!out.has(key)) out.set(key, val);
+  }
+  return out;
+}
+
+/**
+ * Serializes carrier into the family-standard Go url.Values query string (sorted keys:
+ * baggage, traceparent, tracestate). Returns "" for the zero Carrier.
+ */
+export function serializeCarrier(carrier: Carrier | null | undefined): string {
+  if (isZeroCarrier(carrier)) return "";
+  const c = carrier as Carrier;
+  const parts: string[] = [];
+  if (c.baggage !== undefined && c.baggage !== "") {
+    parts.push(`${CARRIER_BAGGAGE}=${goQueryEscape(c.baggage)}`);
+  }
+  parts.push(`${CARRIER_TRACEPARENT}=${goQueryEscape(c.traceparent)}`);
+  if (c.tracestate !== undefined && c.tracestate !== "") {
+    parts.push(`${CARRIER_TRACESTATE}=${goQueryEscape(c.tracestate)}`);
+  }
+  return parts.join("&");
+}
+
+function makeCarrier(
+  traceparent: string,
+  tracestate: string | undefined,
+  baggage: string | undefined,
+): Carrier {
+  return {
+    traceparent,
+    ...(tracestate !== undefined && tracestate !== "" ? { tracestate } : {}),
+    ...(baggage !== undefined && baggage !== "" ? { baggage } : {}),
+  };
+}
+
+// Builds a canonical W3C Carrier from sc and baggage, dropping tracestate then baggage if > 32 KiB.
+function newCarrier(sc: SpanContext, bag: string | undefined): Carrier {
+  const tc: Record<string, string> = {};
+  W3C_TRACE_PROPAGATOR.inject(trace.setSpanContext(ROOT_CONTEXT, sc), tc, MAP_SETTER);
+  const traceparent = tc[CARRIER_TRACEPARENT];
+  if (traceparent === undefined || traceparent === "") return ZERO_CARRIER;
+  let tracestate: string | undefined = tc[CARRIER_TRACESTATE];
+  if (tracestate === "") tracestate = undefined;
+  let baggage: string | undefined = bag === "" ? undefined : bag;
+
+  let carrier = makeCarrier(traceparent, tracestate, baggage);
+  if (serializeCarrier(carrier).length > MAX_CARRIER_BYTES) {
+    tracestate = undefined;
+    carrier = makeCarrier(traceparent, tracestate, baggage);
+  }
+  if (serializeCarrier(carrier).length > MAX_CARRIER_BYTES) {
+    baggage = undefined;
+    carrier = makeCarrier(traceparent, tracestate, baggage);
+  }
+  return carrier;
+}
+
+// RFC 7230 token characters (W3C Baggage key).
+const BAGGAGE_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function isValidBaggageOctets(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    const ok =
+      c === 0x21 ||
+      (c >= 0x23 && c <= 0x2b) ||
+      (c >= 0x2d && c <= 0x3a) ||
+      (c >= 0x3c && c <= 0x5b) ||
+      (c >= 0x5d && c <= 0x7e);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function isUnescapedBaggageOctet(byte: number): boolean {
+  return (
+    byte === 0x21 ||
+    (byte >= 0x23 && byte <= 0x24) ||
+    (byte >= 0x26 && byte <= 0x2b) ||
+    (byte >= 0x2d && byte <= 0x3a) ||
+    (byte >= 0x3c && byte <= 0x5b) ||
+    (byte >= 0x5d && byte <= 0x7e)
+  );
+}
+
+// Re-encodes a decoded baggage value the same way go.opentelemetry.io/otel/baggage Member.String()
+// does so canonical equality and W3C size accounting match Go even when an input percent-encodes
+// unreserved octets (for example, a=%31 matches a=1).
+function canonicalBaggageValue(decoded: string): string {
+  const bytes = utf8Encode(decoded);
+  let out = "";
+  for (const b of bytes) {
+    if (isUnescapedBaggageOctet(b)) {
+      out += String.fromCharCode(b);
+    } else {
+      out += `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
+    }
+  }
+  return out;
+}
+
+interface ParsedBaggageMember {
+  readonly raw: string;
+  readonly key: string;
+  readonly decodedValue: string;
+  readonly metadataRaw: string | undefined;
+  readonly canonical: string;
+  readonly canonicalBytes: number;
+}
+
+function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined {
+  const semi = raw.indexOf(";");
+  const keyVal = semi >= 0 ? raw.slice(0, semi) : raw;
+  const propsRaw = semi >= 0 ? raw.slice(semi + 1) : undefined;
+  const eq = keyVal.indexOf("=");
+  if (eq < 0) return undefined;
+  const key = keyVal.slice(0, eq).trim();
+  const value = keyVal.slice(eq + 1).trim();
+  if (key === "" || !BAGGAGE_TOKEN.test(key)) return undefined;
+  if (!isValidBaggageOctets(value)) return undefined;
+
+  let decodedValue: string;
+  try {
+    decodedValue = decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+
+  let metadataRaw: string | undefined;
+  let canonicalProps = "";
+  if (propsRaw !== undefined) {
+    const propParts = propsRaw.split(";");
+    const cleanProps: string[] = [];
+    for (const p of propParts) {
+      const trimmed = p.trim();
+      if (trimmed === "") return undefined;
+      const peq = trimmed.indexOf("=");
+      if (peq < 0) {
+        if (!BAGGAGE_TOKEN.test(trimmed)) return undefined;
+        cleanProps.push(trimmed);
+      } else {
+        const pk = trimmed.slice(0, peq).trim();
+        const pv = trimmed.slice(peq + 1).trim();
+        if (pk === "" || !BAGGAGE_TOKEN.test(pk)) return undefined;
+        if (!isValidBaggageOctets(pv)) return undefined;
+        cleanProps.push(`${pk}=${pv}`);
+      }
+    }
+    metadataRaw = cleanProps.join(";");
+    canonicalProps = `;${metadataRaw}`;
+  }
+
+  const canonical = `${key}=${canonicalBaggageValue(decodedValue)}${canonicalProps}`;
+  return {
+    raw,
+    key,
+    decodedValue,
+    metadataRaw,
+    canonical,
+    canonicalBytes: utf8Encode(canonical).byteLength,
+  };
+}
+
+interface ParsedBaggageResult {
+  readonly allValid: boolean;
+  readonly members: Map<string, ParsedBaggageMember>;
+  readonly segments: readonly (ParsedBaggageMember | undefined)[];
+}
+
+// Mirrors go.opentelemetry.io/otel/baggage.Parse limits (8192 bytes whole, 64 members, 8192 kept bytes).
+function parseW3cBaggage(bag: string): ParsedBaggageResult {
+  if (bag === "") return { allValid: true, members: new Map(), segments: [] };
+  if (utf8Encode(bag).byteLength > MAX_BAGGAGE_BYTES) {
+    return { allValid: false, members: new Map(), segments: [] };
+  }
+  const rawSegments = bag.split(",");
+  const segments: (ParsedBaggageMember | undefined)[] = [];
+  const members = new Map<string, ParsedBaggageMember>();
+  let allValid = true;
+  let totalBytes = 0;
+
+  for (const raw of rawSegments) {
+    const parsed = parseSingleBaggageMember(raw);
+    segments.push(parsed);
+    if (parsed === undefined) {
+      allValid = false;
+      continue;
+    }
+    const existing = members.get(parsed.key);
+    if (existing !== undefined) {
+      const nextBytes = totalBytes - existing.canonicalBytes + parsed.canonicalBytes;
+      if (nextBytes > MAX_BAGGAGE_BYTES) {
+        allValid = false;
+        continue;
+      }
+      members.set(parsed.key, parsed);
+      totalBytes = nextBytes;
+      continue;
+    }
+    if (members.size >= MAX_BAGGAGE_MEMBERS) {
+      allValid = false;
+      continue;
+    }
+    const added = parsed.canonicalBytes + (members.size > 0 ? 1 : 0);
+    if (totalBytes + added > MAX_BAGGAGE_BYTES) {
+      allValid = false;
+      continue;
+    }
+    members.set(parsed.key, parsed);
+    totalBytes += added;
+  }
+
+  return { allValid, members, segments };
+}
+
+// Matches go/detached.go validBaggage: returns bag unmodified when Parse succeeds without error;
+// otherwise keeps the surviving members in their original order (last duplicate wins).
+function validBaggage(bag: string | undefined): string | undefined {
+  if (bag === undefined || bag === "") return undefined;
+  const parsed = parseW3cBaggage(bag);
+  if (parsed.allValid) return bag;
+  if (parsed.members.size === 0) return undefined;
+
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const seg of parsed.segments) {
+    if (seg === undefined) continue;
+    const winner = parsed.members.get(seg.key);
+    if (winner === undefined || seen.has(seg.key) || winner.canonical !== seg.canonical) continue;
+    seen.add(seg.key);
+    kept.push(seg.raw);
+  }
+  return kept.length === 0 ? undefined : kept.join(",");
+}
+
+function restoreBaggage(ctx: Context, bag: string | undefined): Context {
+  if (bag === undefined || bag === "") return ctx;
+  const parsed = parseW3cBaggage(bag);
+  if (parsed.members.size === 0) return ctx;
+  let merged = propagation.getBaggage(ctx) ?? propagation.createBaggage();
+  for (const member of parsed.members.values()) {
+    const entry: BaggageEntry =
+      member.metadataRaw === undefined
+        ? { value: member.decodedValue }
+        : { value: member.decodedValue, metadata: baggageEntryMetadataFromString(member.metadataRaw) };
+    merged = merged.setEntry(member.key, entry);
+  }
+  return propagation.setBaggage(ctx, merged);
+}
+
+function isTelemetryDisabled(telemetry: Telemetry): boolean {
+  const parts = (telemetry as { parts?: { config?: { sdkDisabled?: unknown } } }).parts;
+  return parts?.config?.sdkDisabled === true;
+}
+
+/**
+ * Captures the active span context and egress-filtered baggage into a Carrier.
+ * Returns ZERO_CARRIER if ctx has no valid SpanContext or telemetry is disabled/inert.
+ *
+ * traceparent and tracestate are always serialized directly via W3CTraceContextPropagator
+ * independent of telemetry.propagator; telemetry.propagator (or the global propagator when
+ * telemetry is omitted) is used solely to extract egress-filtered baggage.
+ */
+export function captureContext(telemetry?: Telemetry, ctx: Context = context.active()): Carrier {
+  if (telemetry !== undefined && isTelemetryDisabled(telemetry)) return ZERO_CARRIER;
+  const sc = trace.getSpanContext(ctx);
+  if (sc === undefined || !isSpanContextValid(sc)) return ZERO_CARRIER;
+  const out: Record<string, string> = {};
+  const prop = telemetry?.propagator ?? propagation;
+  prop.inject(ctx, out, MAP_SETTER);
+  return newCarrier(sc, out[CARRIER_BAGGAGE]);
+}
+
+function parseCarrierInternal(text: string | null | undefined): Carrier | Error {
+  if (text === undefined || text === null || text === "") return ZERO_CARRIER;
+  const byteLength = utf8Encode(text).byteLength;
+  if (byteLength > MAX_CARRIER_BYTES) {
+    return invalidCarrierError(`${byteLength} bytes exceeds the ${MAX_CARRIER_BYTES} byte limit`);
+  }
+  const query = goParseQuery(text);
+  if (query === undefined) {
+    return invalidCarrierError("malformed query string");
+  }
+  const traceparent = query.get(CARRIER_TRACEPARENT);
+  if (traceparent === undefined || traceparent === "") {
+    return invalidCarrierError("no valid traceparent");
+  }
+  const tracestate = query.get(CARRIER_TRACESTATE);
+  const sc = carrierSpanContext(makeCarrier(traceparent, tracestate, undefined));
+  if (sc === undefined) {
+    return invalidCarrierError("no valid traceparent");
+  }
+  return newCarrier(sc, validBaggage(query.get(CARRIER_BAGGAGE)));
+}
+
+/**
+ * Parses serialized Carrier text. Empty/nullish input returns ZERO_CARRIER; invalid input
+ * returns undefined (use parseCarrierStrict to throw O11yError("INVALID_CARRIER")).
+ */
+export function parseCarrier(text: string | null | undefined): Carrier | undefined {
+  const res = parseCarrierInternal(text);
+  return res instanceof Error ? undefined : res;
+}
+
+/**
+ * Parses serialized Carrier text, throwing O11yError("INVALID_CARRIER") on malformed input.
+ * Empty/nullish input returns ZERO_CARRIER.
+ */
+export function parseCarrierStrict(text: string | null | undefined): Carrier {
+  const res = parseCarrierInternal(text);
+  if (res instanceof Error) throw res;
+  return res;
+}
+
+/** Options for {@link startLinkedSpan}. */
+export interface StartLinkedSpanOptions extends SpanOptions {
+  /** Caller context whose ambient baggage is preserved. Defaults to context.active(). */
+  readonly context?: Context;
+}
+
+/**
+ * Starts a new root span linked to carrier's captured SpanContext, preserving the caller's ambient
+ * baggage while merging carrier baggage (carrier keys overwrite matching caller keys).
+ * A zero or undefined carrier starts an unlinked root span.
+ */
+export function startLinkedSpan(
+  telemetry: Telemetry | undefined,
+  carrier: Carrier | null | undefined,
+  name: string,
+  options?: StartLinkedSpanOptions,
+): { readonly context: Context; readonly span: Span } {
+  const { context: callerCtx, links: extraLinks, ...restOptions } = options ?? {};
+  const baseCtx = callerCtx ?? context.active();
+  const withBaggage = restoreBaggage(baseCtx, carrier?.baggage);
+  // Strip only the active span so even a no-op tracer that ignores root: true cannot inherit it.
+  const rootCtx = trace.deleteSpan(withBaggage);
+
+  const sc = carrierSpanContext(carrier);
+  const links: Link[] = [...(sc === undefined ? [] : [{ context: sc }]), ...(extraLinks ?? [])];
+  const spanOptions: SpanOptions = {
+    ...restOptions,
+    root: true,
+    ...(links.length > 0 ? { links } : {}),
+  };
+  const tp = telemetry?.tracerProvider ?? trace.getTracerProvider();
+  const span = tp.getTracer(CORE_SCOPE, VERSION).startSpan(name, spanOptions, rootCtx);
+  return { context: trace.setSpan(rootCtx, span), span };
+}
+
+/**
+ * Extracts valid SpanContexts from carriers as OpenTelemetry Links, deduplicated by
+ * `${traceId}:${spanId}` in first-seen order.
+ */
+export function linksFromCarriers(carriers: Iterable<Carrier | null | undefined>): Link[] {
+  const links: Link[] = [];
+  const seen = new Set<string>();
+  for (const carrier of carriers) {
+    const sc = carrierSpanContext(carrier);
+    if (sc === undefined) continue;
+    const key = `${sc.traceId}:${sc.spanId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    links.push({ context: sc });
+  }
+  return links;
+}

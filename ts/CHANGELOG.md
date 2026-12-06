@@ -15,6 +15,34 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 - `@libo11y/spec`: spec 1.5.0 (`SCHEMA_URL` `https://schemas.o11y.ing/libo11y/1.5.0`,
   `SPEC_VERSION` `1.5.0`), adding `ATTR_DURABLE_OBJECT_CLASS` (`o11y.durable_object.class`).
+- `@libo11y/core`: detached context propagation (`Carrier`, `ZERO_CARRIER`,
+  `MAX_CARRIER_BYTES`, `isZeroCarrier`, `carrierSpanContext`, `captureContext`,
+  `serializeCarrier`, `parseCarrier`, `parseCarrierStrict`, `startLinkedSpan`,
+  `linksFromCarriers`, and `O11yErrorCode` `"INVALID_CARRIER"`), matching Go's
+  `go/detached.go` byte for byte against `conformance/vectors/detached-carrier.json`.
+- `@libo11y/core/edge`: new public subpath hosting edge-safe HTTP instrumentation
+  (`instrumentServe`, `instrumentFetch`, `setRoute`, preserving the `"@libo11y/server"`
+  wire scope and lockstep version), `OtlpProtobufMetricsSerializer`, and single-owner
+  Cloudflare Workers, Durable Object, alarm, scheduled, and Queues span-convention
+  builders and byte-aware queue carrier codec (`durableObjectSpanSpec`,
+  `durableObjectEnrichAttributes`, `alarmSpanSpec`, `scheduledSpanSpec`,
+  `queueBatchSpanSpec`, `attachQueueCarrier`, `extractQueueCarrier`,
+  `batchQueueMessages`, `DEFAULT_CARRIER_FIELD`, `DEFAULT_QUEUE_MESSAGE_MAX_BYTES`,
+  `DEFAULT_QUEUE_BATCH_MAX_BYTES`).
+- `@libo11y/core/internal`: new internal subpath hosting shared OTLP configuration,
+  retry/backoff, partial-success response inspection, Web `CompressionStream` gzip,
+  React-Native-safe `AbortSignal` helpers, and the `PROPAGATION_SYMBOL` metadata hook.
+
+### Changed
+
+- `@libo11y/server/edge` now re-exports `instrumentServe`, `instrumentFetch`, `setRoute`,
+  and `OtlpProtobufMetricsSerializer` directly from `@libo11y/core/edge` with full
+  0.7.0 and 0.8.0 source and wire compatibility.
+
+### Fixed
+
+- `@libo11y/core`: trim whitespace before checking whether `OTEL_EXPORTER_OTLP_*_ENDPOINT`
+  is blank in `resolveConfig`.
 
 ## [0.8.0] - 2026-12-05
 
