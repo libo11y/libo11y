@@ -261,15 +261,16 @@ export const checked: readonly unknown[] = [
   layerOptions,
 ];
 TS
-	# A server consumer has its runtime's types, which declare fetch, Request, Response and URL.
-	# The workspace's pinned @types/node stands in for them.
+	# A server consumer has its runtime's types, which declare fetch, Request, Response, URL
+	# and globalThis.Transferable (referenced by Effect 4's RpcClient declarations). Keep
+	# skipLibCheck off so every @libo11y/* declaration is still checked strictly.
 	cat >tsconfig.json <<JSON
 {
   "compilerOptions": {
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "target": "es2023",
-    "lib": ["es2023"],
+    "lib": ["es2023", "dom"],
     "strict": true,
     "noEmit": true,
     "typeRoots": ["$ts/node_modules/@types"],

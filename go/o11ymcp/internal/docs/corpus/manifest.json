@@ -284,8 +284,8 @@
       "path": "docs/PARITY.md",
       "title": "Cross-language feature parity",
       "category": "docs",
-      "sha256": "6183207095159c5cb95ba831accbdb6221d1724cb5c7436e5be325582779a500",
-      "bytes": 140356
+      "sha256": "a853fd51e25928bd0990fa294a125ed20644b1d95a506780fbb533f97968512d",
+      "bytes": 140971
     },
     {
       "path": "docs/RUM.md",
@@ -473,8 +473,8 @@
       "path": "ts/packages/rum-expo-router/README.md",
       "title": "@libo11y/rum-expo-router",
       "category": "readme",
-      "sha256": "bca61ced382d8490b63087bbbac71a4f09050f29592d9ad8f82498a8d723f61c",
-      "bytes": 4686
+      "sha256": "a943fc97f78a92abadbeff01436868214b977fe16bd3b0567df012c10437f81e",
+      "bytes": 7504
     },
     {
       "path": "ts/packages/rum-react-native/README.md",
