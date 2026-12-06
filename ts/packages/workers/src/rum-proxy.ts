@@ -64,7 +64,9 @@ function normalizePrefix(prefix: string | undefined): string {
   const trimmed = (prefix ?? DEFAULT_RUM_PROXY_PREFIX).trim();
   if (trimmed === "" || trimmed === "/") return "/";
   const withLead = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withLead.replace(/\/+$/, "") || "/";
+  let end = withLead.length;
+  while (end > 1 && withLead.charCodeAt(end - 1) === 0x2f) end--;
+  return withLead.slice(0, end);
 }
 
 function validCountryCode(raw: unknown): string | undefined {
