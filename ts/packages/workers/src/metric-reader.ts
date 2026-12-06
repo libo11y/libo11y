@@ -147,7 +147,8 @@ export class FlushMetricReader extends MetricReader {
   private readonly timeoutMillis: number;
   private readonly now: () => number;
   private last: number | undefined;
-  private collecting = false;
+  private collectingSince: number | undefined;
+  private collectingToken = 0;
   private lastExportedKey: string | undefined;
   private latestDispatchedKey: string | undefined;
   private lastSuccessSeq = 0;
@@ -179,10 +180,23 @@ export class FlushMetricReader extends MetricReader {
     return elapsed < 0 || elapsed >= this.intervalMillis;
   }
 
+  private isCollecting(): boolean {
+    if (this.collectingSince === undefined) return false;
+    const elapsed = this.now() - this.collectingSince;
+    const windowMillis = this.timeoutMillis > 0 ? this.timeoutMillis : this.intervalMillis;
+    // Match due(): a backwards clock or elapsed >= windowMillis releases a stale guard
+    // left behind if workerd cancelled an earlier invocation before finally ran.
+    if (elapsed < 0 || elapsed >= windowMillis) {
+      this.collectingSince = undefined;
+      return false;
+    }
+    return true;
+  }
+
   protected override async onForceFlush(): Promise<void> {
     const forced = activeFlushContext()?.forceMetrics === true;
     const reserve = !forced && this.intervalMillis > 0;
-    if (reserve && (this.collecting || !this.due())) return;
+    if (reserve && (this.isCollecting() || !this.due())) return;
     const dispatched = await this.run(reserve);
     if (dispatched) await this.exporter.forceFlush();
   }
@@ -200,10 +214,13 @@ export class FlushMetricReader extends MetricReader {
   // in flight always dispatch.
   private async run(reserveCollection: boolean): Promise<boolean> {
     let dispatched = false;
-    if (reserveCollection) this.collecting = true;
+    let myToken = 0;
+    if (reserveCollection) {
+      myToken = ++this.collectingToken;
+      this.collectingSince = this.now();
+    }
     try {
       let resourceMetrics: ResourceMetrics;
-      let hasDelta: boolean;
       let key: string;
       let trackCumulative: boolean;
       let seq: number;
@@ -212,7 +229,7 @@ export class FlushMetricReader extends MetricReader {
         resourceMetrics = collected.resourceMetrics;
         if (!hasAnyDataPoints(resourceMetrics)) return false;
 
-        hasDelta = hasDeltaPoints(resourceMetrics);
+        const hasDelta = hasDeltaPoints(resourceMetrics);
         key = fingerprintCumulative(resourceMetrics);
         const hasExemplars =
           this.exemplars !== undefined && hasPendingExemplars(this.exemplars, resourceMetrics);
@@ -235,7 +252,9 @@ export class FlushMetricReader extends MetricReader {
         this.last = this.now();
         dispatched = true;
       } finally {
-        if (reserveCollection) this.collecting = false;
+        if (reserveCollection && this.collectingToken === myToken) {
+          this.collectingSince = undefined;
+        }
       }
 
       let result: ExportResult;

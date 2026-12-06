@@ -124,7 +124,7 @@ test("a flush exports at most once per interval, and every export is cumulative"
   assert.equal(exporter.shutdowns, 1);
 });
 
-test("concurrent non-forced flushes with interval > 0 reserve the window before collect() and export once", async () => {
+test("concurrent non-forced flushes with interval > 0 guard concurrent collection and export once", async () => {
   const now = 1_000_000;
   let collects = 0;
   const exporter = recordingExporter();
@@ -181,6 +181,49 @@ test("empty or unchanged collection does not consume the export interval", async
   counter.add(1);
   await provider.forceFlush();
   assert.equal(exporter.exported.length, 2);
+
+  await provider.shutdown();
+});
+
+test("abandoned collect() guard expires after timeoutMillis so subsequent non-forced flushes recover", async () => {
+  let now = 1_000_000;
+  let calls = 0;
+  const exporter = recordingExporter();
+  const reader = new FlushMetricReader({
+    exporter,
+    intervalMillis: 15_000,
+    timeoutMillis: 1_000,
+    now: () => now,
+  });
+  const origCollect = reader.collect.bind(reader);
+  reader.collect = (opts) => {
+    calls++;
+    if (calls === 1) {
+      // Simulate workerd cancelling an invocation whose observable callback never settles.
+      return new Promise(() => {});
+    }
+    return origCollect(opts);
+  };
+  const provider = new MeterProvider({ readers: [reader] });
+  const counter = provider.getMeter("t").createCounter("abandoned");
+  counter.add(1);
+
+  // Start an abandoned flush; do not await it.
+  void provider.forceFlush();
+  assert.equal(calls, 1);
+
+  // Inside timeoutMillis, a concurrent non-forced flush is skipped by the guard.
+  now += 500;
+  await provider.forceFlush();
+  assert.equal(calls, 1);
+  assert.equal(exporter.exported.length, 0);
+
+  // Once timeoutMillis elapses, the stale guard expires and the next non-forced flush exports.
+  now += 500;
+  await provider.forceFlush();
+  assert.equal(calls, 2);
+  assert.equal(exporter.exported.length, 1);
+  assert.equal(sumOf(exporter.exported[0] as ResourceMetrics), 1);
 
   await provider.shutdown();
 });
