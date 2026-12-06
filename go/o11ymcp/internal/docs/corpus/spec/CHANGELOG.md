@@ -8,6 +8,14 @@ at its schema URL.
 
 ## [Unreleased]
 
+Spec 1.5.0. Its schema URL is `https://schemas.o11y.ing/libo11y/1.5.0`.
+
+### Added
+
+- `o11y.durable_object.class` (`string`, `public`, `bounded`) in
+  `registry.o11y`, identifying the Cloudflare Durable Object class handling
+  or invoked by an operation across RPC, method, and alarm spans.
+
 ## [1.4.0] - 2026-12-03
 
 Tagged `spec/v1.4.0`. Its schema file is served at

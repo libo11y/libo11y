@@ -177,3 +177,14 @@ func TestNativeErrorAttributesMinted(t *testing.T) {
 		t.Errorf("crash and hang sources = %q, %q", spec.RUMErrorSourceCrash, spec.RUMErrorSourceHang)
 	}
 }
+
+// TestDurableObjectClassAttributeMinted pins the spec 1.5.0 Durable Object
+// class attribute.
+func TestDurableObjectClassAttributeMinted(t *testing.T) {
+	if spec.DurableObjectClassKey != "o11y.durable_object.class" {
+		t.Errorf("DurableObjectClassKey = %q, want o11y.durable_object.class", spec.DurableObjectClassKey)
+	}
+	if kv := spec.DurableObjectClass("ChannelObject"); kv.Key != "o11y.durable_object.class" || kv.Value.AsString() != "ChannelObject" {
+		t.Errorf("DurableObjectClass = %v, want o11y.durable_object.class=ChannelObject", kv)
+	}
+}

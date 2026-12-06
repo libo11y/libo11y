@@ -136,6 +136,48 @@ lowercases only the scheme and escapes the path, and it normalizes nothing
 else. A WHATWG `URL` parser would lowercase the host, drop default ports,
 resolve dot segments and apply IDNA, so a port must not use one.
 
+### `detached-carrier.json`
+
+Encoding and parsing for the detached context `Carrier` (`go/detached.go` and
+the "Detached context (Carrier)" section of [DESIGN.md](../docs/DESIGN.md)).
+The file has three fields:
+- `max_bytes` is the serialized byte bound (`32768`, 32 KiB).
+- `encode_cases` pins encoding from `(trace_id, span_id, trace_flags,
+  tracestate, baggage)` to `want_text`, `want_zero`, `want_traceparent`,
+  `want_tracestate`, and `want_baggage`. An empty `trace_id` represents the
+  zero carrier (`want_text: ""`).
+- `parse_cases` pins parsing raw carrier text `in` to `want_error`,
+  `want_zero`, `want_text` (the re-canonicalized serialized form),
+  `want_traceparent`, `want_tracestate`, `want_baggage`, `want_trace_id`,
+  `want_span_id`, and `want_trace_flags`.
+
+The rules the cases pin down:
+- Serialized text uses Go's `url.Values.Encode()`: keys sorted (`baggage`,
+  `traceparent`, `tracestate`), space encoded as `+`, and Go's `QueryEscape`
+  character table (`-`, `_`, `.`, `~` unescaped; `!`, `'`, `(`, `)`, `*`,
+  `=`, `,` percent-encoded with uppercase hex). JavaScript's
+  `encodeURIComponent` and `URLSearchParams` differ on `!`, `'`, `(`, `)`,
+  and `*`, so a port must not use them directly.
+- When serialized text exceeds `32768` bytes, encoding drops `tracestate`
+  first (keeping `baggage`), and drops `baggage` if the text still exceeds
+  `32768` bytes (keeping `traceparent`).
+- Parsing accepts empty input as the zero carrier, and rejects input longer
+  than `32768` bytes, malformed query strings, and missing or invalid
+  `traceparent` values.
+- When `baggage` parses cleanly under W3C baggage rules, parsing preserves the
+  original `baggage` text verbatim (including clean duplicate keys such as
+  `a=1,a=2`). When W3C baggage parsing reports an error (for example a
+  malformed member or a member/size limit breach), the recovery path walks the
+  raw comma-separated segments left to right, skipping malformed members and
+  keeping the first raw segment whose canonical member equals the W3C parsed
+  winner for its key (at most once per key, in the order those winning segments
+  first appeared; for example `a=1,b=2,a=%31,===` recovers `a=1,b=2`), stops at
+  64 members, and drops baggage over 8192 bytes whole while keeping valid
+  `traceparent` and `tracestate`.
+- Parsing re-canonicalizes the surviving `traceparent`, `tracestate`, and
+  query encoding and re-applies the 32 KiB bound using the same drop order as
+  encoding (`tracestate` first, then `baggage`).
+
 ### `rum-view-summary-metrics.json`
 
 The metrics the RUM gateway derives from `o11y.rum.view.summary` events,

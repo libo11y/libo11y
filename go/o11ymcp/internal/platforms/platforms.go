@@ -24,7 +24,7 @@ type Package struct {
 	Version     string `json:"version"`
 	SpecVersion string `json:"spec_version"`
 	Install     string `json:"install"`
-	Registry    string `json:"registry,omitempty"` // go, npm, crates.io, pypi, rubygems, nuget, maven, git, ghcr
+	Registry    string `json:"registry,omitempty"` // go, npm, crates.io, pypi, rubygems, nuget, maven, git, ghcr, github-release
 	Notes       string `json:"notes,omitempty"`
 }
 
@@ -39,10 +39,11 @@ type Entry struct {
 	Packages []Package `json:"packages"`
 }
 
-// Releases lists the latest released version of each libo11y family.
+// Releases lists the latest version of each libo11y family (including
+// unreleased spec bumps staged on main before tagging).
 func Releases() []Release {
 	return []Release{
-		{Family: "spec", Tag: "spec/v1.4.0", Version: "1.4.0", SpecVersion: "1.4.0", Status: "released"},
+		{Family: "spec", Tag: "spec/v1.5.0", Version: "1.5.0", SpecVersion: "1.5.0", Status: "unreleased"},
 		{Family: "go", Tag: "go/v0.6.0", Version: "0.6.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "go/o11yrum", Tag: "go/o11yrum/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
 		{Family: "ts", Tag: "ts/v0.8.0", Version: "0.8.0", SpecVersion: "1.4.0", Status: "released"},
@@ -93,10 +94,23 @@ func Catalog() []Entry {
 			Runtime:  "Bun 1.3.13, Node 24",
 			DocPath:  "ts/packages/server/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/server"},
-				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/core"},
-				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/spec"},
-				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/test"},
+				{Name: "@libo11y/server", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/core", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarball in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/spec", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz", Notes: "0.7.0 is the latest on npm"},
+				{Name: "@libo11y/effect", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz", Notes: "Effect 4 bridge over @libo11y/server, @libo11y/workers or @libo11y/web; pin matching ts/v0.8.0 tarballs in package.json overrides (not yet on npm)"},
+				{Name: "@libo11y/test", Product: "test", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz && npm install --save-dev https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-test-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs (spec, core) in package.json overrides; 0.7.0 is the latest on npm"},
+			},
+		},
+		{
+			ID:       "workers",
+			Name:     "Cloudflare Workers (workerd)",
+			Language: "typescript",
+			Products: []string{"core"},
+			Runtime:  "Cloudflare Workers (workerd) with nodejs_compat",
+			DocPath:  "ts/packages/workers/README.md",
+			Packages: []Package{
+				{Name: "@libo11y/workers", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-server-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-workers-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs (spec, core, server) in package.json overrides; not yet on npm"},
+				{Name: "@libo11y/effect", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-effect-0.8.0.tgz", Notes: "Effect 4 bridge over @libo11y/workers; pin matching ts/v0.8.0 tarballs in package.json overrides (not yet on npm)"},
 			},
 		},
 		{
@@ -107,13 +121,13 @@ func Catalog() []Entry {
 			Runtime:  "Modern browsers",
 			DocPath:  "ts/packages/rum/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/web", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/web"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum"},
-				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react", Notes: "React error boundary and hooks"},
-				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-tanstack-router", Notes: "TanStack Router view tracking"},
-				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-connect", Notes: "Connect RPC request naming"},
-				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-replay", Notes: "Session replay collector over rrweb"},
-				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install --save-dev @libo11y/sourcemaps", Notes: "Build-time source map uploader CLI and library"},
+				{Name: "@libo11y/web", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/rum-react", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-react-0.8.0.tgz", Notes: "React error boundary and hooks; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/rum-tanstack-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-tanstack-router-0.8.0.tgz", Notes: "TanStack Router view tracking; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/rum-connect", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-connect-0.8.0.tgz", Notes: "Connect RPC request naming; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/rum-replay", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-replay-0.8.0.tgz", Notes: "Session replay collector over rrweb; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/sourcemaps", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install --save-dev https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-sourcemaps-0.8.0.tgz", Notes: "Build-time source map uploader CLI and library; 0.7.0 is the latest on npm"},
 			},
 		},
 		{
@@ -124,8 +138,8 @@ func Catalog() []Entry {
 			Runtime:  "Chrome / Chromium MV3",
 			DocPath:  "ts/packages/webext/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/webext", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/webext"},
-				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum", Notes: "Pairs with @libo11y/webext for extension pages"},
+				{Name: "@libo11y/webext", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz", Notes: "Pin matching ts/v0.8.0 dependency tarballs in package.json overrides; 0.7.0 is the latest on npm"},
+				{Name: "@libo11y/rum", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz", Notes: "Pairs with @libo11y/webext for extension pages; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
 			},
 		},
 		{
@@ -136,9 +150,9 @@ func Catalog() []Entry {
 			Runtime:  "React Native / Expo (Hermes)",
 			DocPath:  "ts/packages/react-native/README.md",
 			Packages: []Package{
-				{Name: "@libo11y/react-native", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/react-native", Notes: "Preview; first shipped in ts/v0.4.0"},
-				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-react-native", Notes: "Preview; pairs with @libo11y/react-native"},
-				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "npm", Install: "npm install @libo11y/rum-expo-router", Notes: "Expo Router screen naming for @libo11y/rum-react-native"},
+				{Name: "@libo11y/react-native", Product: "core", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-react-native-0.8.0.tgz", Notes: "Preview; first shipped in ts/v0.4.0; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/rum-react-native", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-react-native-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-react-native-0.8.0.tgz", Notes: "Preview; pairs with @libo11y/react-native; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
+				{Name: "@libo11y/rum-expo-router", Product: "rum", Version: "0.8.0", SpecVersion: "1.4.0", Registry: "github-release", Install: "npm install https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-spec-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-core-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-web-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-webext-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-react-native-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-react-native-0.8.0.tgz https://github.com/libo11y/libo11y/releases/download/ts/v0.8.0/libo11y-rum-expo-router-0.8.0.tgz", Notes: "Expo Router screen naming for @libo11y/rum-react-native; pin matching ts/v0.8.0 tarballs in package.json overrides (0.7.0 is the latest on npm)"},
 			},
 		},
 		{

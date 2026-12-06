@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/libo11y/libo11y/go/o11ymcp/internal/docs"
@@ -39,6 +40,14 @@ func TestCorpusLoadsAndSearches(t *testing.T) {
 	}
 	if len(changes.Changelog) != 1 || changes.Changelog[0].Version != "1.3.0" {
 		t.Fatalf("missing changelog section for 1.3.0: %+v", changes.Changelog)
+	}
+
+	latest, err := c.SpecChanges("", "")
+	if err != nil {
+		t.Fatalf("SpecChanges(default): %v", err)
+	}
+	if len(latest.Changelog) == 0 || !strings.Contains(latest.Changelog[len(latest.Changelog)-1].Summary, "o11y.durable_object.class") {
+		t.Fatalf("default SpecChanges(%s -> %s) missing 1.5.0 changelog entry: %+v", latest.From, latest.To, latest.Changelog)
 	}
 }
 

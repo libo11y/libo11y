@@ -5,11 +5,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // updateVectors rewrites the committed vectors instead of checking them:
@@ -202,6 +206,295 @@ func TestVectorsEndpointSanitize(t *testing.T) {
 		cases[i] = endpointCase{in, sanitizeEndpoint(in)}
 	}
 	checkVector(t, "endpoint-sanitize.json", cases)
+}
+
+func TestVectorsDetachedCarrier(t *testing.T) {
+	type encodeCase struct {
+		Name            string `json:"name"`
+		TraceID         string `json:"trace_id"`
+		SpanID          string `json:"span_id"`
+		TraceFlags      int    `json:"trace_flags"`
+		Tracestate      string `json:"tracestate"`
+		Baggage         string `json:"baggage"`
+		WantText        string `json:"want_text"`
+		WantZero        bool   `json:"want_zero"`
+		WantTraceparent string `json:"want_traceparent"`
+		WantTracestate  string `json:"want_tracestate"`
+		WantBaggage     string `json:"want_baggage"`
+	}
+	type parseCase struct {
+		Name            string `json:"name"`
+		In              string `json:"in"`
+		WantError       bool   `json:"want_error"`
+		WantZero        bool   `json:"want_zero"`
+		WantText        string `json:"want_text"`
+		WantTraceparent string `json:"want_traceparent"`
+		WantTracestate  string `json:"want_tracestate"`
+		WantBaggage     string `json:"want_baggage"`
+		WantTraceID     string `json:"want_trace_id"`
+		WantSpanID      string `json:"want_span_id"`
+		WantTraceFlags  int    `json:"want_trace_flags"`
+	}
+
+	const (
+		sampleTraceID = "0af7651916cd43dd8448eb211c80319c"
+		sampleSpanID  = "b7ad6b7169203331"
+		sampleTP      = "00-" + sampleTraceID + "-" + sampleSpanID + "-01"
+	)
+
+	makeSpanContext := func(traceIDHex, spanIDHex string, flags int, tsRaw string) trace.SpanContext {
+		t.Helper()
+		tid, err := trace.TraceIDFromHex(traceIDHex)
+		if err != nil {
+			t.Fatalf("TraceIDFromHex(%q): %v", traceIDHex, err)
+		}
+		sid, err := trace.SpanIDFromHex(spanIDHex)
+		if err != nil {
+			t.Fatalf("SpanIDFromHex(%q): %v", spanIDHex, err)
+		}
+		var ts trace.TraceState
+		if tsRaw != "" {
+			ts, err = trace.ParseTraceState(tsRaw)
+			if err != nil {
+				t.Fatalf("ParseTraceState(%q): %v", tsRaw, err)
+			}
+		}
+		return trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    tid,
+			SpanID:     sid,
+			TraceFlags: trace.TraceFlags(flags),
+			TraceState: ts,
+			Remote:     true,
+		})
+	}
+
+	// Build a valid W3C tracestate whose URL-encoded size exceeds 32 KiB
+	// because '/' triples to '%2F'.
+	tsMembers := make([]string, 0, 32)
+	for i := range 32 {
+		tsMembers = append(tsMembers, fmt.Sprintf("k%02d%s=%s", i, strings.Repeat("/", 253), strings.Repeat("/", 256)))
+	}
+	hugeTracestate := strings.Join(tsMembers, ",")
+
+	// Build a baggage string whose URL-encoded size exceeds 32 KiB on its own
+	// ('/' triples to '%2F', so 12000 '/' chars encode to 36000 bytes).
+	hugeBaggage := "k=" + strings.Repeat("/", 12000)
+
+	encodeInputs := []struct {
+		name       string
+		traceID    string
+		spanID     string
+		traceFlags int
+		tracestate string
+		baggage    string
+	}{
+		{
+			name: "zero carrier",
+		},
+		{
+			name:       "basic sampled traceparent",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 1,
+		},
+		{
+			name:       "basic unsampled traceparent",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 0,
+		},
+		{
+			name:       "traceparent and tracestate with special punctuation",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 1,
+			tracestate: "vendor=a~b!c'd(e)f*g,other=x-y_z.1",
+		},
+		{
+			name:       "traceparent, tracestate, and baggage with spaces and punctuation",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 1,
+			tracestate: "vendor=a~b!c'd(e)f*g",
+			baggage:    "tenant=acme%20corp,region=eu-west-1;p=a!b(c)*d~e'f,note=hello world",
+		},
+		{
+			name:       "over 32 KiB drops tracestate first keeping baggage",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 1,
+			tracestate: hugeTracestate,
+			baggage:    "tenant=acme",
+		},
+		{
+			name:       "over 32 KiB drops tracestate then baggage keeping traceparent",
+			traceID:    sampleTraceID,
+			spanID:     sampleSpanID,
+			traceFlags: 1,
+			tracestate: "vendor=abc",
+			baggage:    hugeBaggage,
+		},
+	}
+
+	encCases := make([]encodeCase, 0, len(encodeInputs))
+	for _, tc := range encodeInputs {
+		var c Carrier
+		if tc.traceID != "" {
+			c = newCarrier(makeSpanContext(tc.traceID, tc.spanID, tc.traceFlags, tc.tracestate), tc.baggage)
+		}
+		encCases = append(encCases, encodeCase{
+			Name:            tc.name,
+			TraceID:         tc.traceID,
+			SpanID:          tc.spanID,
+			TraceFlags:      tc.traceFlags,
+			Tracestate:      tc.tracestate,
+			Baggage:         tc.baggage,
+			WantText:        c.encode(),
+			WantZero:        c.IsZero(),
+			WantTraceparent: c.traceparent,
+			WantTracestate:  c.tracestate,
+			WantBaggage:     c.baggage,
+		})
+	}
+
+	// Build 70 valid W3C baggage members (exceeds 64-member limit, under 8192 bytes).
+	seventyMembers := make([]string, 0, 70)
+	for i := range 70 {
+		seventyMembers = append(seventyMembers, fmt.Sprintf("k%02d=v%02d", i, i))
+	}
+	seventyBaggage := strings.Join(seventyMembers, ",")
+
+	// Build baggage over 8192 bytes (under 32 KiB total query string).
+	fortyLongMembers := make([]string, 0, 40)
+	for i := range 40 {
+		fortyLongMembers = append(fortyLongMembers, fmt.Sprintf("k%02d=%s", i, strings.Repeat("v", 250)))
+	}
+	over8192Baggage := strings.Join(fortyLongMembers, ",")
+
+	// Build a raw query string <= 32 KiB whose tracestate uses unescaped '/'
+	// characters that triple to '%2F' on re-encoding and exceed 32 KiB.
+	// 32 members * ~500 bytes = ~16 KiB raw input, ~48 KiB re-encoded.
+	reboundTSMembers := make([]string, 0, 32)
+	for i := range 32 {
+		reboundTSMembers = append(reboundTSMembers, fmt.Sprintf("k%02d%s=%s", i, strings.Repeat("/", 253), strings.Repeat("/", 256)))
+	}
+	reboundInput := "traceparent=" + sampleTP + "&tracestate=" + strings.Join(reboundTSMembers, ",") + "&baggage=tenant%3Dacme"
+
+	// Exact 32768-byte valid input: traceparent + padding in an ignored query param.
+	exactLimitPrefix := "traceparent=" + sampleTP + "&pad="
+	exactLimitInput := exactLimitPrefix + strings.Repeat("a", maxCarrierText-len(exactLimitPrefix))
+
+	parseInputs := []struct {
+		name string
+		in   string
+	}{
+		{
+			name: "empty input yields zero carrier",
+			in:   "",
+		},
+		{
+			name: "malformed query string",
+			in:   "%zz",
+		},
+		{
+			name: "input exceeding 32 KiB limit",
+			in:   "traceparent=" + strings.Repeat("a", maxCarrierText+1-len("traceparent=")),
+		},
+		{
+			name: "missing traceparent",
+			in:   "baggage=a%3Db",
+		},
+		{
+			name: "invalid traceparent",
+			in:   "traceparent=00-xyz",
+		},
+		{
+			name: "all-zero trace id rejected",
+			in:   "traceparent=00-00000000000000000000000000000000-" + sampleSpanID + "-01",
+		},
+		{
+			name: "basic valid traceparent",
+			in:   "traceparent=" + sampleTP,
+		},
+		{
+			name: "re-canonicalizes query order, unknown params, tracestate whitespace, and future traceparent version",
+			in:   "extra=ignored&traceparent=01-" + sampleTraceID + "-" + sampleSpanID + "-01-ff&tracestate=%20vendor%3Dabc%20%2C%20other%3Dxyz%20&baggage=tenant%3Dacme%2520corp",
+		},
+		{
+			name: "exact 32 KiB limit accepted",
+			in:   exactLimitInput,
+		},
+		{
+			name: "input under 32 KiB whose re-encoded tracestate exceeds 32 KiB drops tracestate keeping baggage",
+			in:   reboundInput,
+		},
+		{
+			name: "preserves baggage whitespace while sorting query keys and encoding spaces as plus",
+			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&baggage=%20a%3D1%20%2C%20b%3D2%20",
+		},
+		{
+			name: "clean duplicate baggage keys preserved verbatim",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,a=2"}}.Encode(),
+		},
+		{
+			name: "malformed baggage members skipped while valid members kept in original order",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"c=3,a=1,===,b=2"}}.Encode(),
+		},
+		{
+			name: "duplicate baggage key keeps last valid member alongside malformed member",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,a=2,===,b=3"}}.Encode(),
+		},
+		{
+			name: "duplicate baggage key recovery keeps first raw segment matching canonical winner",
+			in:   "traceparent=" + sampleTP + "&" + url.Values{"baggage": {"a=1,b=2,a=%31,==="}}.Encode(),
+		},
+		{
+			name: "all-invalid baggage dropped keeping traceparent and tracestate",
+			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&baggage=%3D%3D%3D",
+		},
+		{
+			name: "over 64 baggage members truncated to first 64 keeping traceparent and tracestate",
+			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&" + url.Values{"baggage": {seventyBaggage}}.Encode(),
+		},
+		{
+			name: "over 8192 bytes baggage dropped whole keeping traceparent and tracestate",
+			in:   "traceparent=" + sampleTP + "&tracestate=vendor%3Dabc&" + url.Values{"baggage": {over8192Baggage}}.Encode(),
+		},
+	}
+
+	pCases := make([]parseCase, 0, len(parseInputs))
+	for _, tc := range parseInputs {
+		var c Carrier
+		err := c.UnmarshalText([]byte(tc.in))
+		pc := parseCase{
+			Name:      tc.name,
+			In:        tc.in,
+			WantError: err != nil,
+		}
+		if err == nil {
+			pc.WantZero = c.IsZero()
+			pc.WantText = c.encode()
+			pc.WantTraceparent = c.traceparent
+			pc.WantTracestate = c.tracestate
+			pc.WantBaggage = c.baggage
+			if sc := c.SpanContext(); sc.IsValid() {
+				pc.WantTraceID = sc.TraceID().String()
+				pc.WantSpanID = sc.SpanID().String()
+				pc.WantTraceFlags = int(sc.TraceFlags())
+			}
+		}
+		pCases = append(pCases, pc)
+	}
+
+	checkVector(t, "detached-carrier.json", struct {
+		MaxBytes    int          `json:"max_bytes"`
+		EncodeCases []encodeCase `json:"encode_cases"`
+		ParseCases  []parseCase  `json:"parse_cases"`
+	}{
+		MaxBytes:    maxCarrierText,
+		EncodeCases: encCases,
+		ParseCases:  pCases,
+	})
 }
 
 // cycledStrings returns n one-character strings cycling through a short

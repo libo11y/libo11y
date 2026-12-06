@@ -1,6 +1,6 @@
 # The libo11y telemetry specification
 
-Version 1.4.0. Normative keywords (MUST, SHOULD, MAY)
+Version 1.5.0. Normative keywords (MUST, SHOULD, MAY)
 follow RFC 2119.
 
 This document is the human-readable form of the machine registry under
@@ -543,6 +543,14 @@ runs, such as an Expo Updates update ID. It is absent when the app runs
 its embedded bundle. Source maps for the update are looked up by
 `service.version` and this ID.
 
+### Durable Objects
+
+Spec 1.5.0 adds `o11y.durable_object.class` (`string`, `public`, `bounded`)
+in `registry.o11y`. It identifies the Cloudflare Durable Object class handling
+or invoked by an operation so RPC, method, and alarm spans can be filtered
+uniformly by class name alongside semconv 1.41.0 RPC attributes
+(`rpc.system.name`, `rpc.method`).
+
 ## 7. Versioning
 
 The specification is versioned independently of the language modules. Each
@@ -550,11 +558,11 @@ release stamps one schema URL and pins one semconv version. A stable spec
 item is never renamed or removed without a major version bump.
 
 - **Schema URL.** The URL ends in the bare spec version:
-  `https://schemas.o11y.ing/libo11y/1.4.0` (`spec.SchemaURL` in
+  `https://schemas.o11y.ing/libo11y/1.5.0` (`spec.SchemaURL` in
   Go, `SCHEMA_URL` in TypeScript, `o11y.spec.schema_url` in Zig,
   `O11Y_SCHEMA_URL` in C), stamped on every resource.
 - **Version history.** The manifest lists every spec version in
-  `versions`, currently `[1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0]`. The list starts at
+  `versions`, currently `[1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0]`. The list starts at
   1.0.0, ends at the version in `schema_url`, and ascends.
   `make spec-check` and `make spec-generate` both fail on a history that
   breaks these rules.
@@ -577,10 +585,10 @@ item is never renamed or removed without a major version bump.
   `make schema-published` fails unless the schema URL serves the generated
   file byte for byte, and it must pass before the tag is created.
 
-Status: spec 1.4.0 is released. Its schema file is served at its schema
-URL, and the commit is tagged `spec/v1.4.0`. Spec 1.3.0 is tagged
-`spec/v1.3.0`, spec 1.2.0 is tagged `spec/v1.2.0`, spec 1.1.0 is tagged
-`spec/v1.1.0`, and spec 1.0.0 is tagged `spec/v1.0.0` together with
+Status: spec 1.5.0 is not released yet. Spec 1.4.0 is released: its schema
+file is served at its schema URL, and the commit is tagged `spec/v1.4.0`. Spec
+1.3.0 is tagged `spec/v1.3.0`, spec 1.2.0 is tagged `spec/v1.2.0`, spec 1.1.0
+is tagged `spec/v1.1.0`, and spec 1.0.0 is tagged `spec/v1.0.0` together with
 `go/v0.1.0`. The Go modules implement spec 1.4.0 from `go/v0.6.0`. The
 TypeScript packages implement spec 1.4.0 from `ts/v0.7.0` and spec 1.3.0
 from `ts/v0.3.0` to `ts/v0.6.0`, and `ts/v0.2.1` implements spec 1.2.0.

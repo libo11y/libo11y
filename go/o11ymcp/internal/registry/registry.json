@@ -1,13 +1,14 @@
 {
-  "spec_version": "1.4.0",
-  "schema_url": "https://schemas.o11y.ing/libo11y/1.4.0",
+  "spec_version": "1.5.0",
+  "schema_url": "https://schemas.o11y.ing/libo11y/1.5.0",
   "semconv_version": "1.41.0",
   "versions": [
     "1.0.0",
     "1.1.0",
     "1.2.0",
     "1.3.0",
-    "1.4.0"
+    "1.4.0",
+    "1.5.0"
   ],
   "groups": [
     {
@@ -2702,6 +2703,22 @@
             "o11y.cardinality": "enum",
             "o11y.sensitivity": "public"
           }
+        },
+        {
+          "name": "o11y.durable_object.class",
+          "type": "string",
+          "stability": "development",
+          "brief": "Class name of a Cloudflare Durable Object handling or invoked by the operation, for uniform filtering across RPC, method, and alarm spans.",
+          "sensitivity": "public",
+          "cardinality": "bounded",
+          "examples": [
+            "ChannelObject",
+            "WorkspaceObject"
+          ],
+          "annotations": {
+            "o11y.cardinality": "bounded",
+            "o11y.sensitivity": "public"
+          }
         }
       ]
     },
@@ -5043,6 +5060,23 @@
       },
       "annotations": {
         "o11y.legacy_key": "vcs.time",
+        "o11y.sensitivity": "public"
+      }
+    },
+    {
+      "name": "o11y.durable_object.class",
+      "defined_in": "registry.o11y",
+      "type": "string",
+      "stability": "development",
+      "brief": "Class name of a Cloudflare Durable Object handling or invoked by the operation, for uniform filtering across RPC, method, and alarm spans.",
+      "sensitivity": "public",
+      "cardinality": "bounded",
+      "examples": [
+        "ChannelObject",
+        "WorkspaceObject"
+      ],
+      "annotations": {
+        "o11y.cardinality": "bounded",
         "o11y.sensitivity": "public"
       }
     },

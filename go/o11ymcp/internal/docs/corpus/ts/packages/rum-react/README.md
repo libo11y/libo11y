@@ -14,10 +14,10 @@ It needs React 18.3 or 19 as a peer dependency.
 
 ## Status
 
-The package first ships in `ts/v0.3.0`, releases with `@libo11y/rum` at
-the same version, and is published on npm at `0.8.0` (also attached as a
-tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)).
+The package first ships in `ts/v0.3.0` and releases with `@libo11y/rum` at
+the same version; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)
+(`0.7.0` is the latest version on npm).
 
 ## Usage
 

@@ -1,4 +1,4 @@
-# libo11y resource taxonomy (spec 1.4.0)
+# libo11y resource taxonomy (spec 1.5.0)
 
 Generated from `spec/registry`; do not edit. Semconv pin: v1.41.0.
 

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,31 +397,51 @@ func makeSnippet(body string, tokens []string, maxLen int) string {
 	return snippet
 }
 
+var unreleasedSpecRe = regexp.MustCompile(`(?m)^Spec (\d+\.\d+\.\d+)\b`)
+
 func parseChangelog(raw string) map[string]ChangelogSection {
 	out := map[string]ChangelogSection{}
 	var curVer, curDate string
+	var inUnreleased bool
 	var buf []string
 	flush := func() {
+		body := strings.TrimSpace(strings.Join(buf, "\n"))
 		if curVer != "" {
 			out[curVer] = ChangelogSection{
 				Version: curVer,
 				Date:    curDate,
-				Summary: strings.TrimSpace(strings.Join(buf, "\n")),
+				Summary: body,
+			}
+		} else if inUnreleased && body != "" {
+			if m := unreleasedSpecRe.FindStringSubmatch(body); m != nil {
+				ver := m[1]
+				if _, exists := out[ver]; !exists {
+					out[ver] = ChangelogSection{
+						Version: ver,
+						Date:    "unreleased",
+						Summary: body,
+					}
+				}
 			}
 		}
-		curVer, curDate, buf = "", "", nil
+		curVer, curDate, inUnreleased, buf = "", "", false, nil
 	}
 	for line := range strings.SplitSeq(raw, "\n") {
 		if rest, ok := strings.CutPrefix(line, "## ["); ok {
 			flush()
 			ver, after, found := strings.Cut(rest, "]")
-			if found && ver != "Unreleased" {
-				curVer = strings.TrimSpace(ver)
-				curDate = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(after), "-"))
+			if found {
+				v := strings.TrimSpace(ver)
+				if v == "Unreleased" {
+					inUnreleased = true
+				} else {
+					curVer = v
+					curDate = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(after), "-"))
+				}
 			}
 			continue
 		}
-		if curVer != "" {
+		if curVer != "" || inUnreleased {
 			buf = append(buf, line)
 		}
 	}

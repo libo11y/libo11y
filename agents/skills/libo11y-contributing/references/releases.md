@@ -7,7 +7,7 @@ Each language and product versions independently using path-prefixed semver tags
 <!-- generated:begin releases:table -->
 | Family | Latest tag | Spec version | Status |
 |---|---|---|---|
-| `spec` | `spec/v1.4.0` | `1.4.0` | released |
+| `spec` | `spec/v1.5.0` | `1.5.0` | unreleased |
 | `go` | `go/v0.6.0` | `1.4.0` | released |
 | `go/o11yrum` | `go/o11yrum/v0.8.0` | `1.4.0` | released |
 | `ts` | `ts/v0.8.0` | `1.4.0` | released |

@@ -96,6 +96,9 @@ export const ATTR_COST_CENTER = "o11y.cost_center";
 export const ATTR_DATA_CLASSIFICATION = "o11y.data.classification";
 
 // @public (undocumented)
+export const ATTR_DURABLE_OBJECT_CLASS = "o11y.durable_object.class";
+
+// @public (undocumented)
 export const ATTR_DURATION = "o11y.duration";
 
 // @public (undocumented)
@@ -854,7 +857,7 @@ export type RUMVitalAttributionLoadState = "loading" | "dom-interactive" | "dom-
 export type RUMVitalRating = "good" | "needs-improvement" | "poor";
 
 // @public
-export const SCHEMA_URL = "https://schemas.o11y.ing/libo11y/1.4.0";
+export const SCHEMA_URL = "https://schemas.o11y.ing/libo11y/1.5.0";
 
 // @public
 export const SEMCONV_VERSION = "1.41.0";
@@ -887,7 +890,7 @@ export const SIGNAL_VALUES: readonly Signal[];
 export const SPAN_REQUIRED: ReadonlyMap<string, readonly string[]>;
 
 // @public
-export const SPEC_VERSION = "1.4.0";
+export const SPEC_VERSION = "1.5.0";
 
 // @public
 export function validateAppRegistry(reg: AppRegistry): AppRegistryResult;

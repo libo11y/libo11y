@@ -52,6 +52,36 @@ globals: extraction and injection behave identically whether or not global
 propagators are installed. The released libraries do not meet this rule
 everywhere yet, and [PARITY.md](PARITY.md) lists where.
 
+### Client propagation and redirect constraints
+
+Client HTTP instrumentation injects propagation headers only when recording is
+active (consent granted, SDK enabled, not killed) and the target URL passes the
+destination and ignore-URL gates, stripping configured propagator headers on
+blocked requests.
+
+Redirect enforcement depends on what the host platform's HTTP stack exposes:
+
+- **Server and edge runtimes** (Node, Bun, Cloudflare Workers, and other
+  non-browser HTTP clients): redirects can be inspected hop by hop (for example
+  `redirect: "manual"` in Fetch or a custom `CheckRedirect` hook in Go),
+  re-evaluating destination and ignore-URL gates on every hop and stripping
+  configured propagator headers before following an unapproved or ignored
+  redirect target.
+- **Browsers**: WHATWG Fetch returns an opaque `opaqueredirect` response
+  (`status: 0`, empty `Location`) under `redirect: "manual"`, so browsers cannot
+  inspect redirects hop by hop in JavaScript. RPC clients whose endpoints do not
+  redirect default to `redirect: "error"` (overridable), preventing redirected
+  requests from carrying trace headers past the gate. Generic browser HTTP
+  instrumentation preserves `redirect: "follow"` by default so telemetry never
+  breaks redirecting requests (with opt-in `redirect: "error"`): under
+  `redirect: "follow"`, a permissive-CORS cross-origin redirect target or a
+  same-origin redirect to an ignored URL can still receive headers injected on
+  the initial request.
+- **Bare React Native**: `whatwg-fetch` runs over `XMLHttpRequest` and ignores
+  `redirect` modes (`"manual"` and `"error"` have no effect in JavaScript). As a
+  platform residual, callers must restrict `propagateTo` to trusted,
+  non-redirecting API origins.
+
 ## Three-way reconciliation (logs, traces, metrics)
 
 Every implementation must close the correlation triangle across all three
@@ -101,6 +131,154 @@ applications can assert the triangle in their own suites.
   exporter on one signal cannot starve the others), and reports per-signal
   failures in an aggregated, inspectable error. A telemetry library must never be the reason its host
   fails; it must also never silently drop buffered telemetry without saying so.
+
+## ForceFlush
+
+`ForceFlush` exports buffered spans, metrics, and logs on demand without
+shutting the SDK down. Like shutdown, it is bounded by a caller deadline (with
+a sane default), flushes all three signals concurrently under that one deadline
+so a slow or failing exporter on one signal cannot starve the others, never
+panics, and returns an aggregated, inspectable per-signal error when any signal
+fails to flush. In isolate runtimes where concurrent requests cannot share
+in-flight I/O handles across invocations, a flush waits only for the exports it
+initiates itself rather than waiting on exports started by another invocation.
+
+## Short-lived isolates and serverless runtimes
+
+Serverless and isolate runtimes (such as Cloudflare Workers and Durable
+Objects) freeze timers between invocations and can evict an isolate without
+running a shutdown hook. Implementations targeting these runtimes follow four
+rules (for TypeScript `@libo11y/workers`, the dirty-aware and throttled metrics
+flushing below is the `ts/v0.9.0` target contract; `ts/v0.8.0` flushes on a
+15 s interval without snapshot comparison):
+
+1. **Event-scoped flush**: each completed event's telemetry is flushed within
+   the event's lifetime (for example via `waitUntil`), bounded by a deadline
+   and best effort. Export failures never fail the host event and are reported
+   through structured diagnostics (`o11y.telemetry.dropped` / per-signal export
+   reports).
+2. **Dirty-aware metrics flushing and the batched-metrics exception**: to avoid
+   both eviction loss on low-volume handlers and redundant `/v1/metrics` POSTs
+   on read-only invocations, plain `setup()` defaults to flush-on-change
+   (`metricsFlushIntervalMillis: 0`) for cumulative snapshots, exporting when
+   collected cumulative metrics (or pending exemplars) have changed since the
+   last confirmed export. As an explicit batched-metrics exception, HTTP-wrapped
+   `fetch` handlers (such as `instrument()` with per-request HTTP RED metrics
+   enabled) default to 15 s batching (`metricsFlushIntervalMillis: 15000`,
+   overridable), while `queue` and `scheduled` handlers force changed metrics
+   within the event so mixed workers do not lose queue or cron counts to the
+   `fetch` throttle.
+   - **Warning**: calling plain `setup()` together with `instrumentServe`
+     without setting an explicit `metricsFlushIntervalMillis` flushes changed
+     HTTP metrics on every request, sending one metrics POST per HTTP request.
+   - **Collection vs. export eligibility (delta and time-varying instruments)**:
+     collection is eligible when `metricsFlushIntervalMillis` is `0`, when the
+     configured interval has elapsed (`due()`), or on a forced `queue` or
+     `scheduled` flush; under a throttled `fetch` handler
+     (`metricsFlushIntervalMillis > 0`), the throttle returns before collection,
+     so all instruments (including `DELTA` and observables) follow the
+     configured batching window and measurements recorded before the next
+     eligible collection can be lost if the isolate is evicted. Once a snapshot
+     is collected, export eligibility depends on temporality: any `DELTA`
+     snapshot (under `delta` or `lowmemory`) with data points always exports on
+     that eligible collection, whereas a `CUMULATIVE` snapshot exports only when
+     collected values (including changing cumulative observables/gauges) or
+     pending exemplars differ from the last confirmed or dispatched snapshot (an
+     unchanged cumulative observable is suppressed). Because collecting a
+     `DELTA` snapshot drains the accumulator, a failed `DELTA` export cannot be
+     re-collected on a later flush and is reported as dropped.
+3. **Isolate `service.instance.id`**: isolate runtimes reuse the existing
+   specification rules for `service.instance.id` (deriving a random UUIDv4 per
+   isolate when no Kubernetes pod identity is present).
+4. **Cumulative resets across cold starts**: cumulative counters and histograms
+   reset whenever a new isolate starts. Reconciliation across cold starts sums
+   per-instance series (grouped by `service.instance.id`) rather than relying on
+   single-series `increase()` or `rate()` across isolate lifetimes.
+
+## OTLP export guarantees and retry
+
+OTLP/HTTP exporters follow a shared export and retry contract while preserving
+runtime compatibility profiles where host physics differ:
+
+- **Retryable status codes**: the OTLP/HTTP specification lists HTTP `408`,
+  `429`, `502`, `503`, and `504` (plus transient network errors) as retryable,
+  while other `4xx` responses fail immediately. Browser and mobile transports
+  retry all five codes (`408`, `429`, `502`, `503`, `504`) and may persist
+  failed batches to an offline queue. As a compatibility choice matching
+  upstream `@opentelemetry/otlp-exporter-base` and Go's `otlptracehttp`,
+  TypeScript `@libo11y/server` (and `@libo11y/workers`) omits `408` and retries
+  `429`, `502`, `503`, and `504`. Other upstream native SDKs follow their own
+  OTLP-spec classifiers; any deviation is recorded in [PARITY.md](PARITY.md).
+- **`Retry-After` handling**: retryable responses carrying a `Retry-After`
+  header (delta-seconds or HTTP-date) adjust the next retry delay according to
+  the runtime's profile (strict RFC 9110 parsing on browser, mobile, and edge
+  transports; upstream-compatible parsing on server transports), bounded by the
+  remaining export deadline.
+- **Bounded backoff with jitter**: retry delays grow exponentially with jitter
+  up to a profile-defined cap and never exceed the caller or export deadline
+  (timers are clamped to safe platform limits such as `2^31 - 1` ms).
+- **Partial-success reporting**: on HTTP `2xx` responses (except fire-and-forget
+  unload/beacon paths), exporters inspect a bounded response body for OTLP
+  `partialSuccess` rejection counts and warn or report rejected items without
+  failing the `2xx` export.
+- **Runtime compatibility profiles**:
+  - *Native server SDKs (Go, Python, Rust, Ruby, Java, .NET, Zig, C)*: follow
+    the upstream OpenTelemetry OTLP exporter's retry and backoff policy under
+    the OTLP specification (or, for Zig/C, the Go upstream policy port), with
+    any upstream deviation recorded in [PARITY.md](PARITY.md).
+  - *TypeScript server (`@libo11y/server` on Node and Bun)*: up to 5 retries
+    after the initial attempt with equal jitter (1 s to 5 s), per-attempt
+    timeout computed before backoff waits, `node:http`/`node:https` mTLS and
+    custom CA support, and abortable in-flight requests and retry waits.
+  - *Browser and mobile*: retries `408`, `429`, `502`, `503`, and `504` with
+    strict RFC 9110 `Retry-After` acting as a floor over full-jitter backoff
+    (on `429`/`503`), consent gating, offline persistence, and `keepalive` /
+    `sendBeacon` unload delivery; default environment reading is limited to
+    endpoint and protocol unless full transport environment options are opted
+    in.
+  - *Short-lived isolates (Workers)*: bounded retry (up to 2 retries / 3 total
+    attempts, 200 ms to 1000 ms equal jitter) strictly capped within the shared
+    export and `waitUntil` flush deadline, failing fast if the next wait or
+    `Retry-After` would exceed the remaining deadline (the `ts/v0.9.0` target
+    contract for `@libo11y/workers`; `ts/v0.8.0` sends once without retry).
+
+## Detached context (Carrier)
+
+When an operation hands off asynchronous work (a database outbox row, a queue
+message, a scheduled job, or a Durable Object alarm), implementations capture a
+self-contained `Carrier` so the later operation can start a new root trace with
+a span link back to the originating operation rather than stretching one trace
+across unbounded delays.
+
+- **Wire format**: a compact URL-encoded query string produced by Go's
+  `url.Values.Encode()` rules (sorted keys `baggage`, `traceparent`,
+  `tracestate`; space encoded as `+`; Go `QueryEscape` unescaped byte set). The
+  zero carrier serializes to `""` (and SQL `NULL`). Go generates and verifies
+  `conformance/vectors/detached-carrier.json`, and TypeScript checks it when
+  `detached` lands (other languages adopt it incrementally).
+- **Capture**: serializes the active span context into canonical W3C
+  `traceparent` and `tracestate` directly, independent of the configured
+  propagator. `baggage` is obtained by injecting the context through the
+  configured propagator so the SDK's baggage egress filter applies. Capturing
+  outside a valid span or on an inert/disabled handle yields the zero carrier.
+- **32 KiB bound**: serialized carrier text never exceeds `32768` bytes (32
+  KiB). If encoding exceeds the limit, capture drops `tracestate` first; if the
+  result still exceeds 32 KiB, it drops `baggage` and preserves `traceparent`.
+- **Parsing**: empty text yields the zero carrier. Text longer than 32 KiB,
+  malformed query strings, or missing/invalid `traceparent` values fail with a
+  typed invalid-carrier error. Malformed W3C baggage members are skipped while
+  valid members stay in their original order, capped at the W3C limits of 64
+  members and 8192 bytes (baggage text exceeding 8192 bytes is dropped whole),
+  leaving valid `traceparent` and `tracestate` intact. Parsed carriers are
+  re-canonicalized and re-bounded to 32 KiB.
+- **Linking (`StartLinked`)**: starts a new root span from the caller's context
+  after stripping only the active span (preserving the caller's ambient
+  baggage), merges restored carrier baggage into the caller's baggage with
+  carrier keys replacing matching caller keys, and links the new root span to
+  the carrier's remote span context (or starts an unlinked root span for a zero
+  carrier). Multi-producer batch consumers link to all valid originating
+  carriers in the batch, deduplicated by `(trace_id, span_id)` in first-seen
+  order.
 
 ## Specification and enforcement
 
@@ -251,10 +429,12 @@ shuts down.
 Two kinds of cross-language conformance exist, and only the first is built.
 
 Shared cases and vectors live under `conformance/` today. They fix the
-outputs every implementation must reproduce exactly: the application
-registry check, the instance ID derivation, the PII token and endpoint
-sanitizing. The registry cases are hand-written, and Go generates the JSON
-vectors. The Go, TypeScript, Zig, Python, C, and Rust suites all test against them.
+outputs implementations reproduce exactly: the application registry check, the
+instance ID derivation, the PII token, endpoint sanitizing, and (checked by Go
+today, with TypeScript next) detached carrier encoding and parsing. The
+registry cases are hand-written, and Go generates the JSON vectors. The Go,
+TypeScript, Zig, Python, C, and Rust suites test against the core shared
+vectors.
 
 The OTLP payload corpus is future work. It will run each implementation's
 example app against a shared OTLP capture harness and diff normalized

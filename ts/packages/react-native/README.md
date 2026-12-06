@@ -105,8 +105,8 @@ over-the-air update running on an older binary gets.
 
 ## Status
 
-A preview. The package first ships in `ts/v0.4.0`, is published on npm at `0.8.0` (and attached as a tarball to the
-[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0)),
+A preview. The package first ships in `ts/v0.4.0`; `0.8.0` is attached as a tarball to the
+[`ts/v0.8.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.8.0) (`0.7.0` is the latest version on npm),
 and its API can change in a minor release:
 
 ```sh

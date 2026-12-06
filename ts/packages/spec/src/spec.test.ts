@@ -97,7 +97,7 @@ test("RUM conventions", () => {
 });
 
 test("captured console records (spec 1.2.0)", () => {
-  assert.equal(SPEC_VERSION, "1.4.0");
+  assert.equal(SPEC_VERSION, "1.5.0");
   assert.equal(ATTR_LOG_SOURCE, "o11y.log.source");
   assert.deepEqual([...LOG_SOURCE_VALUES], ["logger", "console"]);
   assert.equal(SENSITIVITY_OF.get("o11y.log.source"), "public");
@@ -153,4 +153,9 @@ test("spec 1.4.0 mints the native crash and hang attributes of o11y.rum.error", 
   assert.equal(SENSITIVITY_OF.get("o11y.rum.error.signal"), "public");
   assert.equal(spec.RUM_ERROR_SOURCE_VALUE_CRASH, "crash");
   assert.equal(spec.RUM_ERROR_SOURCE_VALUE_HANG, "hang");
+});
+
+test("spec 1.5.0 mints o11y.durable_object.class", () => {
+  assert.equal(spec.ATTR_DURABLE_OBJECT_CLASS, "o11y.durable_object.class");
+  assert.equal(SENSITIVITY_OF.get("o11y.durable_object.class"), "public");
 });
