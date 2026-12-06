@@ -91,9 +91,21 @@ function isValidTraceStateValue(value: string): boolean {
   return true;
 }
 
-// Strips HTTP optional whitespace (OWS: space 0x20 and horizontal tab 0x09) only.
+// Strips HTTP optional whitespace (OWS: space 0x20 and horizontal tab 0x09) only in O(n).
 function trimOws(s: string): string {
-  return s.replace(/^[ \t]+|[ \t]+$/g, "");
+  let start = 0;
+  let end = s.length;
+  while (start < end) {
+    const c = s.charCodeAt(start);
+    if (c !== 0x20 && c !== 0x09) break;
+    start++;
+  }
+  while (end > start) {
+    const c = s.charCodeAt(end - 1);
+    if (c !== 0x20 && c !== 0x09) break;
+    end--;
+  }
+  return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 
 // Strict Go trace.ParseTraceState: all-or-nothing, no 512-byte truncation, max 32 members, no duplicates.
@@ -483,11 +495,28 @@ function encodeBaggageValue(decoded: string): string {
 }
 
 // Exact Go unicode.IsSpace (used by Go strings.TrimSpace): includes U+0085 (NEL) and excludes U+FEFF (BOM).
-const GO_SPACE_START = /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/;
-const GO_SPACE_END = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/;
+function isGoSpaceCode(c: number): boolean {
+  return (
+    c === 0x20 ||
+    (c >= 0x09 && c <= 0x0d) ||
+    c === 0x85 ||
+    c === 0xa0 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000
+  );
+}
 
 function goTrimSpace(value: string): string {
-  return value.replace(GO_SPACE_START, "").replace(GO_SPACE_END, "");
+  let start = 0;
+  let end = value.length;
+  while (start < end && isGoSpaceCode(value.charCodeAt(start))) start++;
+  while (end > start && isGoSpaceCode(value.charCodeAt(end - 1))) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
 }
 
 function parseSingleBaggageMember(raw: string): ParsedBaggageMember | undefined {
