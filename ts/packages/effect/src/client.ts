@@ -32,8 +32,11 @@ import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { constFalse, constTrue } from "effect/Function";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type { HttpMethod } from "effect/http/HttpMethod";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as References from "effect/References";
@@ -317,12 +320,32 @@ export interface HttpClientLayerOptions {
   readonly fetch?: typeof fetch;
 }
 
+type TracerDisabledWhenPredicate = (request: HttpClientRequest.HttpClientRequest) => boolean;
+
+function isHopTracerDisabled(
+  disabledWhen: TracerDisabledWhenPredicate,
+  method: string,
+  url: URL,
+  headers: Headers,
+): boolean {
+  try {
+    const hopRequest = HttpClientRequest.make(method as HttpMethod)(url.href, { headers });
+    return disabledWhen(hopRequest);
+  } catch {
+    return true;
+  }
+}
+
+const identityPreprocess: HttpClient.HttpClient.Preprocess<never, never> = (request) =>
+  Effect.succeed(request);
+
 function makeGatedFetch(
   telemetryOrRef: TelemetrySource,
   options: HttpClientLayerOptions,
   browserDefaultRedirect: RedirectMode | undefined,
   fallbackFetch: typeof fetch | undefined,
   requestTracerDisabled: boolean,
+  disabledWhen: TracerDisabledWhenPredicate,
 ): typeof fetch {
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const predicates: GatePredicates = {
@@ -458,7 +481,12 @@ function makeGatedFetch(
         for (const name of seenStripFields) {
           nextHeaders.delete(name);
         }
-        if (canPropagate(hopTelemetry, hopPropagation, nextUrl, predicates) && hopTelemetry !== undefined) {
+        const hopDisabled = isHopTracerDisabled(disabledWhen, nextMethod, nextUrl, nextHeaders);
+        if (
+          !hopDisabled &&
+          canPropagate(hopTelemetry, hopPropagation, nextUrl, predicates) &&
+          hopTelemetry !== undefined
+        ) {
           try {
             hopTelemetry.propagator.inject(activeCtx, nextHeaders, HEADERS_SETTER);
           } catch {
@@ -502,10 +530,12 @@ function buildHttpClientLayer(
         (requestEffect) =>
           Effect.flatMap(requestEffect, (request) =>
             Effect.withFiber((fiber) => {
+              const merged = Context.merge(buildContext, fiber.context);
+              const disabledWhen = Context.get(merged, HttpClient.TracerDisabledWhen);
               const tracerDisabled =
-                !fiber.getRef(References.TracerEnabled) ||
-                fiber.getRef(Tracer.DisablePropagation) ||
-                fiber.getRef(HttpClient.TracerDisabledWhen)(request);
+                !Context.get(merged, References.TracerEnabled) ||
+                Context.get(merged, Tracer.DisablePropagation) ||
+                disabledWhen(request);
               const explicitFiberFetch = Context.getOrUndefined(fiber.context, FetchHttpClient.Fetch);
               const gated = makeGatedFetch(
                 telemetryOrRef,
@@ -513,16 +543,21 @@ function buildHttpClientLayer(
                 browserDefaultRedirect,
                 explicitFiberFetch ?? buildTimeFetch,
                 tracerDisabled,
+                disabledWhen,
               );
               return baseClient
                 .execute(request)
                 .pipe(
                   Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+                  Effect.provideService(
+                    HttpClient.TracerDisabledWhen,
+                    tracerDisabled ? constTrue : constFalse,
+                  ),
                   Effect.provideService(FetchHttpClient.Fetch, gated),
                 );
             }),
           ),
-        Effect.succeed as HttpClient.HttpClient.Preprocess<never, never>,
+        identityPreprocess,
       );
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer));

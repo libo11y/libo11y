@@ -999,3 +999,109 @@ test("server redirect loop strips custom propagator headers seen on earlier hops
       "hop 1 must strip custom propagator header previously seen on hop 0",
     );
   }));
+
+test("httpClientLayer honors Layer-provided TracerDisabledWhen, evaluates it once per request, sees mapRequest changes, and re-evaluates on redirect hops", () =>
+  withRecorder(async (rec) => {
+    const seen: Array<{ readonly url: string; readonly headers: Headers }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      seen.push({ url, headers: new Headers(init?.headers) });
+      if (url === "https://api.example.test/start") {
+        return new Response(null, { status: 302, headers: { location: "/no-trace" } });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    let layerPredCalls = 0;
+    const layerPred = (req: HttpClientRequest.HttpClientRequest): boolean => {
+      layerPredCalls++;
+      return req.url.includes("/no-trace") || req.headers["x-skip-trace"] === "1";
+    };
+
+    const layerProvidedHttp = httpClientLayer(rec.telemetry, { fetch: mockFetch }).pipe(
+      Layer.provide(Layer.succeed(HttpClient.TracerDisabledWhen, layerPred)),
+    );
+
+    // 1. Layer-provided TracerDisabledWhen suppresses traceparent and is called exactly ONCE per request.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        yield* client.get("https://api.example.test/no-trace");
+      }).pipe(
+        Effect.withSpan("caller"),
+        Effect.provide(Layer.merge(clientLayer(rec.telemetry), layerProvidedHttp)),
+      ),
+    );
+    assert.equal(
+      seen[0]?.headers.get("traceparent"),
+      null,
+      "Layer-provided TracerDisabledWhen must suppress",
+    );
+    assert.equal(layerPredCalls, 1, "TracerDisabledWhen must be evaluated once per non-redirecting request");
+
+    // 2. TracerDisabledWhen sees requests modified by HttpClient.mapRequest (evaluated once).
+    layerPredCalls = 0;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.mapRequest((req) =>
+            req.pipe(
+              HttpClientRequest.prependUrl("https://api.example.test"),
+              HttpClientRequest.setHeader("x-skip-trace", "1"),
+            ),
+          ),
+        );
+        yield* client.get("/mapped");
+      }).pipe(
+        Effect.withSpan("caller"),
+        Effect.provide(Layer.merge(clientLayer(rec.telemetry), layerProvidedHttp)),
+      ),
+    );
+    assert.equal(
+      seen[1]?.headers.get("traceparent"),
+      null,
+      "mapRequest header must be visible to TracerDisabledWhen",
+    );
+    assert.equal(layerPredCalls, 1, "mapped request must evaluate TracerDisabledWhen exactly once");
+
+    // 3. Same-origin server redirect /start -> /no-trace injects on hop 0 and strips on hop 1.
+    layerPredCalls = 0;
+    seen.length = 0;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const res = yield* client.get("https://api.example.test/start");
+        assert.equal(yield* res.text, "ok");
+      }).pipe(
+        Effect.withSpan("caller"),
+        Effect.provide(Layer.merge(clientLayer(rec.telemetry), layerProvidedHttp)),
+      ),
+    );
+    assert.equal(seen.length, 2);
+    assert.ok(
+      seen[0]?.headers.get("traceparent")?.startsWith("00-"),
+      "hop 0 (/start) must carry traceparent",
+    );
+    assert.equal(seen[1]?.url, "https://api.example.test/no-trace");
+    assert.equal(seen[1]?.headers.get("traceparent"), null, "hop 1 (/no-trace) must strip traceparent");
+    assert.equal(layerPredCalls, 2, "TracerDisabledWhen must run once for hop 0 and once for hop 1");
+
+    // 4. Effect.provideService(TracerDisabledWhen) overrides layer predicate and is also evaluated once.
+    let fiberPredCalls = 0;
+    seen.length = 0;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        yield* client.get("https://api.example.test/no-trace");
+      }).pipe(
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => {
+          fiberPredCalls++;
+          return false;
+        }),
+        Effect.withSpan("caller"),
+        Effect.provide(Layer.merge(clientLayer(rec.telemetry), layerProvidedHttp)),
+      ),
+    );
+    assert.ok(seen[0]?.headers.get("traceparent")?.startsWith("00-"), "fiber override must win over layer");
+    assert.equal(fiberPredCalls, 1, "fiber TracerDisabledWhen must be evaluated once per request");
+  }));
