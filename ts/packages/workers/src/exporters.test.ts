@@ -497,10 +497,11 @@ test("gzip time is deducted from the flush deadline and fails fast without sendi
   assert.equal(fetchCalled, false, "must not send when deadline expired during gzip");
 });
 
-test("a 503 with a hanging response body.cancel() still finishes within the attempt timeout", async () => {
-  const hangingResponse = {
+test("a 503 with Retry-After: 0 and a hanging body.cancel() does not stall retry and succeeds on attempt 2", async () => {
+  let attempts = 0;
+  const hanging503 = {
     status: 503,
-    headers: new Headers(),
+    headers: new Headers({ "retry-after": "0" }),
     body: {
       cancel: () => new Promise<void>(() => {}),
     },
@@ -508,17 +509,65 @@ test("a 503 with a hanging response body.cancel() still finishes within the atte
 
   const exporter = new FetchOtlpExporter(
     settings({
-      timeoutMillis: 30,
-      fetch: async () => hangingResponse,
+      timeoutMillis: 2000,
+      fetch: async () => {
+        attempts++;
+        if (attempts === 1) return hanging503;
+        return new Response("{}", { status: 200 });
+      },
     }),
     "application/json",
     BYTES,
   );
   const started = Date.now();
   const result = await run(exporter, "x");
-  assert.equal(result.code, ExportResultCode.FAILED);
-  assert.equal(result.error?.name, "TimeoutError");
-  assert.ok(Date.now() - started < 2000, "hanging body.cancel() must not outlive attempt timeout");
+  assert.equal(result.code, ExportResultCode.SUCCESS);
+  assert.equal(attempts, 2, "retried immediately despite hanging body.cancel()");
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("a stalled gzip compression stream fails promptly at the export deadline and on shutdown", async () => {
+  const g = globalThis as { CompressionStream?: unknown };
+  const original = g.CompressionStream;
+  class StalledCompressionStream {
+    readonly readable = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues or closes.
+      },
+    });
+    readonly writable = new WritableStream<Uint8Array>({
+      write() {},
+    });
+  }
+  g.CompressionStream = StalledCompressionStream;
+  try {
+    // 1. Fails promptly at the export deadline.
+    const timeoutExporter = new FetchOtlpExporter(
+      settings({ compression: "gzip", timeoutMillis: 25 }),
+      "application/json",
+      BYTES,
+    );
+    const t0 = Date.now();
+    const timedOut = await run(timeoutExporter, "stalled");
+    assert.equal(timedOut.code, ExportResultCode.FAILED);
+    assert.equal(timedOut.error?.name, "TimeoutError");
+    assert.ok(Date.now() - t0 < 2000);
+
+    // 2. Fails immediately on shutdown().
+    const shutdownExporter = new FetchOtlpExporter(
+      settings({ compression: "gzip", timeoutMillis: 60_000 }),
+      "application/json",
+      BYTES,
+    );
+    const pending = run(shutdownExporter, "stalled");
+    await new Promise((r) => setTimeout(r, 5));
+    await shutdownExporter.shutdown();
+    const aborted = await pending;
+    assert.equal(aborted.code, ExportResultCode.FAILED);
+    assert.equal(aborted.error?.name, "TimeoutError");
+  } finally {
+    g.CompressionStream = original;
+  }
 });
 
 test("shutdown stops the exports in flight and fails every later one", async () => {

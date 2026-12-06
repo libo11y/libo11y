@@ -65,7 +65,7 @@ test("LOG_PROCESSOR_SYMBOL attaches non-enumerably and replaces the default batc
     return custom;
   });
 
-  assert.equal(Object.keys(platform).includes(String(LOG_PROCESSOR_SYMBOL)), false);
+  assert.equal(Object.getOwnPropertyDescriptor(platform, LOG_PROCESSOR_SYMBOL)?.enumerable, false);
   assert.equal(typeof getLogProcessorFactory(platform), "function");
 
   const telemetry = await createTelemetryWith(

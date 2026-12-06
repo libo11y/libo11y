@@ -149,3 +149,38 @@ test("forceFlush rejects on export failure, export timeout, and hanging exporter
   await assert.rejects(() => flushHangProc.forceFlush(), /Timeout/);
   await flushHangProc.shutdown();
 });
+
+test("forceFlush waits for all sibling batches to settle before rejecting when batch 1 fails fast", async () => {
+  let batchNum = 0;
+  let batch2Finished = false;
+  let exporterFlushed = false;
+  const exporter: LogRecordExporter = {
+    export(_logs, cb) {
+      batchNum++;
+      if (batchNum === 1) {
+        // Batch 1 fails immediately (e.g. HTTP 400).
+        cb({ code: ExportResultCode.FAILED, error: new Error("HTTP 400") });
+        return;
+      }
+      // Batch 2 completes asynchronously.
+      setTimeout(() => {
+        batch2Finished = true;
+        cb({ code: ExportResultCode.SUCCESS });
+      }, 20);
+    },
+    forceFlush: async () => {
+      exporterFlushed = true;
+    },
+    shutdown: async () => {},
+  };
+  const processor = new IsolatedBatchLogRecordProcessor({ exporter, maxExportBatchSize: 1 });
+  const provider = new LoggerProvider({ processors: [processor] });
+  const logger = provider.getLogger("multi");
+
+  logger.emit({ body: "first" });
+  logger.emit({ body: "second" });
+  await assert.rejects(() => processor.forceFlush(), /HTTP 400/);
+  assert.equal(batch2Finished, true, "sibling batch 2 must complete before forceFlush rejects");
+  assert.equal(exporterFlushed, true, "exporter.forceFlush() still runs after sibling batches settle");
+  await processor.shutdown();
+});

@@ -180,7 +180,12 @@ export class FlushMetricReader extends MetricReader {
 
   protected override async onForceFlush(): Promise<void> {
     const forced = activeFlushContext()?.forceMetrics === true;
-    if (!forced && !this.due()) return;
+    if (!forced) {
+      if (!this.due()) return;
+      // Reserve the interval synchronously before awaiting collect() so concurrent non-forced
+      // flushes at the same timestamp do not both collect and export.
+      if (this.intervalMillis > 0) this.last = this.now();
+    }
     const dispatched = await this.run();
     if (dispatched) await this.exporter.forceFlush();
   }

@@ -189,6 +189,41 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
+function compressWithin(
+  body: Uint8Array,
+  budgetMillis: number,
+  shutdownSignal: AbortSignal,
+  timers: RetryTimers,
+): Promise<Uint8Array | undefined> {
+  if (shutdownSignal.aborted) {
+    return Promise.reject(
+      toError(
+        shutdownSignal.reason ??
+          new OtlpTimeoutError("o11y: the exporter shut down before the export finished"),
+      ),
+    );
+  }
+  let timer: unknown;
+  let onAbort: (() => void) | undefined;
+  const bounded = new Promise<never>((_, reject) => {
+    onAbort = () =>
+      reject(
+        toError(
+          shutdownSignal.reason ??
+            new OtlpTimeoutError("o11y: the exporter shut down before the export finished"),
+        ),
+      );
+    shutdownSignal.addEventListener("abort", onAbort, { once: true });
+    timer = timers.setTimeout(() => {
+      reject(new OtlpTimeoutError("o11y: the export did not finish before its deadline"));
+    }, clampTimerMillis(budgetMillis));
+  });
+  return Promise.race([gzipBytes(body), bounded]).finally(() => {
+    if (timer !== undefined) timers.clearTimeout(timer);
+    if (onAbort !== undefined) shutdownSignal.removeEventListener("abort", onAbort);
+  });
+}
+
 function failed(error: unknown): ExportResult {
   return { code: ExportResultCode.FAILED, error: toError(error) };
 }
@@ -262,7 +297,7 @@ export class FetchOtlpExporter<Internal> {
       let payload: Uint8Array = body;
       let compressed = false;
       if (compression === "gzip") {
-        const gz = await gzipBytes(body);
+        const gz = await compressWithin(body, initialBudget, controller.signal, timers);
         if (gz !== undefined) {
           payload = gz;
           compressed = true;
@@ -398,26 +433,12 @@ export class FetchOtlpExporter<Internal> {
         return { status: "success" };
       }
 
-      // Release the unread error body without blocking past the attempt deadline or shutdown.
+      // Release the unread error body asynchronously so a slow or hanging cancel() never stalls
+      // retry classification or consumes the remaining retry budget.
       try {
-        const cancelPromise = response.body?.cancel();
-        if (cancelPromise !== undefined) {
-          await Promise.race([cancelPromise.catch(() => {}), aborted.catch(() => {})]);
-        }
+        void response.body?.cancel().catch(() => {});
       } catch {
         // The body is not needed; a failure to release it changes nothing.
-      }
-      if (shutdownSignal.aborted) {
-        return { status: "failure", error: toError(shutdownSignal.reason) };
-      }
-      if (timedOut) {
-        return {
-          status: "failure",
-          error:
-            attemptController.signal.reason instanceof Error
-              ? attemptController.signal.reason
-              : new OtlpTimeoutError("o11y: the export did not finish before its deadline"),
-        };
       }
       const httpError = new OtlpHttpError(response.status);
       if (classification.kind === "retry") {

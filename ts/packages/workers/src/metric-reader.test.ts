@@ -124,6 +124,31 @@ test("a flush exports at most once per interval, and every export is cumulative"
   assert.equal(exporter.shutdowns, 1);
 });
 
+test("concurrent non-forced flushes with interval > 0 reserve the window before collect() and export once", async () => {
+  const now = 1_000_000;
+  let collects = 0;
+  const exporter = recordingExporter();
+  const reader = new FlushMetricReader({
+    exporter,
+    intervalMillis: 15_000,
+    timeoutMillis: 1000,
+    now: () => now,
+  });
+  const origCollect = reader.collect.bind(reader);
+  reader.collect = (opts) => {
+    collects++;
+    return origCollect(opts);
+  };
+  const provider = new MeterProvider({ readers: [reader] });
+  const counter = provider.getMeter("t").createCounter("concurrent");
+  counter.add(1);
+
+  await Promise.all([provider.forceFlush(), provider.forceFlush()]);
+  assert.equal(collects, 1, "only one concurrent non-forced flush collects within the 15 s window");
+  assert.equal(exporter.exported.length, 1);
+  await provider.shutdown();
+});
+
 test("interval 0 skips read-only flushes and unchanged cumulative snapshots, exporting only on change", async () => {
   const exporter = recordingExporter();
   const reader = new FlushMetricReader({ exporter, intervalMillis: 0, timeoutMillis: 1000 });

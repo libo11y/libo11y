@@ -66,14 +66,23 @@ export class IsolatedBatchLogRecordProcessor implements LogRecordProcessor {
     const deadlineAt = Date.now() + this.exportTimeoutMillis;
     const drained = this.buffer;
     this.buffer = [];
+    let firstError: unknown;
     if (drained.length > 0) {
       const promises: Promise<void>[] = [];
       for (let i = 0; i < drained.length; i += this.maxExportBatchSize) {
         promises.push(this.exportBatch(drained.slice(i, i + this.maxExportBatchSize), deadlineAt));
       }
-      await Promise.all(promises);
+      const settled = await Promise.allSettled(promises);
+      for (const res of settled) {
+        if (res.status === "rejected" && firstError === undefined) firstError = res.reason;
+      }
     }
-    await this.flushExporter(deadlineAt);
+    try {
+      await this.flushExporter(deadlineAt);
+    } catch (err) {
+      if (firstError === undefined) firstError = err;
+    }
+    if (firstError !== undefined) throw firstError;
   }
 
   shutdown(): Promise<void> {
@@ -83,15 +92,11 @@ export class IsolatedBatchLogRecordProcessor implements LogRecordProcessor {
       const drained = this.buffer;
       this.buffer = [];
       if (drained.length > 0) {
-        try {
-          const promises: Promise<void>[] = [];
-          for (let i = 0; i < drained.length; i += this.maxExportBatchSize) {
-            promises.push(this.exportBatch(drained.slice(i, i + this.maxExportBatchSize), deadlineAt));
-          }
-          await Promise.all(promises);
-        } catch {
-          // ExportWatch has already recorded the failure for the shutdown report.
+        const promises: Promise<void>[] = [];
+        for (let i = 0; i < drained.length; i += this.maxExportBatchSize) {
+          promises.push(this.exportBatch(drained.slice(i, i + this.maxExportBatchSize), deadlineAt));
         }
+        await Promise.allSettled(promises);
       }
       await this.exporter.shutdown();
     })();

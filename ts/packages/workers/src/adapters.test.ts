@@ -105,8 +105,8 @@ test("traceDurableObjectCall and traceDurableObjectStub emit CLIENT spans and in
     assert.equal(resolvedStub.id, "do-1");
     assert.equal(typeof resolvedStub.toString(), "string");
     assert.equal(resolvedStub.valueOf(), resolvedStub);
-    assert.equal(Object.hasOwn(resolvedStub, "id"), true);
-    assert.equal(Object.hasOwn(resolvedStub, "id"), true);
+    const hasOwn = resolvedStub.hasOwnProperty;
+    assert.equal(hasOwn.call(resolvedStub, "id"), true);
     assert.equal(resolvedStub.constructor, Object);
     assert.equal(JSON.stringify(resolvedStub), '{"id":"do-1"}');
     assert.equal(rec.spans().length, 0, "passthrough Object.prototype and JSON access emit no spans");
