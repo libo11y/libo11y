@@ -149,6 +149,42 @@ test("concurrent non-forced flushes with interval > 0 reserve the window before 
   await provider.shutdown();
 });
 
+test("empty or unchanged collection does not consume the export interval", async () => {
+  let now = 1_000_000;
+  const exporter = recordingExporter();
+  const reader = new FlushMetricReader({
+    exporter,
+    intervalMillis: 15_000,
+    timeoutMillis: 1000,
+    now: () => now,
+  });
+  const provider = new MeterProvider({ readers: [reader] });
+  const counter = provider.getMeter("t").createCounter("first");
+
+  // Empty flush before any measurement does not start the 15 s window.
+  await provider.forceFlush();
+  assert.equal(exporter.exported.length, 0);
+
+  // First measurement 1 ms later exports immediately.
+  now += 1;
+  counter.add(1);
+  await provider.forceFlush();
+  assert.equal(exporter.exported.length, 1);
+
+  // Advance past the interval; unchanged snapshot does not consume the next window.
+  now += 15_000;
+  await provider.forceFlush();
+  assert.equal(exporter.exported.length, 1);
+
+  // Next measurement 1 ms later exports immediately.
+  now += 1;
+  counter.add(1);
+  await provider.forceFlush();
+  assert.equal(exporter.exported.length, 2);
+
+  await provider.shutdown();
+});
+
 test("interval 0 skips read-only flushes and unchanged cumulative snapshots, exporting only on change", async () => {
   const exporter = recordingExporter();
   const reader = new FlushMetricReader({ exporter, intervalMillis: 0, timeoutMillis: 1000 });

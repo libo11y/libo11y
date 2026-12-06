@@ -147,6 +147,7 @@ export class FlushMetricReader extends MetricReader {
   private readonly timeoutMillis: number;
   private readonly now: () => number;
   private last: number | undefined;
+  private collecting = false;
   private lastExportedKey: string | undefined;
   private latestDispatchedKey: string | undefined;
   private lastSuccessSeq = 0;
@@ -180,18 +181,14 @@ export class FlushMetricReader extends MetricReader {
 
   protected override async onForceFlush(): Promise<void> {
     const forced = activeFlushContext()?.forceMetrics === true;
-    if (!forced) {
-      if (!this.due()) return;
-      // Reserve the interval synchronously before awaiting collect() so concurrent non-forced
-      // flushes at the same timestamp do not both collect and export.
-      if (this.intervalMillis > 0) this.last = this.now();
-    }
-    const dispatched = await this.run();
+    const reserve = !forced && this.intervalMillis > 0;
+    if (reserve && (this.collecting || !this.due())) return;
+    const dispatched = await this.run(reserve);
     if (dispatched) await this.exporter.forceFlush();
   }
 
   protected override async onShutdown(): Promise<void> {
-    await this.run();
+    await this.run(false);
     await this.exporter.shutdown();
   }
 
@@ -201,34 +198,45 @@ export class FlushMetricReader extends MetricReader {
   // and latestDispatchedKey are updated synchronously before awaiting export so concurrent
   // read-only flushes never stampede, while intervening transitions such as 1 -> 2 -> 1 while 2 is
   // in flight always dispatch.
-  private async run(): Promise<boolean> {
+  private async run(reserveCollection: boolean): Promise<boolean> {
     let dispatched = false;
+    if (reserveCollection) this.collecting = true;
     try {
-      const { resourceMetrics } = await this.collect({ timeoutMillis: this.timeoutMillis });
-      if (!hasAnyDataPoints(resourceMetrics)) return false;
+      let resourceMetrics: ResourceMetrics;
+      let hasDelta: boolean;
+      let key: string;
+      let trackCumulative: boolean;
+      let seq: number;
+      try {
+        const collected = await this.collect({ timeoutMillis: this.timeoutMillis });
+        resourceMetrics = collected.resourceMetrics;
+        if (!hasAnyDataPoints(resourceMetrics)) return false;
 
-      const hasDelta = hasDeltaPoints(resourceMetrics);
-      const key = fingerprintCumulative(resourceMetrics);
-      const hasExemplars =
-        this.exemplars !== undefined && hasPendingExemplars(this.exemplars, resourceMetrics);
+        hasDelta = hasDeltaPoints(resourceMetrics);
+        key = fingerprintCumulative(resourceMetrics);
+        const hasExemplars =
+          this.exemplars !== undefined && hasPendingExemplars(this.exemplars, resourceMetrics);
 
-      if (!hasDelta && !hasExemplars) {
-        if (
-          (this.inFlightCount === 0 && key === this.lastExportedKey) ||
-          (this.inFlightCount > 0 && key === this.latestDispatchedKey)
-        ) {
-          return false;
+        if (!hasDelta && !hasExemplars) {
+          if (
+            (this.inFlightCount === 0 && key === this.lastExportedKey) ||
+            (this.inFlightCount > 0 && key === this.latestDispatchedKey)
+          ) {
+            return false;
+          }
         }
-      }
 
-      const trackCumulative = key !== "";
-      const seq = ++this.nextSeq;
-      if (trackCumulative) {
-        this.inFlightCount += 1;
-        this.latestDispatchedKey = key;
+        trackCumulative = key !== "";
+        seq = ++this.nextSeq;
+        if (trackCumulative) {
+          this.inFlightCount += 1;
+          this.latestDispatchedKey = key;
+        }
+        this.last = this.now();
+        dispatched = true;
+      } finally {
+        if (reserveCollection) this.collecting = false;
       }
-      this.last = this.now();
-      dispatched = true;
 
       let result: ExportResult;
       try {
