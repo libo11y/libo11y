@@ -42,6 +42,8 @@ func TestParseRefuses(t *testing.T) {
 	}{
 		"remote section":           {`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"https://cdn.example/part.map"}]}`, ErrRemoteSection},
 		"remote section with map":  {`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"https://cdn.example/part.map","map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`, ErrRemoteSection},
+		"remote section empty url": {`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"","map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`, ErrRemoteSection},
+		"remote section null url":  {`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":null,"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`, ErrRemoteSection},
 		"null sections":            {`{"version":3,"sections":null}`, ErrInvalid},
 		"object sections":          {`{"version":3,"sections":{}}`, ErrInvalid},
 		"null section entry":       {`{"version":3,"sections":[null]}`, ErrInvalid},
@@ -345,4 +347,132 @@ func TestIndexMapLimits(t *testing.T) {
 	if _, err := Parse([]byte(hugeGap), Limits{MaxSegments: 1000}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("huge offset gap: got %v, want ErrTooLarge", err)
 	}
+}
+
+func TestIndexMapFlatSegmentBudgetParity(t *testing.T) {
+	// Three adjacent single-segment sections produce "AAAA;AAAA;AAAA":
+	// 3 segments + 2 line breaks = 5 units in the flat parser.
+	threeSections := []byte(`{"version":3,"sections":[` +
+		`{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}},` +
+		`{"offset":{"line":1,"column":0},"map":{"version":3,"sources":["b"],"names":[],"mappings":"AAAA"}},` +
+		`{"offset":{"line":2,"column":0},"map":{"version":3,"sources":["c"],"names":[],"mappings":"AAAA"}}` +
+		`]}`)
+	for _, cap := range []int{3, 4} {
+		if _, _, err := Flatten(threeSections, Limits{MaxSegments: cap}); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("threeSections MaxSegments=%d: got %v, want ErrTooLarge", cap, err)
+		}
+	}
+	lim := Limits{MaxSegments: 5}
+	flat, wasIndex, err := Flatten(threeSections, lim)
+	if err != nil || !wasIndex {
+		t.Fatalf("threeSections MaxSegments=5: wasIndex=%v err=%v", wasIndex, err)
+	}
+	if _, err := Parse(flat, lim); err != nil {
+		t.Fatalf("flat Parse failed at exact MaxSegments=5: %v", err)
+	}
+
+	// Ten adjacent empty sections on lines 0..9 produce 9 ';' line breaks.
+	var emptyBuf strings.Builder
+	emptyBuf.WriteString(`{"version":3,"sections":[`)
+	for i := range 10 {
+		if i > 0 {
+			emptyBuf.WriteByte(',')
+		}
+		emptyBuf.WriteString(`{"offset":{"line":`)
+		emptyBuf.WriteString(itoa(i))
+		emptyBuf.WriteString(`,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}`)
+	}
+	emptyBuf.WriteString(`]}`)
+	emptySections := []byte(emptyBuf.String())
+	if _, _, err := Flatten(emptySections, Limits{MaxSegments: 8}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("emptySections MaxSegments=8: got %v, want ErrTooLarge", err)
+	}
+	emptyLim := Limits{MaxSegments: 9}
+	emptyFlat, _, err := Flatten(emptySections, emptyLim)
+	if err != nil {
+		t.Fatalf("emptySections MaxSegments=9: %v", err)
+	}
+	if _, err := Parse(emptyFlat, emptyLim); err != nil {
+		t.Fatalf("flat Parse emptySections failed at exact MaxSegments=9: %v", err)
+	}
+}
+
+func TestIndexMapOutputByteBudget(t *testing.T) {
+	// sourceRoot expansion: small input with a 4 KiB sourceRoot and 16 distinct
+	// short source names would expand to >64 KiB if unchecked.
+	root := strings.Repeat("a", 4096) + "/"
+	var b strings.Builder
+	b.WriteString(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sourceRoot":"`)
+	b.WriteString(root)
+	b.WriteString(`","sources":[`)
+	for i := range 16 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`"s`)
+		b.WriteString(itoa(i))
+		b.WriteString(`.ts"`)
+	}
+	b.WriteString(`],"names":[],"mappings":"AAAA"}}]}`)
+	raw := []byte(b.String())
+	if _, _, err := Flatten(raw, Limits{MaxOutputBytes: 16 << 10}); !errors.Is(err, ErrOutputTooLarge) {
+		t.Fatalf("sourceRoot expansion: got %v, want ErrOutputTooLarge", err)
+	}
+
+	// Incremental encoding bound: gap produces >512 ';' bytes in mappings.
+	gapMap := []byte(`{"version":3,"sections":[{"offset":{"line":600,"column":0},"map":{"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA"}}]}`)
+	if _, _, err := Flatten(gapMap, Limits{MaxOutputBytes: 512}); !errors.Is(err, ErrOutputTooLarge) {
+		t.Fatalf("encoded output budget: got %v, want ErrOutputTooLarge", err)
+	}
+}
+
+func TestIndexMapManySameLineSections(t *testing.T) {
+	const count = 2000
+	var b strings.Builder
+	b.WriteString(`{"version":3,"sections":[`)
+	for i := range count {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"offset":{"line":0,"column":`)
+		b.WriteString(itoa(i * 2))
+		b.WriteString(`},"map":{"version":3,"sources":["s`)
+		b.WriteString(itoa(i))
+		b.WriteString(`.ts"],"names":[],"mappings":"AAAA"}}`)
+	}
+	b.WriteString(`]}`)
+	raw := []byte(b.String())
+	m, err := Parse(raw, Limits{})
+	if err != nil {
+		t.Fatalf("Parse %d same-line sections: %v", count, err)
+	}
+	flatBytes, wasIndex, err := Flatten(raw, Limits{})
+	if err != nil || !wasIndex {
+		t.Fatalf("Flatten %d same-line sections: wasIndex=%v err=%v", count, wasIndex, err)
+	}
+	flat := parseFlatOnly(t, flatBytes)
+	for _, idx := range []int{0, 1, 500, 1234, count - 1} {
+		col := idx*2 + 1
+		wantSrc := "s" + itoa(idx) + ".ts"
+		for label, mp := range map[string]*Map{"direct": m, "flat": flat} {
+			p, ok := mp.Lookup(1, col)
+			if !ok || p.Source != wantSrc || p.Line != 1 || p.Column != 1 {
+				t.Fatalf("%s Lookup(1,%d) = %+v %v, want %s:1:1", label, col, p, ok, wantSrc)
+			}
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }

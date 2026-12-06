@@ -340,14 +340,19 @@ func serve(ctx context.Context, cfg *o11yrum.Config, sink *o11yrum.OTLPSink, sto
 	var draining atomic.Bool
 	listeners := []*listener{{name: "", addr: cfg.Listen, srv: newServer(instrument(newMux(h, &draining), sdk, true), stderr)}}
 	for _, ing := range cfg.Edge.TrustedIngresses {
-		ingHandler, err := h.TrustedIngressHandler(ing.Name)
+		mw, err := h.TrustedIngressMiddleware(ing.Name)
 		if err != nil {
 			return err
 		}
+		// Hop authentication wraps the ServeMux so mux path-cleaning redirects
+		// cannot answer before peer CIDR and secret checks, and
+		// DisableGeneralOptionsHandler prevents OPTIONS * from bypassing auth.
+		srv := newServer(instrument(mw(newTrustedIngressMux(h)), sdk, true), stderr)
+		srv.DisableGeneralOptionsHandler = true
 		listeners = append(listeners, &listener{
 			name: fmt.Sprintf("trusted ingress %s ", ing.Name),
 			addr: ing.Listen,
-			srv:  newServer(instrument(newTrustedIngressMux(ingHandler), sdk, true), stderr),
+			srv:  srv,
 		})
 	}
 	if cfg.Replay.ReadListen != "" {
@@ -423,7 +428,7 @@ func reloadOnHangup(ctx context.Context, hup <-chan os.Signal, h *o11yrum.Handle
 		case <-hup:
 		}
 		if !tokenFile && !trustedIngresses {
-			_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: no replay.read_token_file or edge.trusted_ingresses to reload")
+			_, _ = fmt.Fprintln(stderr, "o11yrum-gateway: SIGHUP: no replay.read_token_file to reload")
 			continue
 		}
 		if tokenFile {

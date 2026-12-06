@@ -1236,6 +1236,12 @@ edge:
       country_header: CF-IPCountry
       secret_header: X-O11y-Edge-Secret
       secret_file: teeming-staging-edge-secret
+    - name: untrusted-cidr
+      listen: "127.0.0.1:0"
+      trusted_proxies: ["10.40.0.0/16"]
+      forwarded_header: X-Forwarded-For
+      secret_header: X-O11y-Edge-Secret
+      secret_file: teeming-staging-edge-secret
 apps:
   - service_name: shop-web
     origins: ["https://shop.example"]
@@ -1253,12 +1259,52 @@ sinks:
 	done := make(chan int, 1)
 	go func() { done <- run(ctx, []string{"-config", filepath.Join(dir, "gateway.yaml")}, io.Discard, pw) }()
 
-	const trustedMarker = "o11yrum-gateway: trusted ingress teeming-staging listening on "
-	addrs := waitForAddresses(t, tee, listeningMarker, trustedMarker)
-	primary, trusted := "http://"+addrs[0], "http://"+addrs[1]
+	const (
+		trustedMarker   = "o11yrum-gateway: trusted ingress teeming-staging listening on "
+		untrustedMarker = "o11yrum-gateway: trusted ingress untrusted-cidr listening on "
+	)
+	addrs := waitForAddresses(t, tee, listeningMarker, trustedMarker, untrustedMarker)
+	primary, trusted, untrusted := "http://"+addrs[0], "http://"+addrs[1], "http://"+addrs[2]
 	if primary == trusted {
 		t.Fatalf("primary and trusted ingress share an address: %s", primary)
 	}
+
+	rawHTTPStatus := func(addr, rawReq string) int {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Unauthenticated double-slash paths and OPTIONS * must be rejected with
+	// 401/403 by hop authentication, never 301 from ServeMux or 200 from
+	// net/http's general OPTIONS handler.
+	for _, tc := range []struct {
+		name, addr, req string
+		want            int
+	}{
+		{"double slash missing secret", addrs[1], "GET //_o11y/v1/logs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", http.StatusUnauthorized},
+		{"options star missing secret", addrs[1], "OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", http.StatusUnauthorized},
+		{"double slash untrusted CIDR", addrs[2], "GET //_o11y/v1/logs HTTP/1.1\r\nHost: localhost\r\nX-O11y-Edge-Secret: edge-secret-v1\r\nConnection: close\r\n\r\n", http.StatusForbidden},
+		{"options star untrusted CIDR", addrs[2], "OPTIONS * HTTP/1.1\r\nHost: localhost\r\nX-O11y-Edge-Secret: edge-secret-v1\r\nConnection: close\r\n\r\n", http.StatusForbidden},
+	} {
+		if got := rawHTTPStatus(tc.addr, tc.req); got != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	_ = untrusted
 
 	postLog := func(base, secret, xff, country string) int {
 		t.Helper()

@@ -464,16 +464,36 @@ func TestTrustedIngressEndToEnd(t *testing.T) {
 		if uw.Code != http.StatusCreated {
 			t.Fatalf("primary upload status = %d: %s", uw.Code, uw.Body)
 		}
-		// Source map upload via trusted ingress :8081 requires BOTH edge secret and Bearer token.
+		// Source map upload via trusted ingress :8081 requires edge secret,
+		// Bearer token, AND a valid visitor IP in forwarded_header.
+		for name, xff := range map[string]string{
+			"missing XFF": "",
+			"invalid XFF": "not-an-ip",
+		} {
+			ur := httptest.NewRequest(http.MethodPost, "/_o11y/v1/sourcemaps?service=teeming-web&version=1.0.1&url=/app.js", bytes.NewReader(fixtureMap(t)))
+			ur.RemoteAddr = "10.40.1.5:1234"
+			ur.Header.Set("Content-Type", "application/json")
+			ur.Header.Set("X-O11y-Edge-Secret", "staging-hop-secret-v1")
+			ur.Header.Set("Authorization", "Bearer ci-upload-token")
+			if xff != "" {
+				ur.Header.Set("X-Forwarded-For", xff)
+			}
+			urw := httptest.NewRecorder()
+			trusted.ServeHTTP(urw, ur)
+			if urw.Code != http.StatusBadRequest {
+				t.Fatalf("trusted ingress upload (%s): status = %d, want 400", name, urw.Code)
+			}
+		}
 		ur := httptest.NewRequest(http.MethodPost, "/_o11y/v1/sourcemaps?service=teeming-web&version=1.0.1&url=/app.js", bytes.NewReader(fixtureMap(t)))
 		ur.RemoteAddr = "10.40.1.5:1234"
 		ur.Header.Set("Content-Type", "application/json")
 		ur.Header.Set("X-O11y-Edge-Secret", "staging-hop-secret-v1")
 		ur.Header.Set("Authorization", "Bearer ci-upload-token")
+		ur.Header.Set("X-Forwarded-For", "198.51.100.82")
 		urw := httptest.NewRecorder()
 		trusted.ServeHTTP(urw, ur)
 		if urw.Code != http.StatusCreated {
-			t.Fatalf("trusted ingress upload status = %d: %s", urw.Code, urw.Body)
+			t.Fatalf("trusted ingress upload with XFF status = %d: %s", urw.Code, urw.Body)
 		}
 	})
 

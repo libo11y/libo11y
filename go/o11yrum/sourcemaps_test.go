@@ -133,34 +133,50 @@ func TestUploadGzipAndUpdateID(t *testing.T) {
 func TestUploadRefusals(t *testing.T) {
 	big := append([]byte(`{"version":3,"sources":[],"names":[],"mappings":"`), bytes.Repeat([]byte(";"), 70000)...)
 	big = append(big, `"}`...)
+	var expanded strings.Builder
+	expanded.WriteString(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sourceRoot":"`)
+	expanded.WriteString(strings.Repeat("r", 4096))
+	expanded.WriteString(`/","sources":[`)
+	for i := range 20 {
+		if i > 0 {
+			expanded.WriteByte(',')
+		}
+		expanded.WriteString(`"s`)
+		expanded.WriteString(string(rune('a' + i)))
+		expanded.WriteString(`.ts"`)
+	}
+	expanded.WriteString(`],"names":[],"mappings":"AAAA"}}]}`)
 	for name, tc := range map[string]struct {
 		method, query, auth, encoding string
 		body                          []byte
 		want                          int
 		contains                      string
 	}{
-		"no token":             {"POST", validUpload, "", "", nil, 401, ""},
-		"wrong token":          {"POST", validUpload, "Bearer secret-2", "", nil, 401, ""},
-		"basic auth":           {"POST", validUpload, "Basic c2VjcmV0LTE=", "", nil, 401, ""},
-		"token prefix":         {"POST", validUpload, "Bearer secret-", "", nil, 401, ""},
-		"app without token":    {"POST", "?service=shop-admin&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
-		"unknown service":      {"POST", "?service=nope&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
-		"bad version":          {"POST", "?service=shop-web&version=../x&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"no version":           {"POST", "?service=shop-web&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"bad update id":        {"POST", "?service=shop-web&version=1&update_id=a/b&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
-		"no url":               {"POST", "?service=shop-web&version=1", "Bearer secret-1", "", nil, 400, ""},
-		"too large":            {"POST", validUpload, "Bearer secret-1", "", big, 413, ""},
-		"gzip too large":       {"POST", validUpload, "Bearer secret-1", "gzip", gzipped(t, big), 413, ""},
-		"bad encoding":         {"POST", validUpload, "Bearer secret-1", "br", []byte("{}"), 415, ""},
-		"bad gzip":             {"POST", validUpload, "Bearer secret-1", "gzip", []byte("nope"), 400, ""},
-		"remote section":       {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"https://cdn.example/a.map"}]}`), 422, "remote index map sections"},
-		"nested index map":     {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sections":[]}}]}`), 422, "nested index maps"},
-		"negative offset":      {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":-1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "offset out of range"},
-		"non-monotonic offset": {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":2,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}},{"offset":{"line":1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "not monotonic"},
-		"aggregate segments":   {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":5000001,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 422, "too many mappings"},
-		"flattened too large":  {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":70000,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 413, "flattened source map"},
-		"not a map":            {"POST", validUpload, "Bearer secret-1", "", []byte(`nope`), 422, ""},
-		"get":                  {"GET", validUpload, "Bearer secret-1", "", nil, 405, ""},
+		"no token":                 {"POST", validUpload, "", "", nil, 401, ""},
+		"wrong token":              {"POST", validUpload, "Bearer secret-2", "", nil, 401, ""},
+		"basic auth":               {"POST", validUpload, "Basic c2VjcmV0LTE=", "", nil, 401, ""},
+		"token prefix":             {"POST", validUpload, "Bearer secret-", "", nil, 401, ""},
+		"app without token":        {"POST", "?service=shop-admin&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
+		"unknown service":          {"POST", "?service=nope&version=1&url=/a.js", "Bearer secret-1", "", nil, 401, ""},
+		"bad version":              {"POST", "?service=shop-web&version=../x&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"no version":               {"POST", "?service=shop-web&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"bad update id":            {"POST", "?service=shop-web&version=1&update_id=a/b&url=/a.js", "Bearer secret-1", "", nil, 400, ""},
+		"no url":                   {"POST", "?service=shop-web&version=1", "Bearer secret-1", "", nil, 400, ""},
+		"too large":                {"POST", validUpload, "Bearer secret-1", "", big, 413, ""},
+		"gzip too large":           {"POST", validUpload, "Bearer secret-1", "gzip", gzipped(t, big), 413, ""},
+		"bad encoding":             {"POST", validUpload, "Bearer secret-1", "br", []byte("{}"), 415, ""},
+		"bad gzip":                 {"POST", validUpload, "Bearer secret-1", "gzip", []byte("nope"), 400, ""},
+		"remote section":           {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"https://cdn.example/a.map"}]}`), 422, "remote index map sections"},
+		"remote section empty url": {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"","map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "remote index map sections"},
+		"remote section null url":  {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":null,"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "remote index map sections"},
+		"nested index map":         {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sections":[]}}]}`), 422, "nested index maps"},
+		"negative offset":          {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":-1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "offset out of range"},
+		"non-monotonic offset":     {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":2,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}},{"offset":{"line":1,"column":0},"map":{"version":3,"sources":[],"names":[],"mappings":""}}]}`), 422, "not monotonic"},
+		"aggregate segments":       {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":5000001,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 422, "too many mappings"},
+		"flattened too large":      {"POST", validUpload, "Bearer secret-1", "", []byte(`{"version":3,"sections":[{"offset":{"line":70000,"column":0},"map":{"version":3,"sources":["a"],"names":[],"mappings":"AAAA"}}]}`), 413, "flattened source map"},
+		"sourceRoot too large":     {"POST", validUpload, "Bearer secret-1", "", []byte(expanded.String()), 413, "flattened source map"},
+		"not a map":                {"POST", validUpload, "Bearer secret-1", "", []byte(`nope`), 422, ""},
+		"get":                      {"GET", validUpload, "Bearer secret-1", "", nil, 405, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := newUploadHandler(t)

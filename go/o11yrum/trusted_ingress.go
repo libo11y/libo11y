@@ -81,43 +81,65 @@ func loadTrustedIngressSecret(name, path string) ([32]byte, error) {
 	return sha256.Sum256([]byte(secret)), nil
 }
 
+// TrustedIngressMiddleware returns middleware for the named
+// edge.trusted_ingresses entry. It enforces peer CIDR membership (403) and a
+// constant-time shared secret header check (401) strictly before calling next,
+// strips the secret header, and attaches the validated ingress policy to the
+// request context. Wrap any ServeMux with this middleware so mux path-cleaning
+// redirects and route matching cannot run before hop authentication.
+func (h *Handler) TrustedIngressMiddleware(name string) (func(http.Handler) http.Handler, error) {
+	ing, ok := h.trustedIngresses[name]
+	if !ok {
+		return nil, fmt.Errorf("o11yrum: unknown trusted ingress %q", name)
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ap, err := netip.ParseAddrPort(r.RemoteAddr)
+			if err != nil || !containsAddr(ing.proxies, ap.Addr().Unmap()) {
+				http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+				return
+			}
+			vals := r.Header.Values(ing.secretHeader)
+			if len(vals) != 1 {
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			presented := strings.TrimSpace(vals[0])
+			want := ing.secretHash.Load()
+			if presented == "" || want == nil {
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			got := sha256.Sum256([]byte(presented))
+			if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			// Delete the secret header so it can never leak downstream.
+			r.Header.Del(ing.secretHeader)
+			ctx := context.WithValue(r.Context(), trustedIngressContextKey{}, ing)
+			req := r.WithContext(ctx)
+			defer func() {
+				if req.Pattern != "" {
+					r.Pattern = req.Pattern
+				}
+			}()
+			next.ServeHTTP(w, req)
+		})
+	}, nil
+}
+
 // TrustedIngressHandler returns an http.Handler for the named
 // edge.trusted_ingresses entry. It enforces peer CIDR membership (403) and a
 // constant-time shared secret header check (401) strictly before CORS
 // preflight handling and legacy proxy trust, strips the secret header, and
 // delegates to h with the validated ingress policy attached to the context.
 func (h *Handler) TrustedIngressHandler(name string) (http.Handler, error) {
-	ing, ok := h.trustedIngresses[name]
-	if !ok {
-		return nil, fmt.Errorf("o11yrum: unknown trusted ingress %q", name)
+	mw, err := h.TrustedIngressMiddleware(name)
+	if err != nil {
+		return nil, err
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ap, err := netip.ParseAddrPort(r.RemoteAddr)
-		if err != nil || !containsAddr(ing.proxies, ap.Addr().Unmap()) {
-			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-			return
-		}
-		vals := r.Header.Values(ing.secretHeader)
-		if len(vals) != 1 {
-			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-			return
-		}
-		presented := strings.TrimSpace(vals[0])
-		want := ing.secretHash.Load()
-		if presented == "" || want == nil {
-			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-			return
-		}
-		got := sha256.Sum256([]byte(presented))
-		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-			return
-		}
-		// Delete the secret header so it can never leak downstream.
-		r.Header.Del(ing.secretHeader)
-		ctx := context.WithValue(r.Context(), trustedIngressContextKey{}, ing)
-		h.ServeHTTP(w, r.WithContext(ctx))
-	}), nil
+	return mw(h), nil
 }
 
 // ReloadTrustedIngressSecrets re-reads every configured

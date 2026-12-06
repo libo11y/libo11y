@@ -31,20 +31,28 @@ type Limits struct {
 	// MaxSections caps the sections of an index map.
 	// Default 10000 when zero.
 	MaxSections int
+	// MaxOutputBytes caps resolved source/name strings and the flattened v3
+	// JSON document produced by Flatten for an index map. Default 32 MiB
+	// when zero.
+	MaxOutputBytes int
 }
 
 const (
-	defaultMaxSegments = 5_000_000
-	defaultMaxSections = 10_000
+	defaultMaxSegments    = 5_000_000
+	defaultMaxSections    = 10_000
+	defaultMaxOutputBytes = 32 << 20
 )
 
 var (
-	// ErrRemoteSection refuses an index map section that references a remote
-	// URL instead of embedding its source map.
+	// ErrRemoteSection refuses an index map section that carries a "url"
+	// field instead of embedding its source map.
 	ErrRemoteSection = errors.New("sourcemap: remote index map sections (url) are not supported")
 	// ErrTooLarge refuses a map with more segments, lines or sections than
 	// the limit.
 	ErrTooLarge = errors.New("sourcemap: too many mappings")
+	// ErrOutputTooLarge refuses an index map whose expanded sources/names
+	// or flattened v3 JSON exceeds Limits.MaxOutputBytes.
+	ErrOutputTooLarge = errors.New("sourcemap: flattened source map exceeds size limit")
 	// ErrInvalid refuses anything that is not a well-formed version 3 map.
 	ErrInvalid = errors.New("sourcemap: invalid source map")
 )
@@ -90,7 +98,7 @@ type rawMap struct {
 
 type rawSection struct {
 	Offset *rawOffset      `json:"offset"`
-	URL    string          `json:"url"`
+	URL    json.RawMessage `json:"url"`
 	Map    json.RawMessage `json:"map"`
 }
 
@@ -99,54 +107,42 @@ type rawOffset struct {
 	Column int64 `json:"column"`
 }
 
-type flatMap struct {
-	Version  int      `json:"version"`
-	File     string   `json:"file,omitempty"`
-	DebugID  string   `json:"debugId,omitempty"`
-	Sources  []string `json:"sources"`
-	Names    []string `json:"names"`
-	Mappings string   `json:"mappings"`
+type parsedMap struct {
+	m        *Map
+	wasIndex bool
+	file     string
+	debugID  string
 }
 
 // Parse decodes a version 3 source map, either flat or an embedded index map
 // with sections. A leading ")]}'" line, which some servers add against
 // cross-site script inclusion, is ignored.
 func Parse(data []byte, lim Limits) (*Map, error) {
-	m, _, _, _, err := parseRaw(data, lim)
-	return m, err
+	p, err := parseRaw(data, lim)
+	if err != nil {
+		return nil, err
+	}
+	return p.m, nil
 }
 
 // Flatten validates a version 3 source map (flat or index) under lim.
 // If raw is already a flat source map, it returns (raw, false, nil).
 // If raw is an index map, it merges all sections into a canonical flat
 // version 3 source map JSON document (without a "sections" field, preserving
-// top-level file and debugId) and returns (flatJSON, true, nil).
+// top-level file and debugId) bounded by lim.MaxOutputBytes and returns
+// (flatJSON, true, nil).
 func Flatten(raw []byte, lim Limits) ([]byte, bool, error) {
-	m, wasIndex, file, debugID, err := parseRaw(raw, lim)
+	lim = normalizeLimits(lim)
+	p, err := parseRaw(raw, lim)
 	if err != nil {
 		return nil, false, err
 	}
-	if !wasIndex {
+	if !p.wasIndex {
 		return raw, false, nil
 	}
-	sources := m.sources
-	if sources == nil {
-		sources = []string{}
-	}
-	names := m.names
-	if names == nil {
-		names = []string{}
-	}
-	out, err := json.Marshal(flatMap{
-		Version:  3,
-		File:     file,
-		DebugID:  debugID,
-		Sources:  sources,
-		Names:    names,
-		Mappings: m.encodeMappings(),
-	})
+	out, err := p.m.encodeFlat(p.file, p.debugID, lim.MaxOutputBytes)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return nil, false, err
 	}
 	return out, true, nil
 }
@@ -158,38 +154,49 @@ func normalizeLimits(lim Limits) Limits {
 	if lim.MaxSections <= 0 {
 		lim.MaxSections = defaultMaxSections
 	}
+	if lim.MaxOutputBytes <= 0 {
+		lim.MaxOutputBytes = defaultMaxOutputBytes
+	}
 	return lim
 }
 
-func parseRaw(data []byte, lim Limits) (m *Map, wasIndex bool, file, debugID string, err error) {
+func parseRaw(data []byte, lim Limits) (parsedMap, error) {
 	lim = normalizeLimits(lim)
 	data = bytes.TrimPrefix(data, []byte(")]}'"))
 	var raw rawMap
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, false, "", "", fmt.Errorf("%w: %w", ErrInvalid, err)
+		return parsedMap{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if raw.Version != 3 {
-		return nil, false, "", "", fmt.Errorf("%w: version %d", ErrInvalid, raw.Version)
+		return parsedMap{}, fmt.Errorf("%w: version %d", ErrInvalid, raw.Version)
 	}
 	if raw.Sections != nil {
 		if raw.Mappings != "" {
-			return nil, false, "", "", fmt.Errorf("%w: index map must not contain mappings", ErrInvalid)
+			return parsedMap{}, fmt.Errorf("%w: index map must not contain mappings", ErrInvalid)
 		}
-		m, err = parseIndexMap(raw.Sections, lim)
+		m, err := parseIndexMap(raw.Sections, lim)
 		if err != nil {
-			return nil, false, "", "", err
+			return parsedMap{}, err
 		}
-		return m, true, raw.File, raw.DebugID, nil
+		return parsedMap{m: m, wasIndex: true, file: raw.File, debugID: raw.DebugID}, nil
 	}
-	m = &Map{sources: make([]string, len(raw.Sources)), names: raw.Names}
+	m := &Map{sources: make([]string, len(raw.Sources)), names: raw.Names}
 	if err := m.decodeMappings(raw.Mappings, lim.MaxSegments); err != nil {
-		return nil, false, "", "", err
+		return parsedMap{}, err
 	}
 	for i, s := range raw.Sources {
 		m.sources[i] = joinRoot(raw.SourceRoot, s)
 	}
 	m.finalize()
-	return m, false, raw.File, raw.DebugID, nil
+	return parsedMap{m: m, wasIndex: false, file: raw.File, debugID: raw.DebugID}, nil
+}
+
+type indexParseState struct {
+	units       int
+	maxSegments int
+	lastSegLine int64
+	lastSegCol  int64
+	hasLastSeg  bool
 }
 
 func parseIndexMap(rawSections json.RawMessage, lim Limits) (*Map, error) {
@@ -211,13 +218,12 @@ func parseIndexMap(rawSections json.RawMessage, lim Limits) (*Map, error) {
 	}
 	srcIndex := make(map[string]int32)
 	nameIndex := make(map[string]int32)
-	units := 0
+	strBytes := 0
+	st := indexParseState{maxSegments: lim.MaxSegments}
 	var prevOffLine, prevOffCol int64
-	var lastSegLine, lastSegCol int64
-	hasLastSeg := false
 
 	for idx, sec := range sections {
-		if sec.URL != "" {
+		if sec.URL != nil {
 			return nil, ErrRemoteSection
 		}
 		if sec.Offset == nil {
@@ -230,7 +236,7 @@ func parseIndexMap(rawSections json.RawMessage, lim Limits) (*Map, error) {
 		if idx > 0 && (offLine < prevOffLine || (offLine == prevOffLine && offCol < prevOffCol)) {
 			return nil, fmt.Errorf("%w: section %d offset is not monotonic", ErrInvalid, idx)
 		}
-		if hasLastSeg && (lastSegLine > offLine || (lastSegLine == offLine && lastSegCol >= offCol)) {
+		if st.hasLastSeg && (st.lastSegLine > offLine || (st.lastSegLine == offLine && st.lastSegCol >= offCol)) {
 			return nil, fmt.Errorf("%w: section %d overlaps previous section", ErrInvalid, idx)
 		}
 		prevOffLine, prevOffCol = offLine, offCol
@@ -251,53 +257,79 @@ func parseIndexMap(rawSections json.RawMessage, lim Limits) (*Map, error) {
 		}
 
 		srcMap := make([]int32, len(secRaw.Sources))
+		var localSrc map[string]int32
+		if secRaw.SourceRoot != "" && len(secRaw.Sources) > 1 {
+			localSrc = make(map[string]int32, len(secRaw.Sources))
+		}
 		for i, s := range secRaw.Sources {
+			if localSrc != nil {
+				if existing, ok := localSrc[s]; ok {
+					srcMap[i] = existing
+					continue
+				}
+			}
+			if joinedLen(secRaw.SourceRoot, s) > lim.MaxOutputBytes {
+				return nil, ErrOutputTooLarge
+			}
 			resolved := joinRoot(secRaw.SourceRoot, s)
-			if existing, ok := srcIndex[resolved]; ok {
-				srcMap[i] = existing
-			} else {
-				id := int32(len(m.sources))
+			id, ok := srcIndex[resolved]
+			if !ok {
+				if strBytes+len(resolved) > lim.MaxOutputBytes {
+					return nil, ErrOutputTooLarge
+				}
+				strBytes += len(resolved)
+				id = int32(len(m.sources))
 				srcIndex[resolved] = id
 				m.sources = append(m.sources, resolved)
-				srcMap[i] = id
+			}
+			srcMap[i] = id
+			if localSrc != nil {
+				localSrc[s] = id
 			}
 		}
 		nameMap := make([]int32, len(secRaw.Names))
 		for i, n := range secRaw.Names {
-			if existing, ok := nameIndex[n]; ok {
-				nameMap[i] = existing
-			} else {
-				id := int32(len(m.names))
+			id, ok := nameIndex[n]
+			if !ok {
+				if strBytes+len(n) > lim.MaxOutputBytes {
+					return nil, ErrOutputTooLarge
+				}
+				strBytes += len(n)
+				id = int32(len(m.names))
 				nameIndex[n] = id
 				m.names = append(m.names, n)
-				nameMap[i] = id
 			}
+			nameMap[i] = id
 		}
 
 		// Position m.lines so that offLine is the open line ready to receive
-		// this section's first line.
+		// this section's first line, charging every inter-section ';' separator
+		// against MaxSegments so the flattened map never exceeds the flat
+		// parser's budget.
 		closedLines := int64(len(m.lines) - 1)
 		if offLine < closedLines {
 			// Either trailing empty lines followed the last segment, or we are
 			// appending to the same line after an earlier section's segments.
 			m.lines = m.lines[:offLine+1]
-		} else if gap := offLine - closedLines; gap > 0 {
-			if gap > int64(lim.MaxSegments-units) {
+		} else {
+			gap := offLine - closedLines
+			breaks := gap
+			if closedLines > 0 {
+				breaks++
+			}
+			if breaks > int64(st.maxSegments-st.units) {
 				return nil, ErrTooLarge
 			}
-			units += int(gap)
-			end := int32(len(m.segs))
-			for range gap {
-				m.lines = append(m.lines, end)
+			st.units += int(breaks)
+			if gap > 0 {
+				end := int32(len(m.segs))
+				for range gap {
+					m.lines = append(m.lines, end)
+				}
 			}
 		}
 
-		if err := m.decodeSectionMappings(
-			secRaw.Mappings, srcMap, nameMap,
-			offLine, offCol,
-			&units, lim.MaxSegments,
-			&lastSegLine, &lastSegCol, &hasLastSeg,
-		); err != nil {
+		if err := m.decodeSectionMappings(secRaw.Mappings, srcMap, nameMap, offLine, offCol, &st); err != nil {
 			return nil, err
 		}
 	}
@@ -328,6 +360,17 @@ func joinRoot(root, src string) string {
 		return root + src
 	}
 	return root + "/" + src
+}
+
+// joinedLen returns len(joinRoot(root, src)) without allocating.
+func joinedLen(root, src string) int {
+	if root == "" || strings.Contains(src, "://") || strings.HasPrefix(src, "/") {
+		return len(src)
+	}
+	if strings.HasSuffix(root, "/") {
+		return len(root) + len(src)
+	}
+	return len(root) + 1 + len(src)
 }
 
 const b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -422,30 +465,30 @@ func (m *Map) decodeSectionMappings(
 	s string,
 	srcMap, nameMap []int32,
 	offLine, offCol int64,
-	units *int,
-	maxSegments int,
-	lastSegLine, lastSegCol *int64,
-	hasLastSeg *bool,
+	st *indexParseState,
 ) error {
 	var genCol, src, srcLine, srcCol, name int64
 	curLine := offLine
 	localLine := int64(0)
-	lineStart := int(m.lines[offLine])
+	// Earlier sections on offLine are already sorted with all columns strictly
+	// below offCol, so sorting only newly appended segments from sectionLineStart
+	// keeps same-line multi-section decoding linear.
+	sectionLineStart := len(m.segs)
 	endLine := func() {
-		sortLine(m.segs[lineStart:])
-		if len(m.segs) > lineStart {
-			*hasLastSeg = true
-			*lastSegLine = curLine
-			*lastSegCol = int64(m.segs[len(m.segs)-1].genCol)
+		sortLine(m.segs[sectionLineStart:])
+		if len(m.segs) > sectionLineStart {
+			st.hasLastSeg = true
+			st.lastSegLine = curLine
+			st.lastSegCol = int64(m.segs[len(m.segs)-1].genCol)
 		}
-		lineStart = len(m.segs)
-		m.lines = append(m.lines, int32(lineStart))
+		sectionLineStart = len(m.segs)
+		m.lines = append(m.lines, int32(sectionLineStart))
 		curLine++
 	}
 	for i := 0; i < len(s); {
 		switch s[i] {
 		case ';':
-			if *units++; *units > maxSegments {
+			if st.units++; st.units > st.maxSegments {
 				return ErrTooLarge
 			}
 			if curLine >= math.MaxInt32 {
@@ -505,7 +548,7 @@ func (m *Map) decodeSectionMappings(
 			}
 			seg.name = nameMap[name]
 		}
-		if *units++; *units > maxSegments {
+		if st.units++; st.units > st.maxSegments {
 			return ErrTooLarge
 		}
 		m.segs = append(m.segs, seg)
@@ -514,43 +557,140 @@ func (m *Map) decodeSectionMappings(
 	return nil
 }
 
-// encodeMappings serializes m's decoded segments back into a flat Source Map
-// v3 VLQ mappings string.
-func (m *Map) encodeMappings() string {
-	numLines := len(m.lines) - 1
-	if numLines <= 0 {
-		return ""
+// boundedBuf appends bytes while refusing to exceed max bytes.
+type boundedBuf struct {
+	buf []byte
+	max int
+}
+
+func (b *boundedBuf) writeByte(c byte) error {
+	if len(b.buf)+1 > b.max {
+		return ErrOutputTooLarge
 	}
-	buf := make([]byte, 0, len(m.segs)*6+numLines)
+	b.buf = append(b.buf, c)
+	return nil
+}
+
+func (b *boundedBuf) writeBytes(p []byte) error {
+	if len(b.buf)+len(p) > b.max {
+		return ErrOutputTooLarge
+	}
+	b.buf = append(b.buf, p...)
+	return nil
+}
+
+func (b *boundedBuf) writeString(s string) error {
+	if len(b.buf)+len(s) > b.max {
+		return ErrOutputTooLarge
+	}
+	b.buf = append(b.buf, s...)
+	return nil
+}
+
+func (b *boundedBuf) writeJSONString(s string) error {
+	if len(b.buf)+len(s)+2 > b.max {
+		return ErrOutputTooLarge
+	}
+	enc, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return b.writeBytes(enc)
+}
+
+// encodeFlat serializes m into a canonical flat Source Map v3 JSON document
+// bounded incrementally by maxBytes.
+func (m *Map) encodeFlat(file, debugID string, maxBytes int) ([]byte, error) {
+	numLines := max(0, len(m.lines)-1)
+	est := min(maxBytes, 128+len(m.segs)*6+numLines)
+	b := boundedBuf{buf: make([]byte, 0, max(0, est)), max: maxBytes}
+	if err := b.writeString(`{"version":3`); err != nil {
+		return nil, err
+	}
+	if file != "" {
+		if err := b.writeString(`,"file":`); err != nil {
+			return nil, err
+		}
+		if err := b.writeJSONString(file); err != nil {
+			return nil, err
+		}
+	}
+	if debugID != "" {
+		if err := b.writeString(`,"debugId":`); err != nil {
+			return nil, err
+		}
+		if err := b.writeJSONString(debugID); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.writeString(`,"sources":[`); err != nil {
+		return nil, err
+	}
+	for i, s := range m.sources {
+		if i > 0 {
+			if err := b.writeByte(','); err != nil {
+				return nil, err
+			}
+		}
+		if err := b.writeJSONString(s); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.writeString(`],"names":[`); err != nil {
+		return nil, err
+	}
+	for i, n := range m.names {
+		if i > 0 {
+			if err := b.writeByte(','); err != nil {
+				return nil, err
+			}
+		}
+		if err := b.writeJSONString(n); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.writeString(`],"mappings":"`); err != nil {
+		return nil, err
+	}
+	var scratch [40]byte
 	var prevSrc, prevSrcLine, prevSrcCol, prevName int64
 	for l := range numLines {
 		if l > 0 {
-			buf = append(buf, ';')
+			if err := b.writeByte(';'); err != nil {
+				return nil, err
+			}
 		}
 		var prevGenCol int64
 		segs := m.segs[m.lines[l]:m.lines[l+1]]
 		for j, seg := range segs {
+			segBuf := scratch[:0]
 			if j > 0 {
-				buf = append(buf, ',')
+				segBuf = append(segBuf, ',')
 			}
 			gc := int64(seg.genCol)
-			buf = appendVLQ(buf, gc-prevGenCol)
+			segBuf = appendVLQ(segBuf, gc-prevGenCol)
 			prevGenCol = gc
 			if seg.src >= 0 {
 				s, sl, sc := int64(seg.src), int64(seg.srcLine), int64(seg.srcCol)
-				buf = appendVLQ(buf, s-prevSrc)
-				buf = appendVLQ(buf, sl-prevSrcLine)
-				buf = appendVLQ(buf, sc-prevSrcCol)
+				segBuf = appendVLQ(segBuf, s-prevSrc)
+				segBuf = appendVLQ(segBuf, sl-prevSrcLine)
+				segBuf = appendVLQ(segBuf, sc-prevSrcCol)
 				prevSrc, prevSrcLine, prevSrcCol = s, sl, sc
 				if seg.name >= 0 {
 					nm := int64(seg.name)
-					buf = appendVLQ(buf, nm-prevName)
+					segBuf = appendVLQ(segBuf, nm-prevName)
 					prevName = nm
 				}
 			}
+			if err := b.writeBytes(segBuf); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return string(buf)
+	if err := b.writeString(`"}`); err != nil {
+		return nil, err
+	}
+	return b.buf, nil
 }
 
 // appendVLQ appends one base64 VLQ-encoded signed integer to dst.
