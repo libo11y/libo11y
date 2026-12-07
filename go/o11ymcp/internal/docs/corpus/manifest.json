@@ -4,8 +4,8 @@
       "path": "README.md",
       "title": "libo11y",
       "category": "readme",
-      "sha256": "9084ae63442e338b18beb418c065eb46c28d5d28a36f21d7cc95ce1d1b129551",
-      "bytes": 39083
+      "sha256": "475b0b6ffc45a3f3d7f95cd761e8c60e3df4103a3018e6fae1ad1c37b2b20df7",
+      "bytes": 39328
     },
     {
       "path": "agents/skills/libo11y-contributing/SKILL.md",
@@ -445,8 +445,8 @@
       "path": "ts/packages/effect/README.md",
       "title": "@libo11y/effect",
       "category": "readme",
-      "sha256": "2ca6632891919c19fb96f788ef305d218bf9b564d695537a1b4fd546810ca28b",
-      "bytes": 12951
+      "sha256": "91a1d178ec29ec83de6411a9902d8d1b17cf169386f12f6a74fa6feb53b1905c",
+      "bytes": 12955
     },
     {
       "path": "ts/packages/mcp/README.md",
@@ -557,8 +557,8 @@
       "path": "ts/packages/workers/README.md",
       "title": "@libo11y/workers",
       "category": "readme",
-      "sha256": "688aa29bca16b41d8f32602b9b821c00a94da03e57825f4ceca3bccc049df32f",
-      "bytes": 15482
+      "sha256": "05bf6c578c6c5fbb04ad30ba3d078a61c41dde81bf4fd8a31477a7eae820e33e",
+      "bytes": 15486
     },
     {
       "path": "zig/README.md",

@@ -767,13 +767,17 @@ The 17 TypeScript packages release in lockstep. One `ts/vX.Y.Z` tag publishes
 `@libo11y/rum-react-native`, `@libo11y/rum-expo-router`,
 `@libo11y/sourcemaps`, `@libo11y/workers`, and `@libo11y/effect` at version
 X.Y.Z, with npm provenance through npm trusted publishing for packages
-already registered on npm. The first version on npm is `0.1.1`, and
+already registered on npm. Since `0.6.0` a maintainer publishes them by
+hand, without provenance, because npm's token exchange rejects this
+repository's GitHub OIDC tokens
+([npm/cli#9969](https://github.com/npm/cli/issues/9969)); the release
+skips the versions already on npm. The first version on npm is `0.1.1`, and
 `@libo11y/web` and `@libo11y/webext` join at `0.2.1`. The RUM packages and
 `@libo11y/sourcemaps` first ship in `ts/v0.3.0`, and `@libo11y/rum-replay`
 and `@libo11y/react-native` in `ts/v0.4.0`; all seven join npm at `0.4.0`.
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` first ship in
 `ts/v0.6.0` and join npm there. `@libo11y/workers` and `@libo11y/effect`
-first ship in `ts/v0.8.0` and join npm at `0.9.0`. All seventeen packages
+first ship in `ts/v0.8.0` and join npm there. All seventeen packages
 are published on npm at `0.9.0` and attached as tarballs to the `ts/v0.9.0`
 GitHub Release. The TypeScript packages at `ts/v0.9.0` implement spec 1.5.0. Each
 TypeScript release is listed in [`ts/CHANGELOG.md`](ts/CHANGELOG.md).
@@ -11214,7 +11218,7 @@ everything else the telemetry exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
-The package first ships in `ts/v0.8.0` and is published on npm at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
 (and attached as a tarball to the
 [`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
 
@@ -14615,7 +14619,7 @@ and cron triggers, and an authenticated RUM gateway proxy helper.
 npm install @libo11y/workers
 ```
 
-The package first ships in `ts/v0.8.0` and is published on npm at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
 (and attached as a tarball to the
 [`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
 
