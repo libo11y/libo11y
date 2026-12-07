@@ -5,6 +5,7 @@ package o11yrum
 // fails the build here instead of silently missing data.
 const (
 	keyServiceName       = "service.name"
+	keyDeploymentEnv     = "deployment.environment.name"
 	keySessionID         = "session.id"
 	keyEventName         = "event.name"
 	keyCountry           = "geo.country.iso_code"

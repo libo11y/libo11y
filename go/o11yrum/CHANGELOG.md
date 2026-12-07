@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The standard derived RUM metrics (`o11y.rum.views`, `o11y.rum.errors`,
+  `o11y.rum.frustrations`, `o11y.rum.browser.long_animation_frames` and the
+  web vital histograms) now carry the client's `deployment.environment.name`
+  from its resource, as the specification's metric resource label policy
+  requires. Without it, production, staging, development and test RUM shared
+  one series. Values other than `production`, `staging`, `development` and
+  `test` become `other`, so a client cannot mint series. Only the resource
+  counts, never a record attribute. A resource without the attribute adds no
+  label. Operator-defined metrics and app metrics do not carry it yet.
+
 ## [0.9.0] - 2026-12-06
 
 Adds Source Map v3 index map uploads, such as Metro bundles, and
