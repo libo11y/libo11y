@@ -78,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0] - 2026-11-28
 
+Ships the first .NET packages, with the `Libo11y` SDK, ASP.NET Core,
+`HttpClient` and ADO.NET integrations, the `O11yRecorder` test harness
+and the `libo11y` CLI tool.
+
 ### Added
 
 - Multi-project .NET solution (`Libo11y.Spec`, `Libo11y`, `Libo11y.AspNetCore`, `Libo11y.Db`, `Libo11y.Testing`, `Libo11y.Cli`).

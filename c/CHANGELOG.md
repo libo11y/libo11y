@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.0] - 2026-11-29
 
+Aligns `o11y/spec.h` with spec 1.3.0, adds configurable propagators and
+version macros, and breaks the ABI with `struct_size` options and a separate
+`libo11ytest.a`.
+
 ### Added
 
 - Spec 1.3.0 / semconv v1.41.0 alignment in generated `o11y/spec.h`.
@@ -42,6 +46,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Eliminated memory leaks on failed `o11y_setup`, `o11y_init`, `o11y_test_start`, and observable metric callbacks (detached and freed safely on `o11y_destroy` / `o11y_test_destroy` without racing concurrent `o11y_shutdown` or `o11y_force_flush`), and disabled bundled UBSan runtime in static/shared libraries.
 
 ## [0.1.0] - 2026-11-27
+
+Ships the first C11 library, `libo11y.a` and `libo11y.so` over the Zig
+engine, with a generated `o11y/spec.h` and the `libo11ytest.a` test harness.
 
 ### Added
 

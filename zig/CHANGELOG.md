@@ -12,6 +12,10 @@ Requires Zig 0.17.1.
 
 ## [0.2.0] - 2026-11-29
 
+Moves `o11y.spec` to spec 1.3.0, opens the identity, PII and registry
+namespaces to bindings such as the C library, and fixes shutdown and
+`o11yhttp.Client` defects.
+
 ### Added
 
 - `o11y`: the `o11y.identity`, `o11y.pii`, `o11y.endpoint`, and
@@ -333,6 +337,10 @@ Requires Zig 0.17.1.
   ran out is a no-op handle. It was returned without its callbacks.
 
 ## [0.1.0] - 2026-11-26
+
+Ships the first Zig package, an OpenTelemetry SDK with OTLP over
+HTTP and gRPC, the `o11ytest` harness and HTTP, PostgreSQL and SQLite
+instrumentation.
 
 ### Added
 

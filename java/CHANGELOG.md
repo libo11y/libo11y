@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - 2026-11-29
 
+Rebuilds the Spring Boot starter on Spring Boot 4.2's own OpenTelemetry
+and Observation pipeline, adds typed `Spec` keys and enums, and fixes
+the 0.1.0 review defects.
+
 Reworks `libo11y-spring-boot-starter` to extend Spring Boot 4.2+'s `spring-boot-starter-opentelemetry` and Micrometer Observation pipeline instead of replacing them, introduces typed `Spec` keys/enums and JSpecify nullness annotations, and fixes the `java/v0.1.0` review defects across redaction, SQL sanitization, OTLP/Logback/shutdown bounds, and container ID detection.
 
 ### Added
@@ -153,6 +157,9 @@ Reworks `libo11y-spring-boot-starter` to extend Spring Boot 4.2+'s `spring-boot-
 - `Detached.startLinked(Telemetry, Tracer, String, Carrier)`. Its `telemetry` argument was never read. Use `Detached.startLinked(Tracer, String, Carrier)`.
 
 ## [0.1.0] - 2026-11-28
+
+Ships the first Java release for Java 21, with the core SDK, the Micrometer
+bridge, a Spring Boot 4 starter and the `O11yRecorder` test harness.
 
 The first release. It implements spec 1.3.0.
 

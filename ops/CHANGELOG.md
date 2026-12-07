@@ -9,11 +9,18 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [0.2.0] - 2026-12-03
 
+Adds a Pipeline stages row to the gateway dashboard with latency by
+ingest stage, batch size by signal and HTTP request p99 by route.
+
 ### Added
 
 - A Pipeline stages row on the gateway dashboard: p50 and p99 latency by ingest stage, each stage's share of pipeline time, decompressed batch size p50 and p99 by signal, and HTTP request p99 by route. It reads the gateway's new `o11yrum_stage_duration_seconds`, `o11yrum_batch_size_bytes` and `http_server_request_duration_seconds` histograms, which the metric catalog now records.
 
 ## [0.1.1] - 2026-11-28
+
+Fixes dashboard panels that showed "No data" instead of 0, adds sample
+counts to web vitals p75 tables, and limits app pickers to apps that
+post RUM.
 
 ### Fixed
 
@@ -22,6 +29,10 @@ and this module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - The errors and frustration dashboard and the session explorer pick apps from the apps that post RUM (`label_values(o11y_rum_views_total, service_name)`), and All selects exactly those apps. All used to be `.+`, and the explorer listed every Loki `service_name`, so a Loki panel with All read every log stream in Loki, not only RUM. The session explorer gains a Prometheus datasource variable for the picker; its panels still read only Loki and Tempo.
 
 ## [0.1.0] - 2026-11-27
+
+Ships the first RUM ops pack: Grafana dashboards, recording and alert
+rules with runbooks, and `opsgen`, which generates them from Go code and
+`thresholds.yaml`.
 
 ### Added
 

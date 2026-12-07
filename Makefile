@@ -8,7 +8,7 @@ GO_TEST_P ?= 4
 # gate runs on each module separately.
 GO_MODULES := go go/o11ygin go/o11yconnect go/o11ysql go/o11yrum go/o11ymcp ops
 
-.PHONY: spec-check spec-generate spec-drift ops-generate ops-check ops-integration-up ops-integration-down ops-integration ops-promtool-test ops-release-check ops-release-check-test test lint vet tidy-check vuln release-check zig-release-check python-release-check rust-release-check rust-release-check-test c-release-check dotnet-release-check o11yrum-release-check print-o11yrum-release-version o11yrum-image o11ymcp-release-check print-o11ymcp-release-version o11ymcp-image schema-published schema-published-test release-notes-test release-tag-test ts-browser-bundle-test ts-rn-bundle-test ts-npm-plan-test ts-install ts-check ts-size ts-browser-test ts-rn-check ts-rn-ios rum-e2e rust-check rust-msrv zig-check zig-integrations-check zig-hygiene-test python-check python-hygiene-test c-check c-sanitize ruby-check ruby-release-check ruby-gem-plan-test dotnet-check java-check java-format java-hygiene-test java-release-check java-release-check-test java-central-publish-test ci
+.PHONY: spec-check spec-generate spec-drift ops-generate ops-check ops-integration-up ops-integration-down ops-integration ops-promtool-test ops-release-check ops-release-check-test test lint vet tidy-check vuln release-check zig-release-check python-release-check rust-release-check rust-release-check-test c-release-check dotnet-release-check o11yrum-release-check print-o11yrum-release-version o11yrum-image o11ymcp-release-check print-o11ymcp-release-version o11ymcp-image schema-published schema-published-test release-notes-test changelog-check changelog-check-test release-tag-test ts-browser-bundle-test ts-rn-bundle-test ts-npm-plan-test ts-install ts-check ts-size ts-browser-test ts-rn-check ts-rn-ios rum-e2e rust-check rust-msrv zig-check zig-integrations-check zig-hygiene-test python-check python-hygiene-test c-check c-sanitize ruby-check ruby-release-check ruby-gem-plan-test dotnet-check java-check java-format java-hygiene-test java-release-check java-release-check-test java-central-publish-test ci
 
 # Validate the spec registry against the libo11y policy suite (naming,
 # ownership, sensitivity, cardinality, events, units).
@@ -396,6 +396,15 @@ schema-published-test:
 release-notes-test:
 	scripts/release-notes_test.sh
 
+# Check that every released section of every tracked CHANGELOG.md opens
+# with a summary sentence, which o11y.ing shows as the release highlight.
+changelog-check:
+	scripts/changelog-summary-check.sh
+
+# Test changelog-summary-check.sh against fixture changelogs.
+changelog-check-test:
+	scripts/changelog-summary-check_test.sh
+
 # Test release-tag.sh, which routes a release tag to its family, directory,
 # module and version in the release workflow.
 release-tag-test:
@@ -640,4 +649,4 @@ java-hygiene-test:
 
 # vuln runs last: it depends on the advisory database and the toolchain's
 # patch level, so local runs exercise every other gate first.
-ci: lint vet test tidy-check spec-check spec-drift agents-drift ops-check ops-integration ts-check ts-size ts-browser-test ts-rn-check rum-e2e o11yrum-image o11ymcp-image rust-check rust-msrv zig-check python-check c-check ruby-check dotnet-check java-check schema-published-test release-notes-test release-tag-test ops-promtool-test ops-release-check-test rust-release-check-test java-central-publish-test ts-browser-bundle-test ts-rn-bundle-test ts-npm-plan-test ruby-gem-plan-test release-check vuln
+ci: lint vet test tidy-check spec-check spec-drift agents-drift ops-check ops-integration ts-check ts-size ts-browser-test ts-rn-check rum-e2e o11yrum-image o11ymcp-image rust-check rust-msrv zig-check python-check c-check ruby-check dotnet-check java-check schema-published-test release-notes-test changelog-check changelog-check-test release-tag-test ops-promtool-test ops-release-check-test rust-release-check-test java-central-publish-test ts-browser-bundle-test ts-rn-bundle-test ts-npm-plan-test ruby-gem-plan-test release-check vuln

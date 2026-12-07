@@ -3765,7 +3765,13 @@ on Linux and macOS.
 - Semantic versioning per language ecosystem norms.
 - No lockstep releases across languages. A change to shared docs never
   forces a release.
-- Each language keeps a `CHANGELOG.md` in Keep a Changelog format.
+- Each language keeps a `CHANGELOG.md` in Keep a Changelog format, as do
+  the o11yrum gateway, the o11ymcp server, the ops pack and the spec.
+  Every released `## [X.Y.Z] - date` section opens with one summary
+  sentence of at most 200 characters, before any `###` heading, saying
+  what the release is for. o11y.ing shows it as the release's highlight
+  and it starts the GitHub Release notes. `make changelog-check` enforces
+  it for every tracked changelog.
 - The Go family is four modules: `github.com/libo11y/libo11y/go` and
   the submodules `go/o11ygin`, `go/o11yconnect` and `go/o11ysql`. They
   release together at one version. A release tags `go/vX.Y.Z` first, then
@@ -4242,6 +4248,7 @@ install that version locally. Keep the two in step when adding a gate.
 | `make o11yrum-release-check` | `scripts/o11yrum-release-check.sh` at `O11YRUM_RELEASE_VERSION` against a throwaway local remote: `go.mod` has no replace directive and the parent version it requires has a `go/` tag, the module is tidy and builds, vets and tests against that release, `go install` of the command at the tag reports the version, and an external consumer builds (needs a clean tree) |
 | `make release-check` | the Go release sequence, the o11yrum release check, packing and a consumer smoke test of the TypeScript packages (including the browser bundle check), the Zig consumer tarball smoke test, the Python wheel/sdist build and consumer smoke test, the Rust, C, .NET, Ruby and Java release checks, and the ops release check (needs a clean tree) |
 | `make release-notes-test`, `make release-tag-test` | the release workflow's scripts: changelog sections become release notes, and each release tag routes to its kind, module, version, version line and changelog |
+| `make changelog-check`, `make changelog-check-test` | every released changelog section opens with a summary sentence of at most 200 characters, and the check's own tests |
 | `make schema-published-test` | the schema URL check against a loopback HTTP server |
 | `make zig-check` | the Zig package: `zig fmt --check`, the tests through the root shim in Debug and ReleaseSafe (`ZIG_BUILD_J` caps the job count), and the hygiene check. CI runs it in the `zig` job on Linux and macOS |
 | `make zig-integrations-check` | optional Zig integrations (`-Dhttpz=true -Dpg=true -Dsqlite=true`) in Debug and ReleaseSafe; CI runs it in `zig-integrations` against PostgreSQL 17 |

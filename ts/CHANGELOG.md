@@ -13,6 +13,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.0] - 2026-12-06
 
+Adds spec 1.5.0, detached context propagation in `@libo11y/core`, the
+edge-safe `@libo11y/core/edge`, tracing adapters in `@libo11y/workers` and
+`@libo11y/rum-expo-router/universal`.
+
 ### Added
 
 - `@libo11y/spec`: spec 1.5.0 (`SCHEMA_URL` `https://schemas.o11y.ing/libo11y/1.5.0`,
@@ -152,6 +156,9 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.8.0] - 2026-12-05
 
+Adds `@libo11y/workers` for Cloudflare Workers and Durable Objects and
+`@libo11y/effect`, an Effect 4 bridge for traces, logs and metrics.
+
 ### Added
 
 - `@libo11y/workers`, a new package: the libo11y platform for Cloudflare
@@ -198,6 +205,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [0.7.0] - 2026-12-03
 
+Adds an iOS native module to `@libo11y/react-native`, so
+`@libo11y/rum-react-native` records MetricKit crash and hang reports,
+and dSYM upload in `@libo11y/sourcemaps`.
+
 ### Added
 
 - `@libo11y/react-native`: the libo11y native module, an Expo module for
@@ -240,6 +251,10 @@ adhere to [Semantic Versioning](https://semver.org/).
   from 1536 to 3840 bytes, for the native crash and hang code.
 
 ## [0.6.0] - 2026-12-02
+
+Adds `errors()` and `taps()` to `@libo11y/rum-react-native` and ships
+`@libo11y/rum-expo-router`, which names screens by Expo Router route
+template.
 
 `0.5.0` was never published, so `0.6.0` is the first release after `0.4.0`
 to reach npm and GitHub, and it also carries every change listed under
@@ -294,6 +309,10 @@ to reach npm and GitHub, and it also carries every change listed under
   `RumTouchBoundary`.
 
 ## [0.5.0] - 2026-11-29
+
+Ships the `@libo11y/rum-react-native` preview with its `./expo` entry
+point and fixes consent revocation, shutdown, redaction and remote
+configuration across the packages.
 
 This release ships the `@libo11y/rum-react-native` preview (with its `./expo`
 entry point) alongside comprehensive consent-revocation, shutdown,
@@ -692,6 +711,9 @@ first manual npm publish sets up trusted publishing.
 
 ## [0.4.0] - 2026-11-27
 
+Adds session replay in `@libo11y/rum-replay` and a preview of the React
+Native platform, `@libo11y/react-native`, with its `./expo` entry point.
+
 This release adds session replay, `@libo11y/rum-replay`, and a preview of
 the React Native platform, `@libo11y/react-native` with its `./expo`
 entry point. It also makes revoking consent clear the offline queue at
@@ -835,6 +857,9 @@ release.
   error's message. Nothing throws.
 
 ## [0.3.0] - 2026-11-27
+
+Adds browser RUM in `@libo11y/rum` with its React, TanStack Router and
+Connect adapters, and `@libo11y/sourcemaps` for uploading source maps.
 
 This release adds browser RUM: `@libo11y/rum`, its adapters
 `@libo11y/rum-react`, `@libo11y/rum-tanstack-router` and
@@ -994,6 +1019,10 @@ with the exact `npm install` URLs. Every package now implements spec
   sent now.
 
 ## [0.2.1] - 2026-11-27
+
+Fixes PII tokens hashed under an empty key when `piiHashKey` is a string,
+reads `OTEL_PROPAGATORS`, and brings `@libo11y/web` and `@libo11y/webext`
+to npm.
 
 ### Added
 
@@ -1262,6 +1291,9 @@ with the exact `npm install` URLs. Every package now implements spec
 
 ## [0.2.0] - 2026-11-25
 
+Adds `@libo11y/web` for browsers and `@libo11y/webext` for Manifest V3
+extensions, each with a consent gate and an offline OTLP queue.
+
 ### Added
 
 - `@libo11y/web`, the browser platform. `setup` and `createTelemetry` run
@@ -1310,6 +1342,9 @@ with the exact `npm install` URLs. Every package now implements spec
 
 ## [0.1.2] - 2026-11-24
 
+Stages the unchanged 0.1.1 packages through npm trusted publishing,
+with no npm token.
+
 ### Changed
 
 - The packages are unchanged from 0.1.1. The release workflow now stages
@@ -1318,6 +1353,9 @@ with the exact `npm install` URLs. Every package now implements spec
 
 ## [0.1.1] - 2026-11-24
 
+Publishes the unchanged 0.1.0 packages to npm for the first time,
+because the 0.1.0 release never reached it.
+
 ### Changed
 
 - The packages are unchanged from 0.1.0. The 0.1.0 release never reached
@@ -1325,6 +1363,10 @@ with the exact `npm install` URLs. Every package now implements spec
   workflow now stages each package for a maintainer to approve with 2FA.
 
 ## [0.1.0] - 2026-11-24
+
+Ships the first TypeScript packages, `@libo11y/spec`, `@libo11y/core`,
+`@libo11y/server` and `@libo11y/test`, with Go parity for setup, the
+sensitivity policy and HTTP instrumentation.
 
 ### Added
 

@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0] - 2026-11-27
 
+Ships the first Python package on OpenTelemetry Python 1.45, with the core
+SDK, ASGI, WSGI, httpx, requests, gRPC, Connect and DB-API integrations
+and a pytest recorder.
+
 ### Added
 
 - Core SDK (`libo11y.setup`, `libo11y.init`, `Options`, `HERMETIC`, `Telemetry`, typed `O11yError` hierarchy) on `opentelemetry-sdk==1.45.*` for CPython 3.12, 3.13, and 3.14.

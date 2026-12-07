@@ -14,6 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.2.0] - 2026-12-04
 
+Moves the module to `github.com/libo11y/libo11y/go/o11ymcp`, reports
+every family's current release in `platforms`, and fixes stale version
+pins and agent evals.
+
 ### Added
 
 - A test fails when a family's release version in the root `Makefile` and
@@ -59,6 +63,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   container image or a GitHub Release.
 
 ## [0.1.0] - 2026-11-28
+
+Ships the first `libo11y-mcp` MCP server with spec, docs and validation
+tools, plus agent skills, compiled examples and a Claude Code plugin.
 
 ### Added
 

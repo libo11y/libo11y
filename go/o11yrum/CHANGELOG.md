@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.0] - 2026-12-06
 
+Adds Source Map v3 index map uploads, such as Metro bundles, and
+`edge.trusted_ingresses`, a listener mode for traffic that arrives
+through a trusted edge.
+
 ### Added
 
 - Source Map v3 index map (`sections`) support in `internal/sourcemap` and
@@ -36,6 +40,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.8.0] - 2026-12-03
 
+Adds opt-in group commit for the OTLP sink with `sinks.otlp.batch`,
+which merges concurrent requests into shared exports, and metrics for
+each export.
+
 ### Added
 
 - `sinks.otlp.batch` turns on group commit for the OTLP sink: requests
@@ -53,6 +61,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   each group-commit export's size in requests and its duration.
 
 ## [0.7.1] - 2026-12-03
+
+Speeds up the gateway with pooled `BestSpeed` gzip writers and readers,
+right-sized body buffers and stack trace parsing without regular
+expressions.
 
 ### Changed
 
@@ -82,6 +94,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.7.0] - 2026-12-03
 
+Adds self-tracing with a span per request and per pipeline stage, stage
+duration and batch size histograms, and an opt-in `telemetry.pprof_listen`
+profiling listener.
+
 ### Added
 
 - The command wraps its listeners with `o11yhttp`. Every request except
@@ -107,6 +123,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `replay.read_listen`.
 
 ## [0.6.0] - 2026-12-03
+
+Adds dSYM uploads at `POST /_o11y/v1/dsyms` and symbolication of native
+iOS stacks, with fingerprints that do not change with the load address.
 
 ### Added
 
@@ -146,6 +165,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   bounded by the same `symbolication` limits and per-batch read budget.
 
 ## [0.5.2] - 2026-11-29
+
+Fixes app metric aggregation start times, integer sums and histogram
+validation, and makes OTLP/HTTP export and ingest errors follow the
+OTLP spec.
 
 ### Fixed
 
@@ -200,6 +223,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.5.1] - 2026-11-29
 
+Fixes source map cache lookups that could join a pre-upload read after
+an upload, and rejects OTLP endpoints with a bare `#` fragment.
+
 ### Fixed
 
 - Source map cache lookups started after an upload invalidation now fence
@@ -209,6 +235,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   bare `#` fragment delimiter.
 
 ## [0.5.0] - 2026-11-29
+
+Moves the module to `github.com/libo11y/libo11y/go/o11yrum` and the
+image to `ghcr.io/libo11y/o11yrum-gateway`, and fixes symbolication
+batch budgets.
 
 ### Changed
 
@@ -224,6 +254,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   exempting repeated uncacheable keys.
 
 ## [0.4.0] - 2026-11-29
+
+Adds OTLP/gRPC egress, classifies collector failures as retryable
+or permanent with `Retry-After`, and hardens the HTTP sink against
+redirects and bad headers.
 
 OTLP/gRPC egress, OTLP failure classification with `Retry-After` /
 `RetryInfo` propagation, collector `PartialSuccess` surfacing, and
@@ -284,6 +318,9 @@ HTTP/gRPC sink hardening. It still requires
 
 ## [0.3.0] - 2026-11-28
 
+Exports stack trace symbolication through `Symbolicator`, so local tools
+such as `libo11y-mcp` can map minified JavaScript stacks to their sources.
+
 Exported stack trace symbolication so local tools such as `libo11y-mcp`
 can map minified JavaScript stacks to original sources and compute
 gateway-compatible error fingerprints. It still requires
@@ -309,6 +346,10 @@ gateway-compatible error fingerprints. It still requires
   in libo11y.
 
 ## [0.2.0] - 2026-11-27
+
+Adds session replay: the gateway stores `@libo11y/rum-replay` segments,
+serves them on an internal read API, erases them on request and
+expires them.
 
 Session replay: the gateway stores the segments `@libo11y/rum-replay`
 uploads, serves them on an internal read API and erases them on request.
@@ -371,6 +412,10 @@ It still requires `github.com/libo11y/libo11y/go` v0.4.0 or later.
   read API and erasure of one reach the other's recordings.
 
 ## [0.1.0] - 2026-11-27
+
+Ships the first release of the `o11yrum` RUM gateway, which validates,
+enriches and symbolicates RUM telemetry, derives RUM metrics and forwards
+it over OTLP.
 
 The first release. It requires `github.com/libo11y/libo11y/go`
 v0.4.0 or later.
