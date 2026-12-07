@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-07
+
+Labels the derived RUM metrics with the client's
+`deployment.environment.name`, so each environment's RUM has its own
+series.
+
 ### Fixed
 
 - The standard derived RUM metrics (`o11y.rum.views`, `o11y.rum.errors`,
@@ -512,7 +518,8 @@ v0.4.0 or later.
   store is configured, published by the release
   workflow with attested build provenance.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.9.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.9.1...HEAD
+[0.9.1]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.9.0...go/o11yrum/v0.9.1
 [0.9.0]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.8.0...go/o11yrum/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.7.1...go/o11yrum/v0.8.0
 [0.7.1]: https://github.com/libo11y/libo11y/compare/go/o11yrum/v0.7.0...go/o11yrum/v0.7.1
