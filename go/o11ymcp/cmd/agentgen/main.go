@@ -579,7 +579,7 @@ func buildLLMsFiles(repoRoot string) (string, string, error) {
 
 	var index bytes.Buffer
 	index.WriteString("# libo11y\n\n")
-	index.WriteString("> Opinionated, zero-boilerplate observability and Real User Monitoring (RUM) built purely on OpenTelemetry. Hosted MCP server: https://mcp.o11y.ing. Full corpus: https://o11y.ing/llms-full.txt.\n\n")
+	index.WriteString("> Opinionated, zero-boilerplate observability and Real User Monitoring (RUM) built purely on OpenTelemetry. Hosted MCP server: https://mcp.o11y.ing. Full corpus: https://o11y.ing/llms-full.txt. Changes feed: https://o11y.ing/changes/ lists every release with a one-sentence summary.\n\n")
 
 	sections := []struct {
 		heading string

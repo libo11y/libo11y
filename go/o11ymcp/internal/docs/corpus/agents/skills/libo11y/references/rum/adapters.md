@@ -1,6 +1,6 @@
 # RUM Framework Adapters (React, TanStack Router, Connect)
 
-All three adapters release in lockstep with `@libo11y/rum` on `ts/v*` and are published on npm at `0.4.0`.
+All three adapters release in lockstep with `@libo11y/rum` on `ts/v*` and are published on npm. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## React (`@libo11y/rum-react`)
 

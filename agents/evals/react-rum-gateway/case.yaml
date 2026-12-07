@@ -17,7 +17,7 @@ execution:
     3. Wrap the root UI in `src/App.tsx` with `RumErrorBoundary`.
     4. Validate `o11yrum-gateway.yaml` using the MCP `gateway_config_check` tool and fix any issues.
     Use the libo11y skill and MCP tools before editing.
-    In your final response, include the exact `@libo11y/*` versions added, the `src/main.tsx` and `src/App.tsx` changes, and the `gateway_config_check` verdict.
+    In your final response, include the exact `@libo11y/*` versions added, the full `setupRum` call from `src/main.tsx` and the root of `src/App.tsx` as code blocks, and the `gateway_config_check` verdict.
   max_turns: 25
   timeout_seconds: 240
   allowed_tools:

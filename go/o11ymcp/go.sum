@@ -38,8 +38,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/libo11y/libo11y/go v0.6.0 h1:1kLiZE3txaw4cIAQ+qbirbM0yIGAbCGtXtMIReU36aw=
 github.com/libo11y/libo11y/go v0.6.0/go.mod h1:fVrI3iZFctOAhCI0EgHAT9s38P5VfMUTk/ZBODfvtcI=
-github.com/libo11y/libo11y/go/o11yrum v0.8.0 h1:/RLgj56+5g6ndVt0leWguNZ9/idCJ7vpNrRmZlmamNY=
-github.com/libo11y/libo11y/go/o11yrum v0.8.0/go.mod h1:LpGzw7ZSD10Ve7P3cInmC+Envu+h7p9ycUsI2VqC+ms=
+github.com/libo11y/libo11y/go/o11yrum v0.9.0 h1:vMXdMznbVegOZPl9tuq7ZONitvGlMmc1Z6Msfpy6cvs=
+github.com/libo11y/libo11y/go/o11yrum v0.9.0/go.mod h1:LpGzw7ZSD10Ve7P3cInmC+Envu+h7p9ycUsI2VqC+ms=
 github.com/modelcontextprotocol/go-sdk v1.8.0 h1:KIvahhYqwtbeniWVPs3TcXEA7b8jEtwfBpOTAI+Urx4=
 github.com/modelcontextprotocol/go-sdk v1.8.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/modern-go/concurrent v0.0.0-20180228061459-e0a39a4cb421/go.mod h1:6dJC0mAP4ikYIbvyc7fijjWJddQyLn8Ig3JB5CqoB9Q=

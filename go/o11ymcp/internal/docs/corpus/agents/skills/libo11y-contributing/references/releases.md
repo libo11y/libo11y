@@ -28,7 +28,7 @@ Each language and product versions independently using path-prefixed semver tags
 | `go/vX.Y.Z` + `go/o11y{gin,connect,sql}/vX.Y.Z` | `go` (lockstep) | Go module proxy + GitHub Release (`go/v*` keeps repo Latest) |
 | `go/o11yrum/vX.Y.Z` | `go/o11yrum` | Go module + `ghcr.io/libo11y/o11yrum-gateway` (multi-arch, provenance attested) + GitHub Release |
 | `go/o11ymcp/vX.Y.Z` | `go/o11ymcp` | Go module + cross-platform binaries with `SHA256SUMS` + `ghcr.io/libo11y/libo11y-mcp` (attested) + `@libo11y/mcp` npm packages + GitHub Release |
-| `ts/vX.Y.Z` | `ts` (lockstep) | `@libo11y/*` packages on npm via OIDC trusted publishing + tarballs on GitHub Release |
+| `ts/vX.Y.Z` | `ts` (lockstep) | `@libo11y/*` packages on npm (published by hand since `0.6.0`, see rule 5) + tarballs on GitHub Release |
 | `rust/vX.Y.Z` | `rust` (lockstep) | 11 crates on crates.io via OIDC trusted publishing + GitHub Release |
 | `python/vX.Y.Z` | `python` | `libo11y` wheel/sdist on PyPI via OIDC trusted publishing + PEP 740 attestations + GitHub Release |
 | `zig/vX.Y.Z` | `zig` | Git tag for `zig fetch` + GitHub Release |
@@ -44,5 +44,5 @@ Each language and product versions independently using path-prefixed semver tags
 2. **Version pins move together in the release commit:** update the `Makefile` `*_RELEASE_VERSION`, the default in `scripts/<family>-release-check.sh`, and the package manifest(s).
 3. **Run the local release check on a clean committed tree:** `make o11yrum-release-check`, `make o11ymcp-release-check`, `scripts/ts-release-check.sh`, `make zig-release-check`, `make python-release-check`, `make rust-release-check`, `make c-release-check`, `make ruby-release-check`, `make dotnet-release-check`, `make java-release-check`, or `make ops-release-check`.
 4. **Never push more than 3 tags at once:** GitHub suppresses workflow push events when > 3 tags are pushed together. For lockstep Go releases, push `go/vX.Y.Z` alone, then push `go/o11ygin/vX.Y.Z`, `go/o11yconnect/vX.Y.Z`, and `go/o11ysql/vX.Y.Z` together.
-5. **First publish of brand-new npm packages:** npm OIDC trusted publishing cannot create a new package. New packages ship as `.tgz` assets on the GitHub Release; an owner publishes v1 once manually and configures the trusted publisher on npmjs.com, after which CI publishes them automatically.
+5. **First publish of brand-new npm packages:** npm OIDC trusted publishing cannot create a new package. New packages ship as `.tgz` assets on the GitHub Release; an owner publishes v1 once manually and configures the trusted publisher on npmjs.com, after which CI publishes them automatically. Since `0.6.0` npm's token exchange rejects this repository's GitHub OIDC tokens ([npm/cli#9969](https://github.com/npm/cli/issues/9969)), so a maintainer publishes each `ts/v*` package version by hand, without provenance, and the release skips versions already on npm.
 6. **Container images:** GHCR creates new packages private until the owner sets visibility to public once. Always pin deployed images by immutable `sha256:` digest and verify with `gh attestation verify`.

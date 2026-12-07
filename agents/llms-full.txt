@@ -976,7 +976,7 @@ Each language and product versions independently using path-prefixed semver tags
 | `go/vX.Y.Z` + `go/o11y{gin,connect,sql}/vX.Y.Z` | `go` (lockstep) | Go module proxy + GitHub Release (`go/v*` keeps repo Latest) |
 | `go/o11yrum/vX.Y.Z` | `go/o11yrum` | Go module + `ghcr.io/libo11y/o11yrum-gateway` (multi-arch, provenance attested) + GitHub Release |
 | `go/o11ymcp/vX.Y.Z` | `go/o11ymcp` | Go module + cross-platform binaries with `SHA256SUMS` + `ghcr.io/libo11y/libo11y-mcp` (attested) + `@libo11y/mcp` npm packages + GitHub Release |
-| `ts/vX.Y.Z` | `ts` (lockstep) | `@libo11y/*` packages on npm via OIDC trusted publishing + tarballs on GitHub Release |
+| `ts/vX.Y.Z` | `ts` (lockstep) | `@libo11y/*` packages on npm (published by hand since `0.6.0`, see rule 5) + tarballs on GitHub Release |
 | `rust/vX.Y.Z` | `rust` (lockstep) | 11 crates on crates.io via OIDC trusted publishing + GitHub Release |
 | `python/vX.Y.Z` | `python` | `libo11y` wheel/sdist on PyPI via OIDC trusted publishing + PEP 740 attestations + GitHub Release |
 | `zig/vX.Y.Z` | `zig` | Git tag for `zig fetch` + GitHub Release |
@@ -992,7 +992,7 @@ Each language and product versions independently using path-prefixed semver tags
 2. **Version pins move together in the release commit:** update the `Makefile` `*_RELEASE_VERSION`, the default in `scripts/<family>-release-check.sh`, and the package manifest(s).
 3. **Run the local release check on a clean committed tree:** `make o11yrum-release-check`, `make o11ymcp-release-check`, `scripts/ts-release-check.sh`, `make zig-release-check`, `make python-release-check`, `make rust-release-check`, `make c-release-check`, `make ruby-release-check`, `make dotnet-release-check`, `make java-release-check`, or `make ops-release-check`.
 4. **Never push more than 3 tags at once:** GitHub suppresses workflow push events when > 3 tags are pushed together. For lockstep Go releases, push `go/vX.Y.Z` alone, then push `go/o11ygin/vX.Y.Z`, `go/o11yconnect/vX.Y.Z`, and `go/o11ysql/vX.Y.Z` together.
-5. **First publish of brand-new npm packages:** npm OIDC trusted publishing cannot create a new package. New packages ship as `.tgz` assets on the GitHub Release; an owner publishes v1 once manually and configures the trusted publisher on npmjs.com, after which CI publishes them automatically.
+5. **First publish of brand-new npm packages:** npm OIDC trusted publishing cannot create a new package. New packages ship as `.tgz` assets on the GitHub Release; an owner publishes v1 once manually and configures the trusted publisher on npmjs.com, after which CI publishes them automatically. Since `0.6.0` npm's token exchange rejects this repository's GitHub OIDC tokens ([npm/cli#9969](https://github.com/npm/cli/issues/9969)), so a maintainer publishes each `ts/v*` package version by hand, without provenance, and the release skips versions already on npm.
 6. **Container images:** GHCR creates new packages private until the owner sets visibility to public once. Always pin deployed images by immutable `sha256:` digest and verify with `gh attestation verify`.
 
 ---
@@ -1011,7 +1011,7 @@ Each language and product versions independently using path-prefixed semver tags
 | `conformance/` | Cross-language conformance vectors (`vectors/`, `appregistry/`, `rum-summary/`, `rum-replay/`) |
 | `docs/` | Shared specification and architecture docs (`DESIGN.md`, `SPEC.md`, `CONVENTIONS.md`, `RUM.md`, `PARITY.md`, `taxonomy/`) |
 | `go/` | Core Go module (`github.com/libo11y/libo11y/go`), `internal/specgen`, lockstep submodules (`o11ygin`, `o11yconnect`, `o11ysql`), independent gateway module (`o11yrum`), and independent MCP server module (`o11ymcp`) |
-| `ts/` | Bun workspace of `@libo11y/*` packages (`spec`, `core`, `server`, `test`, `web`, `webext`, `rum`, `rum-react`, `rum-tanstack-router`, `rum-connect`, `rum-replay`, `sourcemaps`, `react-native`, `rum-react-native`, `rum-expo-router`), `examples/`, and `fixtures/expo-app/` |
+| `ts/` | Bun workspace of `@libo11y/*` packages (`spec`, `core`, `server`, `test`, `web`, `webext`, `workers`, `effect`, `rum`, `rum-react`, `rum-tanstack-router`, `rum-connect`, `rum-replay`, `sourcemaps`, `react-native`, `rum-react-native`, `rum-expo-router`), `examples/`, and `fixtures/expo-app/` |
 | `rust/` | Cargo workspace of 11 lockstep crates (`libo11y`, `libo11y-spec`, `libo11y-redact`, `libo11y-macros`, `libo11y-test`, `libo11y-http`, `libo11y-reqwest`, `libo11y-tonic`, `libo11y-connect`, `libo11y-sqlx`, `libo11y-cli`) |
 | `python/` | Single PyPI distribution (`libo11y`) managed with `uv`, with optional extras (`httpx`, `requests`, `grpc`, `connect`, `psycopg`, `test`) |
 | `zig/` (+ root `build.zig`, `build.zig.zon`) | Pure Zig 0.17.1 telemetry engine and modules (`o11y`, `o11ytest`, `o11yhttp`, lazy `o11yhttpz`, `o11ypg`, `o11ysqlite`) |
@@ -1108,7 +1108,7 @@ Each language and product versions independently using path-prefixed semver tags
 
 ---
 name: libo11y
-description: Use, implement, configure, query, and troubleshoot libo11y and libo11y RUM across Go, TypeScript (Bun, Node, browser, Manifest V3 extensions, React Native), Rust, Python, Java, Ruby, .NET, C, and Zig. Covers OpenTelemetry setup, HTTP and database instrumentation, telemetry conventions and attribute registries, the RUM gateway (o11yrum-gateway, origins, tokens, 403s, remote config), source map and dSYM upload with @libo11y/sourcemaps, symbolicating minified or native stack traces, and the Grafana ops pack.
+description: Use, implement, configure, query, and troubleshoot libo11y and libo11y RUM across Go, TypeScript (Bun, Node, Cloudflare Workers, browser, Manifest V3 extensions, React Native), Rust, Python, Java, Ruby, .NET, C, and Zig. Covers OpenTelemetry setup, HTTP and database instrumentation, telemetry conventions and attribute registries, the RUM gateway (o11yrum-gateway, origins, tokens, 403s, remote config), source map and dSYM upload with @libo11y/sourcemaps, symbolicating minified or native stack traces, and the Grafana ops pack.
 ---
 
 # libo11y
@@ -1135,7 +1135,7 @@ Determine the **platform** and **product** (core SDK, RUM, gateway, querying, or
 ### Platforms (core SDK setup, options, integrations, testing)
 
 - Go: [references/platforms/go.md](references/platforms/go.md)
-- TypeScript (Bun and Node): [references/platforms/typescript.md](references/platforms/typescript.md)
+- TypeScript (Bun, Node, and Cloudflare Workers with `@libo11y/workers`): [references/platforms/typescript.md](references/platforms/typescript.md)
 - Browser (`@libo11y/web`): [references/platforms/browser.md](references/platforms/browser.md)
 - Manifest V3 browser extension (`@libo11y/webext`): [references/platforms/webext.md](references/platforms/webext.md)
 - React Native and Expo (`@libo11y/react-native`): [references/platforms/react-native.md](references/platforms/react-native.md)
@@ -1177,7 +1177,7 @@ libo11y provides one opinionated setup call per language built purely on OpenTel
 
 ## Core vs RUM
 
-- **Core** instruments backend services, CLIs, browser apps (`@libo11y/web`), browser extensions (`@libo11y/webext`), and React Native apps (`@libo11y/react-native`) with OpenTelemetry traces, metrics, logs, W3C Trace Context propagation, sensitivity policies, and hermetic test recorders.
+- **Core** instruments backend services, CLIs, browser apps (`@libo11y/web`), browser extensions (`@libo11y/webext`), Cloudflare Workers (`@libo11y/workers`), and React Native apps (`@libo11y/react-native`) with OpenTelemetry traces, metrics, logs, W3C Trace Context propagation, sensitivity policies, and hermetic test recorders.
 - **RUM** (`@libo11y/rum`, adapters, `@libo11y/rum-replay`, `@libo11y/sourcemaps`, `@libo11y/rum-react-native`, and the Go gateway `go/o11yrum`) models client user sessions, views, actions, resources, errors, vitals, and optional privacy-first session replay over OTLP to a same-origin `/_o11y/*` gateway.
 
 ## Platforms and released packages
@@ -1284,7 +1284,7 @@ Every libo11y SDK enforces three tier-0 resource attributes at startup (`strict_
 - `service.version`: recommended; falls back to `0.0.0-unknown` when unset and no build info is available.
 - `service.instance.id`: derived deterministically as UUIDv5 from Kubernetes pod UID (or `<namespace>/<pod name>`) when present in `OTEL_RESOURCE_ATTRIBUTES`, else random UUIDv4.
 
-Every resource carries the specification schema URL (`https://schemas.o11y.ing/libo11y/1.4.0` on spec 1.4.0).
+Every resource carries the schema URL of the specification version its library implements, such as `https://schemas.o11y.ing/libo11y/1.5.0` on spec 1.5.0.
 
 ## Naming rules
 
@@ -2169,6 +2169,30 @@ Notes:
 - `piiHashKey` MUST be a `Uint8Array` (or `Buffer`) of at least 32 bytes, never a string.
 - Pass `runtimeMetrics: false` on isolated `createTelemetry` handles to avoid upstream's `require-in-the-middle` hook.
 
+## Detached context across queues and jobs
+
+`@libo11y/core` (from `0.9.0`) carries trace context through queues, jobs, and outbox rows. Its carrier text matches Go's byte for byte.
+
+- `captureContext(telemetry?, ctx?)` returns a `Carrier` holding the active span context and egress-filtered baggage. It returns `ZERO_CARRIER` when there is no valid span or the telemetry is disabled. `isZeroCarrier` tests for it.
+- `serializeCarrier(carrier)` writes the Go-compatible text form, and the zero carrier serializes to `""`. `parseCarrier(text)` returns `undefined` for invalid text. `parseCarrierStrict(text)` throws `O11yError` with code `"INVALID_CARRIER"` instead. Text longer than `MAX_CARRIER_BYTES` (32 KiB) is invalid.
+- `startLinkedSpan(telemetry, carrier, name, options?)` starts a new root span linked to the captured span and returns `{ context, span }`. It merges the carrier's baggage over the caller's. A zero carrier starts an unlinked root span.
+- `linksFromCarriers(carriers)` turns many carriers into deduplicated span links, for a consumer that handles a batch.
+
+## Edge runtimes (`@libo11y/core/edge`)
+
+`@libo11y/core/edge` (from `0.9.0`) imports no Node builtin and reads no `process` global, so Cloudflare Workers, Deno, Bun, and Node bundle it cleanly. It exports `instrumentServe`, `instrumentFetch`, `setRoute`, `OtlpProtobufMetricsSerializer`, the Cloudflare span-convention builders, and the queue carrier codec (`attachQueueCarrier`, `extractQueueCarrier`, `batchQueueMessages`, `DEFAULT_CARRIER_FIELD`). The HTTP helpers keep the `"@libo11y/server"` instrumentation scope, and `@libo11y/server/edge` re-exports them unchanged.
+
+## Cloudflare Workers (`@libo11y/workers`)
+
+`@libo11y/workers` binds `@libo11y/core` to a workerd isolate. It needs the `nodejs_compat` or `nodejs_als` compatibility flag. Effect applications use the matching combinators in `@libo11y/effect`.
+
+- `instrument(handler, { options: (env) => ({ ... }) })` wraps the exported handler object. It sets telemetry up once per isolate, runs each invocation in a span, and flushes through `ctx.waitUntil`. `fetch` runs through `instrumentServe`. Pass `serve: false` when a framework owns its own HTTP server spans. `queue` gets a `CONSUMER` span linked to the `_o11y` carriers in message bodies, and `scheduled` gets a `SERVER` span.
+- Code that manages its own spans calls `setup(options)` inside a handler, never at module scope, and `scheduleFlush(ctx, telemetry)` after the work.
+- Durable Objects (from `0.9.0`): `traceDurableObjectMethod` and `traceDurableObjectMethods` wrap object methods in `SERVER` spans named `"<Class>/<method>"`. `traceDurableObjectCall` and `traceDurableObjectStub` wrap caller-side calls in `CLIENT` spans and inject W3C trace headers on `stub.fetch(...)`. `enrichDurableObjectSpan(span, className)` adds `o11y.durable_object.class` to an existing span without opening another.
+- `traceAlarm`, `traceScheduled`, and `traceQueueBatch` (from `0.9.0`) start root spans for alarms, cron triggers, and queue batches. `traceAlarm` links the detached carriers passed as `carriers`, and `traceQueueBatch` links the `_o11y` carriers it finds in the batch. Producers attach a carrier to each message with `attachQueueCarrier`, which leaves a message unchanged when the carrier would push it past 120,000 bytes. `batchQueueMessages` splits messages into batches under the Cloudflare Queues limits.
+- `createRumProxy` and `proxyRum` forward same-origin `/_o11y/...` requests to `o11yrum-gateway`. With `trustedEdge: { secret }` the proxy sends the hop secret in `x-o11y-edge-secret` by default and sets `cf-ipcountry` from `request.cf.country`, for a gateway listener under `edge.trusted_ingresses` ([../rum/gateway.md](../rum/gateway.md)).
+- `setup()` defaults `metricsFlushIntervalMillis` to `0`, which collects metrics on every flush and skips the export when no cumulative value changed. `instrument()` with `serve` defaults it to `15000`.
+
 ## Testing with `@libo11y/test`
 
 `createRecorder` builds a hermetic, global-free telemetry handle safe in parallel tests (`node:test` and `bun test`).
@@ -2486,7 +2510,7 @@ sum by (o11yrum_app) (rate(o11yrum_symbolication_frames_total[15m]))
 
 # RUM Framework Adapters (React, TanStack Router, Connect)
 
-All three adapters release in lockstep with `@libo11y/rum` on `ts/v*` and are published on npm at `0.4.0`.
+All three adapters release in lockstep with `@libo11y/rum` on `ts/v*` and are published on npm. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## React (`@libo11y/rum-react`)
 
@@ -2568,7 +2592,7 @@ export async function initRumWithConnect() {
 
 # Browser RUM (`@libo11y/rum`)
 
-Real User Monitoring for web apps built on `@libo11y/web`. First ships in `ts/v0.3.0` and published on npm at `0.4.0`.
+Real User Monitoring for web apps built on `@libo11y/web`. First ships in `ts/v0.3.0` and joins npm at `0.4.0`. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## Install
 
@@ -2728,8 +2752,22 @@ apps:
 - Route `/_o11y/*` on your application's own origin to the gateway so browsers avoid CORS preflights.
 - Set `edge.trusted_proxies` to the ingress controller's CIDR so client IPs and rate limits work accurately.
 - Never list a public CDN's IP ranges in `edge.country.trusted_from` unless origin traffic is authenticated to your own CDN zone.
+- When a trusted edge hop, such as a Cloudflare Worker over a private tunnel, shares a CIDR with other callers, give it a dedicated listener under `edge.trusted_ingresses` (below).
 - For mobile apps (which send no `Origin` header), set `allow_missing_origin: true` and require a `client_token`.
 - Keep `preStop` sleep (5s on Kubernetes 1.30+) or `shutdown_delay: 5s` (not both) and `terminationGracePeriodSeconds: 40`.
+
+## Dedicated trusted-edge listeners (`edge.trusted_ingresses`)
+
+From `go/o11yrum` v0.9.0, each `edge.trusted_ingresses` entry binds its own listener for one trusted edge hop. The list is empty by default, and the primary `listen` address behaves as before. An entry sets `name`, `listen`, `trusted_proxies`, and `secret_file`, and optionally `secret_header` (default `X-O11y-Edge-Secret`), `forwarded_header` (default `X-Forwarded-For`), and `country_header`.
+
+- A peer outside the entry's `trusted_proxies` gets 403. A request without exactly one `secret_header` value matching the secret in `secret_file` gets 401. Both checks run before CORS preflight handling and legacy proxy trust, and the verified secret header is stripped before the request goes further.
+- The visitor IP comes from `forwarded_header`. A non-`OPTIONS` request without a valid address there gets 400. The gateway hashes the address at once for rate limiting.
+- `country_header` is trusted as sent, so the edge must strip any client-supplied value and set it from platform metadata such as `request.cf.country`.
+- `secret_header` refuses `Authorization`, `Cookie`, `Traceparent`, `Tracestate`, `Baggage`, and `Server-Timing`, and `forwarded_header` refuses the RFC 7239 `Forwarded` header.
+- `SIGHUP` reloads every `secret_file` and keeps the previous secret when a read fails. `/healthz` and `/readyz` stay on the primary listener.
+- `@libo11y/workers`' `createRumProxy` with `trustedEdge: { secret }` sends the matching header ([../platforms/typescript.md](../platforms/typescript.md)).
+- Library callers wire a listener with `o11yrum.Handler`'s `TrustedIngressMiddleware`, `TrustedIngressHandler`, and `ReloadTrustedIngressSecrets`.
+- `gateway_config_check` validates with the `go/o11yrum` release the MCP server was built against. Releases before v0.9.0 reject `trusted_ingresses` as an unknown key.
 
 ---
 
@@ -2768,7 +2806,7 @@ export function initExpoRumTelemetry() {
 - `o11y.rum.platform` is `"react_native"` and `o11y.rum.view.kind` is `"screen"`.
 - Going to background (`AppState` `background`, or `inactive` on iOS) emits `o11y.rum.view.summary` and flushes.
 - Mobile HTTP requests carry no `Origin` header, so the app's entry in `o11yrum-gateway` MUST set `allow_missing_origin: true` and `client_token`.
-- Upload Hermes source maps with `@libo11y/sourcemaps` (supports `index.android.bundle`, `main.jsbundle`, and `--update-id` for Expo Updates). `errors()` rewrites release stack frames to `app:///main.jsbundle` (iOS) or `app:///index.android.bundle` (Android), so upload each map as `main.jsbundle.map` (or `index.android.bundle.map`) next to a file of the bundle's name, with `--url-prefix ~/`.
+- Upload Hermes source maps with `@libo11y/sourcemaps` (supports `index.android.bundle`, `main.jsbundle`, and `--update-id` for Expo Updates). `errors()` rewrites release stack frames to `app:///main.jsbundle` (iOS) or `app:///index.android.bundle` (Android), so upload each map as `main.jsbundle.map` (or `index.android.bundle.map`) next to a file of the bundle's name, with `--url-prefix ~/`. Gateways from `go/o11yrum` v0.9.0 also accept Source Map v3 index maps (`sections`), such as Metro bundles, and older gateways answer 422 to them ([sourcemaps.md](sourcemaps.md)).
 
 ## Errors, taps, and Expo Router
 
@@ -2776,13 +2814,24 @@ export function initExpoRumTelemetry() {
 - `taps()` with `<RumTouchBoundary>` around the app records `tap` and `long_press` actions, named from the closest `o11yName` prop or `RumName`, else the tapped element's `aria-label` or `accessibilityLabel` (`accessibilityNames: false` turns that off), never element text, plus `rage` and `error` frustration signals. The selector is a component path; `testIds: true` allows `#<testID>` for static-looking IDs only. The boundary reads element props through React's internal instance handle and never takes the responder.
 - `@libo11y/rum-expo-router`'s `useExpoRouterRum(telemetry?.rum)` in the root layout names screens by route template (`/projects/[id]/rooms`), starts a view on each new focused route, and marks it rendered when its navigation state is committed (`viewRendered: "screen"` leaves that to each screen).
 
+## Universal Expo Router apps (`@libo11y/rum-expo-router/universal`)
+
+From `0.9.0`, one root layout can record RUM on web, iOS, and Android. The subpath's conditional exports resolve to a web build under `browser` and `default` and to a native build under `react-native`, so native modules stay out of web bundles and browser RUM stays out of native bundles.
+
+- Wrap the root layout in `<UniversalRumProvider config={...}>`. `useUniversalRum()` returns `{ status: "loading" | "ready", handle? }`, and `handle` holds `{ rum, consent, telemetry }`. `createUniversalRum(options)` builds the same lazy loader for custom bootstrap code.
+- On web it skips server rendering, waits for the first paint unless `web.deferUntilFirstPaint` is `false`, and loads `@libo11y/rum` with a dynamic `import()` so RUM and the OpenTelemetry SDK stay out of the initial bundle. `web: { maskRoot: true }` sets `data-o11y-mask` on `document.documentElement`. Errors raised before RUM loads, up to `maxBufferedErrors` (default `20`), are replayed through `rum.addError` under the consent gate.
+- On native it calls `setupRumExpo` with `screens()`, `errors()`, and `taps()`, and wraps the children in `RumTouchBoundary`, `RumProvider`, `RumErrorBoundary`, and `useExpoRouterRum`. Pass `native: { accessibilityNames: false }` when accessibility labels can hold user data such as channel names.
+- A setup failure logs one `console.warn`, calls `onError`, and leaves the app running without RUM.
+- Give a config shared by web and native an absolute `endpoint` URL. A relative endpoint such as `/_o11y` works only on web.
+- `@libo11y/rum-react` (web and native) and `@libo11y/rum-react-native` (native) are optional peer dependencies of `@libo11y/rum-expo-router`. Install the ones your targets need. Apps that import only the root `@libo11y/rum-expo-router` entry need no change.
+
 ---
 
 <!-- source: agents/skills/libo11y/references/rum/replay.md -->
 
 # Session Replay (`@libo11y/rum-replay`)
 
-Privacy-first DOM session replay for `@libo11y/rum`. First ships in `ts/v0.4.0` alongside gateway replay storage in `go/o11yrum/v0.2.0` and published on npm at `0.4.0`.
+Privacy-first DOM session replay for `@libo11y/rum`. First ships in `ts/v0.4.0` alongside gateway replay storage in `go/o11yrum/v0.2.0`, and joins npm at `0.4.0`. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## Browser setup
 
@@ -2932,6 +2981,14 @@ export async function publishSourceMaps(token: string) {
 
 Configure `object_store` (`s3` or `filesystem`) and per-app `sourcemaps.upload_token_file` in `o11yrum-gateway`. Validate the config with `gateway_config_check`, and test local symbolication against a build directory or gateway store with the `symbolicate` MCP tool.
 
+## Index maps (Metro bundles)
+
+From `go/o11yrum` v0.9.0, `POST /_o11y/v1/sourcemaps` accepts Source Map v3 index maps (`sections`), such as Metro bundles, as well as flat maps. The gateway flattens an index map into a flat version 3 map before storing it, keeping the top-level `file` and `debugId`, so `v0.8.0` replicas read it during a rolling upgrade or a rollback.
+
+- It answers 422 to a section with a `url` (remote sections are never fetched), a nested index map, or negative, non-monotonic, or overlapping section offsets.
+- It answers 413 when the upload or the flattened map is larger than `sourcemaps.max_upload_bytes`.
+- Gateways before v0.9.0 answer 422 to every index map.
+
 ---
 
 <!-- source: agents/skills/libo11y/references/troubleshooting/dropped-labels.md -->
@@ -2979,6 +3036,7 @@ Follow this exact tool sequence first.
 - **`client_token` missing or mismatched:** when an app configures `client_token` in gateway YAML, clients MUST pass the exact same value via `rum.clientToken` (sent as the `client_token` query parameter on `/_o11y/v1/*`).
 - **`service.name` mismatch or app disabled:** the gateway routes incoming OTLP batches by the resource's `service.name` (and `/_o11y/v1/config` / `/_o11y/v1/replay` by `?service=`). An unknown `service_name` or an app with `disabled: true` returns `403`.
 - **Replay ingest disabled:** `POST /_o11y/v1/replay` returns `403` when `replay.enabled` is false or unset for that app.
+- **Trusted ingress peer not allowed:** on an `edge.trusted_ingresses` listener, a peer address outside that entry's `trusted_proxies` gets `403`. A missing or wrong secret header gets `401`, and a missing or invalid `forwarded_header` gets `400` ([../rum/gateway.md](../rum/gateway.md)).
 - **Source map upload token rejected:** `POST /_o11y/v1/sourcemaps` requires `Authorization: Bearer <token>` matching `sourcemaps.upload_token_file` (returns `401`/`403` when missing, malformed, or rotated).
 
 ---
@@ -3063,6 +3121,7 @@ A frame resolves only when all four segments match. A wrong `--url-prefix` chang
 - **Mobile OTA `--update-id` mismatch:** Expo Updates bundles carry `o11y.rum.app.update_id`; upload those source maps with `--update-id` set to the exact update ID.
 - **`--url-prefix` mismatch:** the script path stored in the object store is `<url-prefix>/<relative-script-path>`. Check the script URLs in the minified stack (for example `https://shop.example/assets/app-abc123.js` needs `--url-prefix /assets/`). Use `~/` for site root.
 - **Inline `data:` maps or symlinked files:** `@libo11y/sourcemaps` skips inline `data:` source maps, symlinks, and files outside the target directory. Emit external `.map` files (`sourcemap: "hidden"` or `"true"` in Vite/esbuild, then pass `--delete` to `libo11y-sourcemaps upload`).
+- **Index map refused with 422:** gateways before `go/o11yrum` v0.9.0 refuse Source Map v3 index maps (`sections`), such as Metro bundles. Upgrade the gateway or emit flat maps. v0.9.0 and later still refuse remote `url` sections, nested index maps, and bad section offsets ([../rum/sourcemaps.md](../rum/sourcemaps.md)).
 - **Upload failed silently in CI:** check `o11yrum_sourcemaps_uploads_total` and `o11yrum_symbolication_frames_total` (`hit`, `unmapped`, `miss`, `error`, `skipped`) on the `libo11y-rum-gateway` dashboard.
 - **Gateway lacks object store read permission:** on S3, the gateway pod role needs `s3:GetObject` and `s3:PutObject` on the prefix (plus `s3:ListBucket` and `s3:DeleteObject` if replay is enabled).
 
@@ -11496,13 +11555,13 @@ npm binary wrapper for `libo11y-mcp`, the Model Context Protocol (MCP) server fo
 ## Usage
 
 ```sh
-npx -y @libo11y/mcp@0.2.0
+npx -y @libo11y/mcp@0.3.0
 ```
 
 Flags pass straight through to `libo11y-mcp`:
 
-- `npx -y @libo11y/mcp@0.2.0 -version`
-- `npx -y @libo11y/mcp@0.2.0 --http :8080 --read-only`
+- `npx -y @libo11y/mcp@0.3.0 -version`
+- `npx -y @libo11y/mcp@0.3.0 --http :8080 --read-only`
 
 Set `LIBO11Y_MCP_BINARY=/path/to/libo11y-mcp` to override the resolved binary path during local development or testing.
 

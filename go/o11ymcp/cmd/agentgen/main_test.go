@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,6 +44,27 @@ func TestParseSnippetMarkerStyles(t *testing.T) {
 		got, ok := parseSnippetMarker(tc.line, "snippet:begin")
 		if !ok || got != tc.want {
 			t.Errorf("parseSnippetMarker(%q) = (%q, %v), want (%q, true)", tc.line, got, ok, tc.want)
+		}
+	}
+}
+
+func TestLLMsIndexHeaderLinksSiteResources(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# libo11y\n\nObservability libraries.\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	index, _, err := buildLLMsFiles(root)
+	if err != nil {
+		t.Fatalf("buildLLMsFiles: %v", err)
+	}
+	header, _, _ := strings.Cut(index, "\n## ")
+	for _, want := range []string{
+		"Hosted MCP server: https://mcp.o11y.ing.",
+		"Full corpus: https://o11y.ing/llms-full.txt.",
+		"Changes feed: https://o11y.ing/changes/ lists every release with a one-sentence summary.",
+	} {
+		if !strings.Contains(header, want) {
+			t.Errorf("llms.txt header missing %q:\n%s", want, header)
 		}
 	}
 }

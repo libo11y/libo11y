@@ -1,6 +1,6 @@
 # Session Replay (`@libo11y/rum-replay`)
 
-Privacy-first DOM session replay for `@libo11y/rum`. First ships in `ts/v0.4.0` alongside gateway replay storage in `go/o11yrum/v0.2.0` and published on npm at `0.4.0`.
+Privacy-first DOM session replay for `@libo11y/rum`. First ships in `ts/v0.4.0` alongside gateway replay storage in `go/o11yrum/v0.2.0`, and joins npm at `0.4.0`. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## Browser setup
 

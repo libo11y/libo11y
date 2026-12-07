@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/libo11y/libo11y/go v0.6.0
-	github.com/libo11y/libo11y/go/o11yrum v0.8.0
+	github.com/libo11y/libo11y/go/o11yrum v0.9.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	gopkg.in/yaml.v3 v3.0.1
 )

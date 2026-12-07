@@ -32,15 +32,15 @@
       "path": "agents/skills/libo11y-contributing/references/releases.md",
       "title": "Releases and Tag Routes",
       "category": "skill",
-      "sha256": "d7d7c983a438ed6b49db6080a72e8bae94172781115edeb0ca33f50c40a31013",
-      "bytes": 4110
+      "sha256": "39892844a7ba99da62c7f589c95afecb158d5e8be258b761ef327774c1a86776",
+      "bytes": 4397
     },
     {
       "path": "agents/skills/libo11y-contributing/references/repo-map.md",
       "title": "Repository Map",
       "category": "skill",
-      "sha256": "e26e9bb7ef4a6ae7e0322c91c8616804517fae37ed33a4cc6aac8a623447826b",
-      "bytes": 5148
+      "sha256": "dcd970c9e09d66a954fb7d6df437e6fcf7584575197219ead85f2b46e74aad58",
+      "bytes": 5169
     },
     {
       "path": "agents/skills/libo11y-contributing/references/spec-changes.md",
@@ -53,22 +53,22 @@
       "path": "agents/skills/libo11y/SKILL.md",
       "title": "libo11y",
       "category": "skill",
-      "sha256": "5f078633da2988a75af4b8dd0d1f4e33678264d825cabb0afddfaeba086ca35d",
-      "bytes": 4994
+      "sha256": "eb2fe0c408dc29361c34d83bc9e428d7e07345905a4fb7847dcafc6a968e412b",
+      "bytes": 5059
     },
     {
       "path": "agents/skills/libo11y/references/concepts.md",
       "title": "libo11y Concepts and Data Model",
       "category": "skill",
-      "sha256": "c14721406996bb6d0cace23e29e9acfea9b5b777e37a8c58e3127f141474c8d9",
-      "bytes": 11318
+      "sha256": "c676073e92553f57a9c6a1496379b6ba3af5bc16a47a99daeb15160df54858fe",
+      "bytes": 11359
     },
     {
       "path": "agents/skills/libo11y/references/conventions.md",
       "title": "Conventions, Sensitivity, and Application Attribute Registries",
       "category": "skill",
-      "sha256": "6ed014ac370356fa7275fcd6bc6e592589b25fe257810bf9c2d3438555917acb",
-      "bytes": 7974
+      "sha256": "af3a289b29013377bc6617978968e30cbe3b916f9153426dfa09e65c1a8a713b",
+      "bytes": 8019
     },
     {
       "path": "agents/skills/libo11y/references/platforms/browser.md",
@@ -137,8 +137,8 @@
       "path": "agents/skills/libo11y/references/platforms/typescript.md",
       "title": "TypeScript on Bun and Node (`@libo11y/server`)",
       "category": "skill",
-      "sha256": "a537e7c15052945369f4a84058d4a4fdeaa5b757ede9154a0abe92fe3f30d646",
-      "bytes": 3581
+      "sha256": "734359377fee294ff174728f913f26bba4780b99438caf546f3b6b27131c65cd",
+      "bytes": 7538
     },
     {
       "path": "agents/skills/libo11y/references/platforms/webext.md",
@@ -165,15 +165,15 @@
       "path": "agents/skills/libo11y/references/rum/adapters.md",
       "title": "RUM Framework Adapters (React, TanStack Router, Connect)",
       "category": "skill",
-      "sha256": "2fd9308b8a073905a69426c98fdf7306e7cd9b06654b278bea148b6f35a1ff53",
-      "bytes": 2696
+      "sha256": "b086e6de8d80e0b557d792cd65eaa52ecd61764e872b41e717574e2e9e199767",
+      "bytes": 2789
     },
     {
       "path": "agents/skills/libo11y/references/rum/browser.md",
       "title": "Browser RUM (`@libo11y/rum`)",
       "category": "skill",
-      "sha256": "2711467db5b1edf2180c9dc34a15377dfabdbc4f1ccac7bb2a3e4209bbe4179e",
-      "bytes": 2945
+      "sha256": "fec7b7fb9f4fbd7211032e24503b6ef04fdec77253f7355427719d75c6b68bab",
+      "bytes": 3042
     },
     {
       "path": "agents/skills/libo11y/references/rum/extensions.md",
@@ -186,22 +186,22 @@
       "path": "agents/skills/libo11y/references/rum/gateway.md",
       "title": "RUM Gateway (`go/o11yrum` / `o11yrum-gateway`)",
       "category": "skill",
-      "sha256": "ee2c464ff4e8a2ec7d1f8e13ca863abeb7f7deb936471826e77dcb737b65f264",
-      "bytes": 2614
+      "sha256": "59e51ff3964eec762fac5c31005b3da9455ab8339cf98232582e8539e9a482ca",
+      "bytes": 4674
     },
     {
       "path": "agents/skills/libo11y/references/rum/react-native.md",
       "title": "React Native RUM (`@libo11y/rum-react-native`)",
       "category": "skill",
-      "sha256": "f06a987c660cc28afdc4c6acb27400707c590bb0c12cf5473a1fee356e857c80",
-      "bytes": 3549
+      "sha256": "530ca837cb1d56b3023b2e949e56496a60822213f37c298871cbeb7e21ae41f4",
+      "bytes": 5581
     },
     {
       "path": "agents/skills/libo11y/references/rum/replay.md",
       "title": "Session Replay (`@libo11y/rum-replay`)",
       "category": "skill",
-      "sha256": "db6d3e5889e9ae1ac2d2262ade8caf2586e6fc669ae008c7cb8f9214c14f40e6",
-      "bytes": 2899
+      "sha256": "af449d71f5d80154e11fd80d5e69645bfb2b86cd8cc10a0e3fa79711e964a1ba",
+      "bytes": 2997
     },
     {
       "path": "agents/skills/libo11y/references/rum/server-timing.md",
@@ -214,8 +214,8 @@
       "path": "agents/skills/libo11y/references/rum/sourcemaps.md",
       "title": "Source Maps (`@libo11y/sourcemaps`) and Gateway Symbolication",
       "category": "skill",
-      "sha256": "4d6f765941abfbbdb927d8a653764a4135ee9602a92403be117b4d297a225b1b",
-      "bytes": 1776
+      "sha256": "184fac7da430f0b35d0dcb02fb6f89f25849786bb593cc6dd4b52003d7536ace",
+      "bytes": 2463
     },
     {
       "path": "agents/skills/libo11y/references/troubleshooting/dropped-labels.md",
@@ -228,8 +228,8 @@
       "path": "agents/skills/libo11y/references/troubleshooting/gateway-403.md",
       "title": "Troubleshooting: RUM Gateway Returns HTTP 403",
       "category": "skill",
-      "sha256": "40402aaea70f0081f748944b3e5d993f4eb2f09620b6c48ea220ceec8c9660fe",
-      "bytes": 1878
+      "sha256": "a7e64c4fdc30e1b85a9dbf9dff32bff78a95302b24ee80c1d63481496a1ef52a",
+      "bytes": 2167
     },
     {
       "path": "agents/skills/libo11y/references/troubleshooting/no-data.md",
@@ -249,8 +249,8 @@
       "path": "agents/skills/libo11y/references/troubleshooting/symbolication.md",
       "title": "Troubleshooting: Stacks Do Not Symbolicate",
       "category": "skill",
-      "sha256": "9216dc0e04932c35f77370947d568d1e98358f242c0145e2876f68b265347ed0",
-      "bytes": 3373
+      "sha256": "81f45524788d3f1d14f6f9c55feda1820c655977441faac5118c1a662bca0d20",
+      "bytes": 3695
     },
     {
       "path": "agents/skills/libo11y/references/troubleshooting/trace-linking.md",
@@ -452,7 +452,7 @@
       "path": "ts/packages/mcp/README.md",
       "title": "`@libo11y/mcp`",
       "category": "readme",
-      "sha256": "d2c91dac7dfecb84e3ef37c517c58513c4b66279babdfbd98ff3085f0caf8ab1",
+      "sha256": "0effdc50acd827d6b19b4ccdcf707f7540541a792f288582c552547abc8f2d49",
       "bytes": 1134
     },
     {
