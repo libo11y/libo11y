@@ -1,6 +1,6 @@
 ---
 name: libo11y
-description: Use, implement, configure, query, and troubleshoot libo11y and libo11y RUM across Go, TypeScript (Bun, Node, browser, Manifest V3 extensions, React Native), Rust, Python, Java, Ruby, .NET, C, and Zig. Covers OpenTelemetry setup, HTTP and database instrumentation, telemetry conventions and attribute registries, the RUM gateway (o11yrum-gateway, origins, tokens, 403s, remote config), source map and dSYM upload with @libo11y/sourcemaps, symbolicating minified or native stack traces, and the Grafana ops pack.
+description: Use, implement, configure, query, and troubleshoot libo11y and libo11y RUM across Go, TypeScript (Bun, Node, Cloudflare Workers, browser, Manifest V3 extensions, React Native), Rust, Python, Java, Ruby, .NET, C, and Zig. Covers OpenTelemetry setup, HTTP and database instrumentation, telemetry conventions and attribute registries, the RUM gateway (o11yrum-gateway, origins, tokens, 403s, remote config), source map and dSYM upload with @libo11y/sourcemaps, symbolicating minified or native stack traces, and the Grafana ops pack.
 ---
 
 # libo11y
@@ -27,7 +27,7 @@ Determine the **platform** and **product** (core SDK, RUM, gateway, querying, or
 ### Platforms (core SDK setup, options, integrations, testing)
 
 - Go: [references/platforms/go.md](references/platforms/go.md)
-- TypeScript (Bun and Node): [references/platforms/typescript.md](references/platforms/typescript.md)
+- TypeScript (Bun, Node, and Cloudflare Workers with `@libo11y/workers`): [references/platforms/typescript.md](references/platforms/typescript.md)
 - Browser (`@libo11y/web`): [references/platforms/browser.md](references/platforms/browser.md)
 - Manifest V3 browser extension (`@libo11y/webext`): [references/platforms/webext.md](references/platforms/webext.md)
 - React Native and Expo (`@libo11y/react-native`): [references/platforms/react-native.md](references/platforms/react-native.md)

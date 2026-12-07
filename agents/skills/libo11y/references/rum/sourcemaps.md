@@ -50,3 +50,11 @@ export async function publishSourceMaps(token: string) {
 ## Gateway requirements
 
 Configure `object_store` (`s3` or `filesystem`) and per-app `sourcemaps.upload_token_file` in `o11yrum-gateway`. Validate the config with `gateway_config_check`, and test local symbolication against a build directory or gateway store with the `symbolicate` MCP tool.
+
+## Index maps (Metro bundles)
+
+From `go/o11yrum` v0.9.0, `POST /_o11y/v1/sourcemaps` accepts Source Map v3 index maps (`sections`), such as Metro bundles, as well as flat maps. The gateway flattens an index map into a flat version 3 map before storing it, keeping the top-level `file` and `debugId`, so `v0.8.0` replicas read it during a rolling upgrade or a rollback.
+
+- It answers 422 to a section with a `url` (remote sections are never fetched), a nested index map, or negative, non-monotonic, or overlapping section offsets.
+- It answers 413 when the upload or the flattened map is larger than `sourcemaps.max_upload_bytes`.
+- Gateways before v0.9.0 answer 422 to every index map.

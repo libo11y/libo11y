@@ -15,4 +15,5 @@ Follow this exact tool sequence first.
 - **`client_token` missing or mismatched:** when an app configures `client_token` in gateway YAML, clients MUST pass the exact same value via `rum.clientToken` (sent as the `client_token` query parameter on `/_o11y/v1/*`).
 - **`service.name` mismatch or app disabled:** the gateway routes incoming OTLP batches by the resource's `service.name` (and `/_o11y/v1/config` / `/_o11y/v1/replay` by `?service=`). An unknown `service_name` or an app with `disabled: true` returns `403`.
 - **Replay ingest disabled:** `POST /_o11y/v1/replay` returns `403` when `replay.enabled` is false or unset for that app.
+- **Trusted ingress peer not allowed:** on an `edge.trusted_ingresses` listener, a peer address outside that entry's `trusted_proxies` gets `403`. A missing or wrong secret header gets `401`, and a missing or invalid `forwarded_header` gets `400` ([../rum/gateway.md](../rum/gateway.md)).
 - **Source map upload token rejected:** `POST /_o11y/v1/sourcemaps` requires `Authorization: Bearer <token>` matching `sourcemaps.upload_token_file` (returns `401`/`403` when missing, malformed, or rotated).

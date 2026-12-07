@@ -4,7 +4,7 @@ libo11y provides one opinionated setup call per language built purely on OpenTel
 
 ## Core vs RUM
 
-- **Core** instruments backend services, CLIs, browser apps (`@libo11y/web`), browser extensions (`@libo11y/webext`), and React Native apps (`@libo11y/react-native`) with OpenTelemetry traces, metrics, logs, W3C Trace Context propagation, sensitivity policies, and hermetic test recorders.
+- **Core** instruments backend services, CLIs, browser apps (`@libo11y/web`), browser extensions (`@libo11y/webext`), Cloudflare Workers (`@libo11y/workers`), and React Native apps (`@libo11y/react-native`) with OpenTelemetry traces, metrics, logs, W3C Trace Context propagation, sensitivity policies, and hermetic test recorders.
 - **RUM** (`@libo11y/rum`, adapters, `@libo11y/rum-replay`, `@libo11y/sourcemaps`, `@libo11y/rum-react-native`, and the Go gateway `go/o11yrum`) models client user sessions, views, actions, resources, errors, vitals, and optional privacy-first session replay over OTLP to a same-origin `/_o11y/*` gateway.
 
 ## Platforms and released packages

@@ -1,6 +1,6 @@
 # Browser RUM (`@libo11y/rum`)
 
-Real User Monitoring for web apps built on `@libo11y/web`. First ships in `ts/v0.3.0` and published on npm at `0.4.0`.
+Real User Monitoring for web apps built on `@libo11y/web`. First ships in `ts/v0.3.0` and joins npm at `0.4.0`. The current version is in the `browser` row of the platforms table in [../concepts.md](../concepts.md).
 
 ## Install
 

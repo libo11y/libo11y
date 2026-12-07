@@ -31,10 +31,21 @@ export function initExpoRumTelemetry() {
 - `o11y.rum.platform` is `"react_native"` and `o11y.rum.view.kind` is `"screen"`.
 - Going to background (`AppState` `background`, or `inactive` on iOS) emits `o11y.rum.view.summary` and flushes.
 - Mobile HTTP requests carry no `Origin` header, so the app's entry in `o11yrum-gateway` MUST set `allow_missing_origin: true` and `client_token`.
-- Upload Hermes source maps with `@libo11y/sourcemaps` (supports `index.android.bundle`, `main.jsbundle`, and `--update-id` for Expo Updates). `errors()` rewrites release stack frames to `app:///main.jsbundle` (iOS) or `app:///index.android.bundle` (Android), so upload each map as `main.jsbundle.map` (or `index.android.bundle.map`) next to a file of the bundle's name, with `--url-prefix ~/`.
+- Upload Hermes source maps with `@libo11y/sourcemaps` (supports `index.android.bundle`, `main.jsbundle`, and `--update-id` for Expo Updates). `errors()` rewrites release stack frames to `app:///main.jsbundle` (iOS) or `app:///index.android.bundle` (Android), so upload each map as `main.jsbundle.map` (or `index.android.bundle.map`) next to a file of the bundle's name, with `--url-prefix ~/`. Gateways from `go/o11yrum` v0.9.0 also accept Source Map v3 index maps (`sections`), such as Metro bundles, and older gateways answer 422 to them ([sourcemaps.md](sourcemaps.md)).
 
 ## Errors, taps, and Expo Router
 
 - `errors()` records errors React Native's global handler receives (`uncaught`, always handed on to the previous handler; a fatal one in a release build after a flush of at most 2 seconds), Hermes unhandled rejections (`unhandled_rejection`), and requests that failed without a response (`network`). Render errors reach RUM only through an error boundary: `@libo11y/rum-react`'s `RumErrorBoundary`, or `rum.addError(error, { source: "boundary", componentStack })` in the app's own.
 - `taps()` with `<RumTouchBoundary>` around the app records `tap` and `long_press` actions, named from the closest `o11yName` prop or `RumName`, else the tapped element's `aria-label` or `accessibilityLabel` (`accessibilityNames: false` turns that off), never element text, plus `rage` and `error` frustration signals. The selector is a component path; `testIds: true` allows `#<testID>` for static-looking IDs only. The boundary reads element props through React's internal instance handle and never takes the responder.
 - `@libo11y/rum-expo-router`'s `useExpoRouterRum(telemetry?.rum)` in the root layout names screens by route template (`/projects/[id]/rooms`), starts a view on each new focused route, and marks it rendered when its navigation state is committed (`viewRendered: "screen"` leaves that to each screen).
+
+## Universal Expo Router apps (`@libo11y/rum-expo-router/universal`)
+
+From `0.9.0`, one root layout can record RUM on web, iOS, and Android. The subpath's conditional exports resolve to a web build under `browser` and `default` and to a native build under `react-native`, so native modules stay out of web bundles and browser RUM stays out of native bundles.
+
+- Wrap the root layout in `<UniversalRumProvider config={...}>`. `useUniversalRum()` returns `{ status: "loading" | "ready", handle? }`, and `handle` holds `{ rum, consent, telemetry }`. `createUniversalRum(options)` builds the same lazy loader for custom bootstrap code.
+- On web it skips server rendering, waits for the first paint unless `web.deferUntilFirstPaint` is `false`, and loads `@libo11y/rum` with a dynamic `import()` so RUM and the OpenTelemetry SDK stay out of the initial bundle. `web: { maskRoot: true }` sets `data-o11y-mask` on `document.documentElement`. Errors raised before RUM loads, up to `maxBufferedErrors` (default `20`), are replayed through `rum.addError` under the consent gate.
+- On native it calls `setupRumExpo` with `screens()`, `errors()`, and `taps()`, and wraps the children in `RumTouchBoundary`, `RumProvider`, `RumErrorBoundary`, and `useExpoRouterRum`. Pass `native: { accessibilityNames: false }` when accessibility labels can hold user data such as channel names.
+- A setup failure logs one `console.warn`, calls `onError`, and leaves the app running without RUM.
+- Give a config shared by web and native an absolute `endpoint` URL. A relative endpoint such as `/_o11y` works only on web.
+- `@libo11y/rum-react` (web and native) and `@libo11y/rum-react-native` (native) are optional peer dependencies of `@libo11y/rum-expo-router`. Install the ones your targets need. Apps that import only the root `@libo11y/rum-expo-router` entry need no change.
