@@ -7,6 +7,7 @@ import (
 
 	"github.com/libo11y/libo11y/go/o11yrum/internal/aggregate"
 	"github.com/libo11y/libo11y/go/o11yrum/internal/rumspec"
+	"github.com/libo11y/libo11y/go/spec"
 )
 
 // Histogram bounds of the derived vitals. Every rating threshold is a
@@ -87,8 +88,9 @@ func (d *deriver) logs(service string, ld plog.Logs) {
 // summary derives the nine standard metrics from one view summary. Each
 // metric takes the labels the specification lists for it: service.name is
 // the app, the error source, frustration type and rating come from the
-// summary's own fields, and every other label is read from the record or
-// its resource and left out when absent.
+// summary's own fields, deployment.environment.name comes from the resource
+// alone, bounded to the specification's values, and every other label is
+// read from the record or its resource and left out when absent.
 func (d *deriver) summary(service string, l attrLookup) {
 	if seq, ok := intValue(l, keySummarySeq); ok && seq == 0 {
 		d.add(metricViews, specLabels(metricViews, service, l), 1)
@@ -118,10 +120,17 @@ func (d *deriver) summary(service string, l attrLookup) {
 
 // specLabels builds the attribute set of one point of a standard metric
 // from the labels the specification lists for it. service.name is always
-// the app's; computed holds labels the gateway works out itself.
+// the app's; computed holds labels the gateway works out itself. The
+// client's deployment.environment.name, a required metric label in the
+// specification's resource label policy, is added when the resource has it.
 func specLabels(metric, service string, l attrLookup, computed ...attribute.KeyValue) attribute.Set {
+	// The bounded environment rides with the computed labels, so a spec label
+	// list that names deployment.environment.name cannot add the raw value.
+	if env, ok := environment(l); ok {
+		computed = append(computed, attribute.String(keyDeploymentEnv, env))
+	}
 	labels := rumspec.Metrics[metric].Labels
-	kvs := make([]attribute.KeyValue, 0, len(labels))
+	kvs := make([]attribute.KeyValue, 0, len(labels)+1)
 	kvs = append(kvs, attribute.String(keyServiceName, service))
 	kvs = append(kvs, computed...)
 	for _, k := range labels {
@@ -133,6 +142,23 @@ func specLabels(metric, service string, l attrLookup, computed ...attribute.KeyV
 		}
 	}
 	return attribute.NewSet(kvs...)
+}
+
+// environment reads the client's deployment.environment.name from the
+// resource only, never the record. Values outside the specification's
+// closed set, org extensions and spellings such as "prod" included, become
+// "other", so a client cannot mint metric series by naming its own
+// environment.
+func environment(l attrLookup) (string, bool) {
+	v, ok := l.resource.Get(keyDeploymentEnv)
+	if !ok || v.Type() != pcommon.ValueTypeStr || v.Str() == "" {
+		return "", false
+	}
+	switch s := v.Str(); spec.Environment(s) {
+	case spec.EnvironmentProduction, spec.EnvironmentStaging, spec.EnvironmentDevelopment, spec.EnvironmentTest:
+		return s, true
+	}
+	return "other", true
 }
 
 func hasKey(kvs []attribute.KeyValue, k string) bool {

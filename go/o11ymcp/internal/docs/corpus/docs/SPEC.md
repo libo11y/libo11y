@@ -441,6 +441,11 @@ The gateway fills the labels a summary does not carry, such as
 that delivered it. One gateway serves many apps, so it also labels every
 derived data point with the `service.name` of the app that sent the
 summary. Each RUM metric lists `service.name` as a required attribute.
+The gateway also labels every derived data point with the client
+resource's `deployment.environment.name`, which the metric resource label
+policy requires, so production RUM stays apart from staging, development
+and test. Values outside `production`, `staging`, `development` and
+`test` become `other`. A resource without the attribute adds no label.
 
 The gateway parses the user agent into `o11y.rum.browser.family`,
 `o11y.rum.device.class` and the semconv attribute `os.name`, which takes

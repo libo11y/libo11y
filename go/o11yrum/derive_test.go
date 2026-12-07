@@ -153,6 +153,84 @@ func TestSummaryServiceNameIsTheApp(t *testing.T) {
 	}
 }
 
+func TestSummaryCarriesTheClientEnvironment(t *testing.T) {
+	// deployment.environment.name is a required metric label in the
+	// specification's resource label policy, so a dashboard can tell
+	// production RUM from staging, development and test.
+	d, agg := newTestDeriver()
+	res := pcommon.NewMap()
+	res.PutStr("deployment.environment.name", "production")
+	rec := baseSummary(0)
+	rec.PutInt("o11y.rum.summary.errors.network", 1)
+	rec.PutDouble("o11y.rum.summary.lcp.value", 1.8)
+	d.summary("shop-web", attrLookup{record: rec, resource: res})
+	got := flatten(agg.Produce())
+	if len(got) == 0 {
+		t.Fatal("no series")
+	}
+	for k := range got {
+		if !strings.Contains(k, "deployment.environment.name=production") {
+			t.Fatalf("series %s has no environment", k)
+		}
+	}
+}
+
+func TestSummaryEnvironmentIsBounded(t *testing.T) {
+	// A client names its own environment, so values outside the four the
+	// specification describes fold into "other" rather than minting series.
+	// Only the resource counts: a record attribute neither adds nor
+	// overrides the label.
+	const key = "deployment.environment.name"
+	tests := []struct {
+		name   string
+		set    func(res, rec pcommon.Map)
+		want   string
+		absent bool
+	}{
+		{name: "staging", set: func(res, _ pcommon.Map) { res.PutStr(key, "staging") }, want: "staging"},
+		{name: "development", set: func(res, _ pcommon.Map) { res.PutStr(key, "development") }, want: "development"},
+		{name: "test", set: func(res, _ pcommon.Map) { res.PutStr(key, "test") }, want: "test"},
+		{name: "unknown value", set: func(res, _ pcommon.Map) { res.PutStr(key, "pr-1234") }, want: "other"},
+		{name: "case variant", set: func(res, _ pcommon.Map) { res.PutStr(key, "Production") }, want: "other"},
+		{name: "empty", set: func(res, _ pcommon.Map) { res.PutStr(key, "") }, absent: true},
+		{name: "not a string", set: func(res, _ pcommon.Map) { res.PutInt(key, 1) }, absent: true},
+		{name: "absent", set: func(_, _ pcommon.Map) {}, absent: true},
+		{name: "record only", set: func(_, rec pcommon.Map) { rec.PutStr(key, "production") }, absent: true},
+		{
+			name: "record does not override resource",
+			set: func(res, rec pcommon.Map) {
+				res.PutStr(key, "staging")
+				rec.PutStr(key, "pr-1234")
+			},
+			want: "staging",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, agg := newTestDeriver()
+			res := pcommon.NewMap()
+			rec := baseSummary(0)
+			tt.set(res, rec)
+			d.summary("shop-web", attrLookup{record: rec, resource: res})
+			got := flatten(agg.Produce())
+			if len(got) == 0 {
+				t.Fatal("no series")
+			}
+			for k := range got {
+				if tt.absent {
+					if strings.Contains(k, key+"=") {
+						t.Fatalf("series %s has an environment", k)
+					}
+					continue
+				}
+				if !strings.Contains(k, key+"="+tt.want+",") {
+					t.Fatalf("series %s, want environment %s", k, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestSummarySecondFlushDoesNotRecountView(t *testing.T) {
 	d, agg := newTestDeriver()
 	empty := pcommon.NewMap()
