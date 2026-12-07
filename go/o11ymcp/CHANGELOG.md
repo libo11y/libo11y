@@ -8,9 +8,31 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Reports spec 1.5.0, `ts` 0.9.0 and `go/o11yrum` 0.9.0, validates gateway
+configs with o11yrum 0.9.0, and serves skill guides that cover the 0.9.0
+releases.
+
+### Added
+
+- `spec_lookup` and `spec_search` serve the spec 1.5.0 registry.
+- The skill guides describe detached context, `@libo11y/core/edge`,
+  `@libo11y/workers` (including Durable Objects), universal Expo Router RUM,
+  Source Map v3 index maps and `edge.trusted_ingresses`.
+- `agents/llms.txt` links the changes feed at https://o11y.ing/changes/.
+
 ### Changed
 
-- `platforms` and `server_info` report `ts` 0.8.0.
+- `platforms` and `server_info` report spec 1.5.0, `ts` 0.9.0 (adding
+  `@libo11y/workers` and `@libo11y/effect`) and `go/o11yrum` 0.9.0.
+- `gateway_config_check` builds against `go/o11yrum` v0.9.0, so it accepts
+  `edge.trusted_ingresses`.
+
+### Fixed
+
+- The RUM guides no longer say the packages are published on npm at
+  `0.4.0`, and the conventions guide gives the spec 1.5.0 schema URL.
 
 ## [0.2.0] - 2026-12-04
 
@@ -78,6 +100,7 @@ tools, plus agent skills, compiled examples and a Claude Code plugin.
   `agents/llms-full.txt`, Claude Code plugin and marketplace manifests,
   `@libo11y/mcp` npm binary wrapper, and `claude plugin eval` suite.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11ymcp/v0.2.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/go/o11ymcp/v0.3.0...HEAD
+[0.3.0]: https://github.com/libo11y/libo11y/compare/go/o11ymcp/v0.2.0...go/o11ymcp/v0.3.0
 [0.2.0]: https://github.com/libo11y/libo11y/compare/go/o11ymcp/v0.1.0...go/o11ymcp/v0.2.0
 [0.1.0]: https://github.com/libo11y/libo11y/releases/tag/go/o11ymcp/v0.1.0

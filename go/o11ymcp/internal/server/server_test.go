@@ -221,6 +221,23 @@ func TestLocalModeToolsWork(t *testing.T) {
 	}
 }
 
+// gateway_config_check validates with the go/o11yrum release the server is
+// built against, so it must accept every key that release's gateway reads,
+// including edge.trusted_ingresses from v0.9.0.
+func TestGatewayConfigCheckAcceptsTrustedIngresses(t *testing.T) {
+	cs := connectClient(t, server.Options{Version: "v0.1.0-test", ReadOnly: false})
+	out := callToolJSON(t, cs, "gateway_config_check", map[string]any{
+		"content": "environment: production\n" +
+			"apps:\n  - service_name: shop-web\n    origins: [\"https://shop.example\"]\n" +
+			"edge:\n  trusted_ingresses:\n" +
+			"    - name: shop-edge\n      listen: \":8081\"\n      trusted_proxies: [\"10.40.0.0/16\"]\n" +
+			"      secret_file: /etc/o11yrum-secrets/shop-edge\n",
+	})
+	if out["valid"] != true {
+		t.Fatalf("gateway_config_check = %+v", out)
+	}
+}
+
 func TestResponseSizeCap(t *testing.T) {
 	cs := connectClient(t, server.Options{Version: "v0.1.0-test", ReadOnly: true, MaxResponseBytes: 64})
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
