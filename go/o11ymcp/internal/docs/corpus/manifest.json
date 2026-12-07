@@ -4,7 +4,7 @@
       "path": "README.md",
       "title": "libo11y",
       "category": "readme",
-      "sha256": "475b0b6ffc45a3f3d7f95cd761e8c60e3df4103a3018e6fae1ad1c37b2b20df7",
+      "sha256": "71c9f5315a86e520cb66c9818ba762728c3dd9d0a17f9ef2e317f3338b32f80e",
       "bytes": 39328
     },
     {
@@ -32,7 +32,7 @@
       "path": "agents/skills/libo11y-contributing/references/releases.md",
       "title": "Releases and Tag Routes",
       "category": "skill",
-      "sha256": "39892844a7ba99da62c7f589c95afecb158d5e8be258b761ef327774c1a86776",
+      "sha256": "3f9446c715302d43cdfb3546e249174443c86f66b0063dc02417d9062b5d9ca1",
       "bytes": 4397
     },
     {
@@ -333,7 +333,7 @@
       "path": "go/o11yrum/README.md",
       "title": "o11yrum",
       "category": "readme",
-      "sha256": "08c675f7ee66a93f361b4af871003d50399d278cb339442576e2406078d64c7a",
+      "sha256": "9d95c8ec5d869b3796dba90bb517faf401f9aaf3253a4a367e4e3df91a2dd750",
       "bytes": 47985
     },
     {
