@@ -11,6 +11,66 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+Adds tenant routing (`tenantAttribute`, `withTenant`), public-edge baggage
+stripping, delta metrics without isolate identity, and Workers dual export.
+
+### Added
+
+- `@libo11y/core`, `@libo11y/core/edge`, `@libo11y/server`, `@libo11y/workers`:
+  generic tenant routing via `TelemetryOptions.tenantAttribute`,
+  `withTenant(tenant, fn, options?)`, and `currentTenant(options?)`. Inside a
+  tenant context, the configured attribute is stamped automatically onto every
+  span, log record (both `telemetry.logger` and direct `LoggerProvider`
+  bridges), and synchronous metric data point (including
+  `http.server.request.duration` and `http.client.request.duration`), and
+  propagated as W3C baggage on outgoing fetch, service binding, Durable Object
+  stub, and detached `Carrier` handoffs. Work started with no tenant carries no
+  attribute.
+- `@libo11y/core`, `@libo11y/core/edge`, `@libo11y/workers`: public edge
+  stripping (`stripBaggageHeader`, `stripTenantBaggage`,
+  `stripTenantFromContext`, and `TrustBoundary`). `instrumentServe` accepts
+  `trustBoundary` (`"public"`, `"internal"`, or `(request) => "public" | "internal"`),
+  defaulting to `"public"` when `publicEndpoint` is true and `"internal"`
+  otherwise. `@libo11y/workers`'s `instrument()` accepts `trustBoundary` and
+  defaults `fetch` handlers to `"public"` (including with `serve: false`),
+  stripping inbound tenant baggage from both `Request.headers` and the
+  extracted context while preserving unrelated baggage entries.
+- `@libo11y/workers`: `WorkersExporterOptions.temporalityPreference`
+  (`"cumulative" | "delta" | "lowmemory"`, beating
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`),
+  `WorkersExporterOptions.protocol`, and `WorkersExporterOptions.name`. In
+  `"delta"` mode, metric resources omit per-isolate identity
+  (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
+  while spans and logs keep `service.instance.id`.
+- `@libo11y/workers`: dual export via `WorkersOptions.additionalExporters`.
+  Each additional exporter runs independently with its own endpoint, `fetch`
+  binding, headers, compression, timeout, protocol, and metric temporality (for
+  example cumulative to a legacy path and delta to a tenanted gateway) without
+  inheriting primary `OTEL_EXPORTER_OTLP_*` env variables. Logs, traces, and
+  metrics fan out concurrently via settling processors/readers so failure of
+  one exporter never blocks or drops another.
+- `@libo11y/workers`: `METRIC_EXPORT_FAILURES` (`"o11y.export.failures"`)
+  self-metric counter incremented on `ROOT_CONTEXT` (no tenant attribute) with
+  `o11y.signal`, `o11y.exporter`, and `error.type` when an OTLP export fails
+  finally after bounded retries are exhausted.
+- `@libo11y/effect`: `withTenant` (supporting pipeable, data-first, and
+  tenant-first call forms) and `currentTenant` for tenant context propagation
+  across async Effect boundaries, forked child fibers, `captureContext`,
+  `withLinkedContext`, and `httpClientLayer`.
+
+### Changed
+
+- `@libo11y/core/edge`: `instrumentServe` and `instrumentFetch` now record
+  `http.server.request.duration` and `http.client.request.duration` under the
+  request's full span context rather than `ROOT_CONTEXT` so tenant baggage
+  stamps HTTP duration metrics alongside exemplars.
+- `@libo11y/effect`: push `Metric.gauge` series now bridge via synchronous
+  OpenTelemetry `Gauge` instruments (keeping pull-only `Metric.registerUnsafe`
+  gauges on `ObservableGauge`) so gauge updates inside `withTenant` carry the
+  active tenant attribute and exemplars.
+
 ## [0.9.0] - 2026-12-06
 
 Adds spec 1.5.0, detached context propagation in `@libo11y/core`, the
@@ -1433,7 +1493,8 @@ sensitivity policy and HTTP instrumentation.
   protobuf. `decodeOtlpProtobuf` and `normalizeOtlp` decode and compare
   bodies directly.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...HEAD
+[0.10.0]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...ts/v0.10.0
 [0.9.0]: https://github.com/libo11y/libo11y/compare/ts/v0.8.0...ts/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/ts/v0.7.0...ts/v0.8.0
 [0.7.0]: https://github.com/libo11y/libo11y/compare/ts/v0.6.0...ts/v0.7.0

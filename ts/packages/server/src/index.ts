@@ -5,13 +5,18 @@
  */
 
 export {
+  currentTenant,
   type LifecycleOptions,
   type Logger,
   O11yError,
   type O11yErrorCode,
   type SignalReport,
+  stripBaggageHeader,
+  stripTenantFromContext,
   type Telemetry,
   type TelemetryOptions,
+  type WithTenantOptions,
+  withTenant,
 } from "@libo11y/core";
 export {
   type FetchOptions,
@@ -20,6 +25,8 @@ export {
   OtlpProtobufMetricsSerializer,
   type ServeOptions,
   setRoute,
+  stripTenantBaggage,
+  type TrustBoundary,
 } from "@libo11y/core/edge";
 export { createContextManager } from "./context.ts";
 export { serverPlatform } from "./platform.ts";

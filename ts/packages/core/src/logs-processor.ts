@@ -15,6 +15,7 @@ import type { LogRecordProcessor, ReadWriteLogRecord } from "@opentelemetry/sdk-
 import { Coalesced } from "./internal/coalesce.ts";
 import type { LogAttributes } from "./log-values.ts";
 import type { SensitivityPolicy } from "./policy.ts";
+import { resolveTenant } from "./tenant.ts";
 
 /** Marks a context whose log record the libo11y logger has already classified. */
 export const CLASSIFIED_KEY: symbol = createContextKey("libo11y.log.classified");
@@ -32,9 +33,11 @@ export function isClassified(ctx: Context): boolean {
 /** Applies the sensitivity policy to every bridge record the LoggerProvider emits. */
 export class RedactingLogRecordProcessor implements LogRecordProcessor {
   private readonly policy: SensitivityPolicy;
+  private readonly tenantAttribute: string | undefined;
 
-  constructor(policy: SensitivityPolicy) {
+  constructor(policy: SensitivityPolicy, tenantAttribute?: string) {
     this.policy = policy;
+    this.tenantAttribute = tenantAttribute;
   }
 
   onEmit(record: ReadWriteLogRecord, ctx?: Context): void {
@@ -45,7 +48,12 @@ export class RedactingLogRecordProcessor implements LogRecordProcessor {
       record.severityText = SeverityNumber[record.severityNumber] ?? `Severity(${record.severityNumber})`;
     }
     if (record.body === undefined) record.body = "";
-    if (isClassified(ctx ?? context.active())) return;
+    const effectiveCtx = ctx ?? context.active();
+    if (isClassified(effectiveCtx)) return;
+    if (this.tenantAttribute !== undefined) {
+      const tenant = resolveTenant(effectiveCtx, this.tenantAttribute);
+      if (tenant !== undefined) record.setAttribute(this.tenantAttribute, tenant);
+    }
     const attrs = record.attributes as Record<string, unknown>;
     const out = this.policy.logAttributes(attrs as LogAttributes) as Record<string, unknown>;
     if (out === attrs) return;
@@ -109,5 +117,46 @@ export class CoalescingLogRecordProcessor implements LogRecordProcessor {
   async shutdown(): Promise<void> {
     await this.flushes.idle();
     await this.inner.shutdown();
+  }
+}
+
+/**
+ * Fans log records out to multiple independent LogRecordProcessors, awaiting every sibling via
+ * Promise.allSettled on forceFlush and shutdown so a fast failure on one exporter never
+ * short-circuits or drops a slower sibling exporter.
+ */
+export class SettlingMultiLogRecordProcessor implements LogRecordProcessor {
+  private readonly processors: readonly LogRecordProcessor[];
+
+  constructor(processors: readonly LogRecordProcessor[]) {
+    this.processors = processors;
+  }
+
+  onEmit(record: ReadWriteLogRecord, ctx?: Context): void {
+    for (const p of this.processors) {
+      try {
+        p.onEmit(record, ctx);
+      } catch {
+        // Isolate processor failures from sibling exporters.
+      }
+    }
+  }
+
+  enabled(options: Parameters<NonNullable<LogRecordProcessor["enabled"]>>[0]): boolean {
+    return this.processors.some((p) => p.enabled === undefined || p.enabled(options));
+  }
+
+  async forceFlush(): Promise<void> {
+    const results = await Promise.allSettled(this.processors.map((p) => p.forceFlush()));
+    for (const r of results) {
+      if (r.status === "rejected") throw r.reason;
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    const results = await Promise.allSettled(this.processors.map((p) => p.shutdown()));
+    for (const r of results) {
+      if (r.status === "rejected") throw r.reason;
+    }
   }
 }

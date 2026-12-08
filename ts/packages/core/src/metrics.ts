@@ -49,6 +49,7 @@ import { gateOpen } from "./gate.ts";
 import { type AttributeNoun, failure, type Report, unreadable } from "./internal/report.ts";
 import type { RecordingGate } from "./platform.ts";
 import type { SensitivityPolicy } from "./policy.ts";
+import { resolveTenant } from "./tenant.ts";
 
 const METRIC: AttributeNoun = { one: "metric attribute", all: "metric attributes" };
 
@@ -79,6 +80,7 @@ class PolicyMeter implements Meter {
   private readonly observables: ObservableMap;
   private readonly report: Report;
   private readonly gate: RecordingGate | undefined;
+  private readonly tenantAttribute: string | undefined;
   private readonly batchCallbacks = new WeakMap<BatchObservableCallback, BatchObservableCallback>();
 
   constructor(
@@ -89,6 +91,7 @@ class PolicyMeter implements Meter {
     observables: ObservableMap,
     report: Report,
     gate?: RecordingGate,
+    tenantAttribute?: string,
   ) {
     this.sdk = sdk;
     this.scope = scope;
@@ -97,37 +100,45 @@ class PolicyMeter implements Meter {
     this.observables = observables;
     this.report = report;
     this.gate = gate;
+    this.tenantAttribute = tenantAttribute;
   }
 
   // classify reads a measurement's attributes once, into an object this meter owns, and keeps the
   // ones the policy keeps. A key the policy drops is never read. A value that cannot be read is
   // dropped and reported, and the loop goes on with the next key, so no value is read twice. It
   // never throws, whatever attrs is.
-  private classify(attrs: Attributes | undefined): Attributes {
+  private classify(attrs: Attributes | undefined, activeCtx?: Context): Attributes {
     const out: Record<string, unknown> = {};
-    if (attrs === undefined || attrs === null) return out as Attributes;
-    let keys: string[];
-    try {
-      keys = Object.keys(attrs);
-    } catch (err) {
-      this.report(failure(`o11y: ${METRIC.all} cannot be read and are dropped`, err));
-      return out as Attributes;
-    }
-    const source = attrs as Record<string, unknown>;
-    let i = 0;
-    while (i < keys.length) {
-      // One try for the whole set: entering it again costs something only after a failure.
+    if (attrs !== undefined && attrs !== null) {
+      let keys: string[];
       try {
-        for (; i < keys.length; i++) {
-          const k = keys[i] as string;
-          if (!this.policy.keepsMetricKey(k)) continue;
-          const v = source[k];
-          // An array is the one attribute value that can change under the SDK after the call.
-          out[k] = typeof v === "object" && v !== null && Array.isArray(v) ? v.slice() : v;
-        }
+        keys = Object.keys(attrs);
       } catch (err) {
-        this.report(unreadable(METRIC, [], keys[i] as string, err));
-        i++;
+        this.report(failure(`o11y: ${METRIC.all} cannot be read and are dropped`, err));
+        keys = [];
+      }
+      const source = attrs as Record<string, unknown>;
+      let i = 0;
+      while (i < keys.length) {
+        // One try for the whole set: entering it again costs something only after a failure.
+        try {
+          for (; i < keys.length; i++) {
+            const k = keys[i] as string;
+            if (!this.policy.keepsMetricKey(k)) continue;
+            const v = source[k];
+            // An array is the one attribute value that can change under the SDK after the call.
+            out[k] = typeof v === "object" && v !== null && Array.isArray(v) ? v.slice() : v;
+          }
+        } catch (err) {
+          this.report(unreadable(METRIC, [], keys[i] as string, err));
+          i++;
+        }
+      }
+    }
+    if (this.tenantAttribute !== undefined && activeCtx !== undefined) {
+      const tenant = resolveTenant(activeCtx, this.tenantAttribute);
+      if (tenant !== undefined && this.policy.keepsMetricKey(this.tenantAttribute)) {
+        out[this.tenantAttribute] = tenant;
       }
     }
     return out as Attributes;
@@ -156,8 +167,8 @@ class PolicyMeter implements Meter {
     return (value, attrs, ctx) => {
       if (!gateOpen(this.gate)) return;
       try {
-        const classified = this.classify(attrs);
         const active = ctx ?? context.active();
+        const classified = this.classify(attrs, active);
         record(value, classified, active);
         const v = recordedValue(value, options?.valueType, nonNegative);
         if (v === undefined) return;
@@ -279,6 +290,7 @@ export class PolicyMeterProvider implements MeterProvider {
   private readonly observables: ObservableMap = new WeakMap();
   private readonly report: Report;
   private readonly gate: RecordingGate | undefined;
+  private readonly tenantAttribute: string | undefined;
 
   /**
    * Wraps the SDK provider sdk. Classifies with policy and offers measurements to exemplars. What a
@@ -292,11 +304,13 @@ export class PolicyMeterProvider implements MeterProvider {
     exemplars: ExemplarStore,
     report?: (err: unknown) => void,
     gate?: RecordingGate,
+    tenantAttribute?: string,
   ) {
     this.sdk = sdk;
     this.policy = policy;
     this.store = exemplars;
     this.gate = gate;
+    this.tenantAttribute = tenantAttribute;
     const to = report ?? globalErrorHandler;
     this.report = (err) => {
       try {
@@ -316,6 +330,7 @@ export class PolicyMeterProvider implements MeterProvider {
       this.observables,
       this.report,
       this.gate,
+      this.tenantAttribute,
     );
   }
 }

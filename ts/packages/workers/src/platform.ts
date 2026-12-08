@@ -36,6 +36,13 @@ export interface WorkersPlatformOptions {
   /** Where and how to export. Each field beats its OTEL_EXPORTER_OTLP_* variable. */
   readonly exporter?: WorkersExporterOptions;
   /**
+   * Additional OTLP exporters for dual-export rollouts. Each exporter receives spans, logs, and
+   * metrics independently with its own endpoint/fetch binding, headers, compression, timeout,
+   * protocol, and metric temporality preference (without inheriting primary OTEL_EXPORTER_OTLP_*
+   * env variables). Failure of one exporter never blocks or drops another.
+   */
+  readonly additionalExporters?: readonly WorkersExporterOptions[];
+  /**
    * The least time between two metric exports of one isolate, in milliseconds. Traces and logs
    * export on every flush; metrics export when changed (or on any DELTA data point) once this
    * interval has passed since the last export. Default 0 for setup() (flush-on-change);
@@ -62,7 +69,12 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     detectResource: (hermetic) => detectWorkersResource(hermetic, env),
     contextManager: createContextManager,
     buildExporters: (req) =>
-      buildExporters(req, { env, exporter: opts.exporter, metricsFlushIntervalMillis }),
+      buildExporters(req, {
+        env,
+        exporter: opts.exporter,
+        additionalExporters: opts.additionalExporters,
+        metricsFlushIntervalMillis,
+      }),
     writeConsoleLine: (line) => log(line),
     writeDiagnosticLine: (line) => warn(line),
     sha1: async (data) =>

@@ -28,6 +28,7 @@ import { type OtlpSink, startOtlpSink } from "@libo11y/test";
 
 const WORKER = fileURLToPath(new URL("./test-support/worker.ts", import.meta.url));
 const EFFECT_WORKER = fileURLToPath(new URL("./test-support/effect-worker.ts", import.meta.url));
+const TENANT_DUAL_WORKER = fileURLToPath(new URL("./test-support/tenant-dual-worker.ts", import.meta.url));
 const BUNDLER = fileURLToPath(new URL("./test-support/bundle.ts", import.meta.url));
 const WORKERD = fileURLToPath(new URL("../node_modules/.bin/workerd", import.meta.url));
 const COMPATIBILITY_DATE = "2026-11-17";
@@ -493,6 +494,158 @@ const effectWorker :Workerd.Worker = (
     await new Promise((r) => child.once("exit", r).once("error", r));
     await new Promise<void>((done) => proxyServer.close(() => done()));
     await sink.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workerd: tenant routing, public edge stripping, DO baggage propagation, and cumulative + delta dual export", {
+  skip: !underBun,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "libo11y-workerd-dual-"));
+  const code = bundle(TENANT_DUAL_WORKER, join(dir, "worker.js"));
+  assert.doesNotMatch(code, /from\s*["']node:(?!async_hooks)/, "the bundle imports a Node builtin");
+  const legacySink = await startOtlpSink();
+  const gatewaySink = await startOtlpSink();
+  const legacyPort = Number(new URL(legacySink.url).port);
+  const gatewayPort = Number(new URL(gatewaySink.url).port);
+  const port = await freePort();
+
+  writeFileSync(
+    join(dir, "config.capnp"),
+    `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "app", worker = .appWorker),
+    (name = "legacy", external = (address = "127.0.0.1:${legacyPort}", http = ())),
+    (name = "gateway", external = (address = "127.0.0.1:${gatewayPort}", http = ())),
+  ],
+  sockets = [(name = "app", address = "127.0.0.1:${port}", http = (), service = "app")],
+);
+
+const appWorker :Workerd.Worker = (
+  modules = [(name = "worker.js", esModule = embed "worker.js")],
+  compatibilityDate = "${COMPATIBILITY_DATE}",
+  compatibilityFlags = ["nodejs_compat"],
+  bindings = [
+    (name = "LEGACY_OTLP", service = "legacy"),
+    (name = "GATEWAY_OTLP", service = "gateway"),
+    (name = "ROOM", durableObjectNamespace = "Room"),
+  ],
+  durableObjectNamespaces = [(className = "Room", uniqueKey = "libo11y-dual-room")],
+  durableObjectStorage = (inMemory = void),
+);
+`,
+  );
+
+  let output = "";
+  const child = spawn(WORKERD, ["serve", join(dir, "config.capnp"), "--verbose"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout?.on("data", (d: Buffer) => {
+    output += d.toString();
+  });
+  child.stderr?.on("data", (d: Buffer) => {
+    output += d.toString();
+  });
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    await waitUntilServing(`${base}/edge-check`, child, () => output);
+
+    // 1. Public edge strips spoofed teeming.tenant baggage while keeping other entries.
+    const edgeRes = await fetch(`${base}/edge-check`, {
+      headers: { baggage: "teeming.tenant=org_spoof, keep=ok" },
+    });
+    assert.equal(edgeRes.status, 200);
+    const edgeJson = (await edgeRes.json()) as { seenBaggage: string | null; seenTenant: string | null };
+    assert.equal(edgeJson.seenBaggage, "keep=ok");
+    assert.equal(edgeJson.seenTenant, null);
+
+    // 2. Authenticated tenant work propagates to Durable Object and dual-exports cumulative + delta.
+    const r1 = await fetch(`${base}/org/org_real`, {
+      headers: { baggage: "teeming.tenant=org_spoof" },
+    });
+    assert.equal(r1.status, 200);
+    const j1 = (await r1.json()) as { tenant: string; doTenant: string };
+    assert.equal(j1.tenant, "org_real");
+    assert.equal(j1.doTenant, "org_real");
+
+    const r2 = await fetch(`${base}/org/org_real`);
+    assert.equal(r2.status, 200);
+
+    const legacySpans = () => flat(legacySink.traces(), "resourceSpans", "scopeSpans", "spans");
+    const gatewaySpans = () => flat(gatewaySink.traces(), "resourceSpans", "scopeSpans", "spans");
+    const legacyLogs = () => flat(legacySink.logs(), "resourceLogs", "scopeLogs", "logRecords");
+    const gatewayLogs = () => flat(gatewaySink.logs(), "resourceLogs", "scopeLogs", "logRecords");
+    const legacyHits = () =>
+      flat(legacySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
+        (m) => m.name === "org.hits",
+      );
+    const gatewayHits = () =>
+      flat(gatewaySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
+        (m) => m.name === "org.hits",
+      );
+
+    await waitFor(
+      () => legacySpans().filter((s) => s.name === "Room/sync").length >= 2,
+      "legacy DO spans",
+      legacySink,
+    );
+    await waitFor(
+      () => gatewaySpans().filter((s) => s.name === "Room/sync").length >= 2,
+      "gateway DO spans",
+      gatewaySink,
+    );
+    await waitFor(
+      () => legacyLogs().some((l) => (l.body as Json)?.stringValue === "room synced"),
+      "legacy DO logs",
+      legacySink,
+    );
+    await waitFor(
+      () => gatewayLogs().some((l) => (l.body as Json)?.stringValue === "room synced"),
+      "gateway DO logs",
+      gatewaySink,
+    );
+    await waitFor(() => legacyHits().length >= 2, "legacy cumulative metrics", legacySink);
+    await waitFor(() => gatewayHits().length >= 2, "gateway delta metrics", gatewaySink);
+
+    // Verify tenant attribute stamped on both sinks (and absent on edge-check).
+    for (const spans of [legacySpans(), gatewaySpans()]) {
+      const orgSpan = spans.find((s) => s.name === "org.work");
+      const doSpan = spans.find((s) => s.name === "Room/sync");
+      const edgeSpan = spans.find((s) => s.name === "GET /edge-check");
+      assert.equal(attrs(orgSpan as Json)["teeming.tenant"], "org_real");
+      assert.equal(attrs(doSpan as Json)["teeming.tenant"], "org_real");
+      assert.equal(attrs(edgeSpan as Json)["teeming.tenant"], undefined);
+    }
+
+    // Legacy sink: cumulative (2) WITH service.instance.id.
+    const legacyMetricRes = resourcesOf(legacySink.metrics(), "resourceMetrics");
+    assert.match(String(legacyMetricRes[0]?.["service.instance.id"]), /^[0-9a-f-]{36}$/);
+    const legacySum = legacyHits()[0]?.sum as Json | undefined;
+    assert.equal(legacySum?.aggregationTemporality, 2);
+
+    // Gateway sink: delta (1) WITHOUT service.instance.id, carrying teeming.tenant on data point.
+    const gatewayMetricRes = resourcesOf(gatewaySink.metrics(), "resourceMetrics");
+    for (const r of gatewayMetricRes) {
+      assert.equal(
+        r["service.instance.id"],
+        undefined,
+        "gateway delta metrics must omit service.instance.id",
+      );
+    }
+    const gatewaySum = gatewayHits()[0]?.sum as Json | undefined;
+    assert.equal(gatewaySum?.aggregationTemporality, 1);
+    const firstGatewayDp = (gatewaySum?.dataPoints as Json[] | undefined)?.[0] as Json;
+    assert.equal(attrs(firstGatewayDp)["teeming.tenant"], "org_real");
+
+    assert.doesNotMatch(output, /Uncaught|Disallowed operation|dropped queued cross-context actions/);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((r) => child.once("exit", r).once("error", r));
+    await legacySink.close();
+    await gatewaySink.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

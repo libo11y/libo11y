@@ -73,6 +73,9 @@ export function createTelemetryWith(options: TelemetryOptions, platform: Platfor
 export function currentRecord(ctx?: Context): WideRecord;
 
 // @public
+export function currentTenant(options?: WithTenantOptions): string | undefined;
+
+// @public
 export type DataPointWithExemplars<T> = DataPoint<T> & {
     readonly exemplars?: readonly Exemplar[];
 };
@@ -147,6 +150,9 @@ export interface ExporterRequest {
 
 // @public
 export interface ExporterSet {
+    readonly additionalLogExporters?: readonly LogRecordExporter[];
+    readonly additionalMetricReaders?: readonly IMetricReader[];
+    readonly additionalSpanExporters?: readonly SpanExporter[];
     // (undocumented)
     readonly logExporter?: LogRecordExporter;
     // (undocumented)
@@ -431,6 +437,7 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
+    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }
@@ -497,6 +504,12 @@ export function startRecord(ctx?: Context): {
 };
 
 // @public
+export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
+
+// @public
+export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+
+// @public
 export interface Telemetry {
     effectiveConfig(): string;
     event(name: string, attrs?: LogAttributes, ctx?: Context, time?: Date): boolean;
@@ -549,6 +562,7 @@ export interface TelemetryOptions {
     spanProcessor?: SpanProcessor;
     startupSummary?: boolean;
     strictIdentity?: boolean;
+    tenantAttribute?: string;
     // (undocumented)
     views?: readonly ViewOptions[];
 }
@@ -563,6 +577,15 @@ export interface WideRecord {
     max(key: string, value: number): void;
     set(attrs: LogAttributes): void;
     snapshot(): LogAttributes;
+}
+
+// @public
+export function withTenant<T>(tenant: string | undefined, fn: () => T, options?: WithTenantOptions): T;
+
+// @public
+export interface WithTenantOptions {
+    readonly attribute?: string;
+    readonly telemetry?: Telemetry;
 }
 
 // @public

@@ -10,6 +10,7 @@ import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
 import {
   type Carrier,
   captureContext as coreCaptureContext,
+  currentTenant as coreCurrentTenant,
   linksFromCarriers,
   startLinkedSpan,
   type Telemetry,
@@ -26,8 +27,15 @@ import {
   scheduledSpanSpec,
 } from "@libo11y/core/edge";
 import {
+  applyTenantToContext,
+  getGlobalTenantAttribute,
+  getTenantAttribute,
+  resolveTenant,
+} from "@libo11y/core/internal";
+import {
   type Baggage,
   INVALID_SPAN_CONTEXT,
+  type Context as OtelContext,
   type Link as OtelLink,
   SpanKind as OtelSpanKind,
   context as otelContext,
@@ -128,25 +136,112 @@ function mergeCarrierBaggage(carriers: readonly (Carrier | null | undefined)[]):
   return otelPropagation.getBaggage(ctx);
 }
 
-const wrappedTracerToRoot = new WeakMap<Tracer.Tracer, Tracer.Tracer>();
+type OtelContextTransform = (ctx: OtelContext) => OtelContext;
 
-function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tracer {
-  const root = wrappedTracerToRoot.get(base) ?? base;
+const tracerTransformState = new WeakMap<
+  Tracer.Tracer,
+  { readonly root: Tracer.Tracer; readonly transforms: readonly OtelContextTransform[] }
+>();
+
+function wrapTracerWithContextTransform(base: Tracer.Tracer, transform: OtelContextTransform): Tracer.Tracer {
+  const existing = tracerTransformState.get(base);
+  const root = existing?.root ?? base;
+  const transforms = [...(existing?.transforms ?? []), transform];
+  const applyAll = (ctx: OtelContext): OtelContext => {
+    let next = ctx;
+    for (const fn of transforms) next = fn(next);
+    return next;
+  };
   const wrapped = Tracer.make({
-    span: (options) => root.span(options),
+    span: (options) => otelContext.with(applyAll(otelContext.active()), () => root.span(options)),
     context(primitive, fiber) {
-      const active = otelContext.active();
-      const withBag = otelPropagation.setBaggage(active, baggage);
-      return otelContext.with(withBag, () =>
+      const next = applyAll(otelContext.active());
+      return otelContext.with(next, () =>
         root.context !== undefined
           ? root.context(primitive, fiber)
           : primitive["~effect/Effect/evaluate"](fiber),
       );
     },
   });
-  wrappedTracerToRoot.set(wrapped, root);
+  tracerTransformState.set(wrapped, { root, transforms });
   return wrapped;
 }
+
+function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tracer {
+  return wrapTracerWithContextTransform(base, (ctx) => otelPropagation.setBaggage(ctx, baggage));
+}
+
+/** Options for `withTenant` in `@libo11y/effect`. */
+export interface EffectWithTenantOptions {
+  /** Explicit tenant attribute key, overriding `Libo11yTelemetry` and global `setup()`. */
+  readonly attribute?: string;
+}
+
+function runWithTenant<A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  tenant: string | undefined,
+  options?: EffectWithTenantOptions,
+): Effect.Effect<A, E, R> {
+  return Effect.suspend(() =>
+    Effect.withFiber((fiber) => {
+      const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+      const explicit = options?.attribute?.trim();
+      const attribute =
+        explicit !== undefined && explicit !== ""
+          ? explicit
+          : (getTenantAttribute(telemetry) ?? getGlobalTenantAttribute());
+      const baseTracer = fiber.getRef(Tracer.Tracer);
+      const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) =>
+        applyTenantToContext(ctx, tenant, attribute),
+      );
+      return Effect.provideService(effect, Tracer.Tracer, wrappedTracer);
+    }),
+  );
+}
+
+/**
+ * Runs an Effect inside a tenant routing context across async boundaries and forked child fibers.
+ * Inside the effect, every Effect span, log record, and metric data point is stamped with the
+ * telemetry's configured `tenantAttribute`, and outgoing HTTP calls and detached `Carrier`s
+ * propagate it as W3C baggage. Supports pipeable (`effect.pipe(withTenant(tenant))`), data-first
+ * (`withTenant(effect, tenant)`), and tenant-first (`withTenant(tenant, effect)`) call forms.
+ * Passing `undefined` or an empty string clears the active tenant within the effect.
+ */
+export function withTenant(
+  tenant: string | undefined,
+  options?: EffectWithTenantOptions,
+): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+export function withTenant<A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  tenant: string | undefined,
+  options?: EffectWithTenantOptions,
+): Effect.Effect<A, E, R>;
+export function withTenant<A, E, R>(
+  tenant: string | undefined,
+  effect: Effect.Effect<A, E, R>,
+  options?: EffectWithTenantOptions,
+): Effect.Effect<A, E, R>;
+export function withTenant(first: unknown, second?: unknown, third?: EffectWithTenantOptions): unknown {
+  if (Effect.isEffect(first)) {
+    return runWithTenant(first, second as string | undefined, third);
+  }
+  if (Effect.isEffect(second)) {
+    return runWithTenant(second, first as string | undefined, third);
+  }
+  const tenant = first as string | undefined;
+  const options = second as EffectWithTenantOptions | undefined;
+  return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    runWithTenant(effect, tenant, options);
+}
+
+/** Reads the active tenant routing value on the current Effect fiber, or undefined when unset. */
+export const currentTenant: Effect.Effect<string | undefined> = Effect.withFiber((fiber) =>
+  Effect.sync(() => {
+    const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+    const attribute = getTenantAttribute(telemetry) ?? getGlobalTenantAttribute();
+    return attribute !== undefined ? resolveTenant(otelContext.active(), attribute) : coreCurrentTenant();
+  }),
+);
 
 function applySpanToValue(value: unknown, name: string, options: Tracer.SpanOptionsNoTrace): unknown {
   const isEff = Effect.isEffect(value);

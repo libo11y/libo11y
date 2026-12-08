@@ -13,9 +13,9 @@ everything else the telemetry exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
-The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.10.0`
 (and attached as a tarball to the
-[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
+[`ts/v0.10.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.10.0)).
 
 `effect` and `@effect/opentelemetry` (both `^4.2.0`) and
 `@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
@@ -236,6 +236,13 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
 
 - `captureContext`: captures the active fiber's propagated span context and
   egress-filtered baggage into a detached `Carrier`.
+- `withTenant(tenant)` (pipeable, `withTenant(effect, tenant)`, or
+  `withTenant(tenant, effect)`) and `currentTenant`: run an Effect inside a
+  tenant routing context across async boundaries and forked child fibers so
+  every Effect span, log record, and metric data point carries the configured
+  `tenantAttribute`, and outgoing HTTP calls (`httpClientLayer`) and detached
+  `Carrier`s (`captureContext`) propagate it as W3C baggage. Passing
+  `undefined` or `""` clears the active tenant within the scope.
 - `withLinkedContext(carrier, name, options?)` and `linkCarriers(carriers)`:
   start a linked root span with merged carrier baggage, or attach deduplicated
   carrier links onto the active span.

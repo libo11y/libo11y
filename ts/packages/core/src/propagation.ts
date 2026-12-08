@@ -14,25 +14,39 @@ import {
 } from "@opentelemetry/api";
 import { CompositePropagator, W3CBaggagePropagator, W3CTraceContextPropagator } from "@opentelemetry/core";
 import { unsupportedPropagatorError } from "./errors.ts";
+import { resolveTenant } from "./tenant.ts";
 
 /** Filters baggage members on inject: a member leaves only when allow(key) is true. */
 export class BaggageEgressPropagator implements TextMapPropagator {
   private readonly inner: TextMapPropagator;
   private readonly allow: (key: string) => boolean;
+  private readonly tenantAttribute: string | undefined;
 
-  constructor(inner: TextMapPropagator, allow: (key: string) => boolean) {
+  constructor(inner: TextMapPropagator, allow: (key: string) => boolean, tenantAttribute?: string) {
     this.inner = inner;
     this.allow = allow;
+    this.tenantAttribute = tenantAttribute;
   }
 
   inject(ctx: Context, carrier: unknown, setter: TextMapSetter): void {
-    const bag = propagation.getBaggage(ctx);
+    let bag = propagation.getBaggage(ctx);
     let out = ctx;
+    if (this.tenantAttribute !== undefined) {
+      const tenant = resolveTenant(ctx, this.tenantAttribute);
+      if (tenant !== undefined && bag?.getEntry(this.tenantAttribute)?.value !== tenant) {
+        bag = (bag ?? propagation.createBaggage()).setEntry(this.tenantAttribute, { value: tenant });
+        out = propagation.setBaggage(out, bag);
+      } else if (tenant === undefined && bag?.getEntry(this.tenantAttribute) !== undefined) {
+        const next = bag.removeEntry(this.tenantAttribute);
+        bag = next.getAllEntries().length === 0 ? undefined : next;
+        out = bag === undefined ? propagation.deleteBaggage(out) : propagation.setBaggage(out, bag);
+      }
+    }
     if (bag !== undefined) {
       const entries = bag.getAllEntries();
       const kept = entries.filter(([key]) => this.allow(key));
       if (kept.length !== entries.length) {
-        out = propagation.setBaggage(ctx, propagation.createBaggage(Object.fromEntries(kept)));
+        out = propagation.setBaggage(out, propagation.createBaggage(Object.fromEntries(kept)));
       }
     }
     this.inner.inject(out, carrier, setter);

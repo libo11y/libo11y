@@ -31,6 +31,7 @@ import type {
   BatchObservableCallback,
   BatchObservableResult,
   Counter,
+  Gauge,
   Histogram,
   Meter,
   Observable,
@@ -73,7 +74,7 @@ function isPullOnlyHooks(hooks: Hooks): boolean {
 class BridgeRegistry extends Map<string, Metadata> {
   private meterInstance: Meter | undefined;
   private provider: Telemetry["meterProvider"] | undefined;
-  private readonly instruments = new Map<string, Counter | UpDownCounter | Histogram>();
+  private readonly instruments = new Map<string, Counter | UpDownCounter | Histogram | Gauge>();
   private readonly observableHandles = new Map<string, Observable>();
   private readonly pullOnlyKeys = new Set<string>();
   private readonly wrappedMetadata = new WeakSet<Metadata>();
@@ -174,7 +175,7 @@ class BridgeRegistry extends Map<string, Metadata> {
     super.clear();
   }
 
-  private instrument<I extends Counter | UpDownCounter | Histogram>(key: string, make: () => I): I {
+  private instrument<I extends Counter | UpDownCounter | Histogram | Gauge>(key: string, make: () => I): I {
     let instrument = this.instruments.get(key) as I | undefined;
     if (instrument === undefined) {
       instrument = make();
@@ -186,7 +187,11 @@ class BridgeRegistry extends Map<string, Metadata> {
   // Effect reads metadata.hooks right after it stores the metadata, so wrapping them in place is
   // what makes the first update reach the instrument too. Resolving the meter lazily inside record
   // lets metrics registered before a dynamic TelemetryRef attaches begin exporting once attached.
-  private wrap(metadata: Metadata, record: (meter: Meter, input: unknown) => void): void {
+  private wrap(
+    metadata: Metadata,
+    record: (meter: Meter, input: unknown) => void,
+    wrapModifyAlways = false,
+  ): void {
     if (this.wrappedMetadata.has(metadata)) return;
     this.wrappedMetadata.add(metadata);
     const hooks = metadata.hooks;
@@ -208,7 +213,7 @@ class BridgeRegistry extends Map<string, Metadata> {
         dispatch(input);
       },
       modify:
-        modify === update
+        modify === update || wrapModifyAlways
           ? (input, ctx) => {
               modify(input, ctx);
               dispatch(input);
@@ -269,6 +274,7 @@ class BridgeRegistry extends Map<string, Metadata> {
   private collectAllObservables(batchResult: BatchObservableResult): void {
     let hasMixedPushAndPull = false;
     for (const [key, series] of this.entries()) {
+      if (!this.pullOnlyKeys.has(key)) continue;
       if (series.type === "Counter") {
         const hasPullHandle =
           this.observableHandles.has(`counter-inc:${series.id}`) ||
@@ -279,6 +285,22 @@ class BridgeRegistry extends Map<string, Metadata> {
         }
       } else if (series.type === "Frequency") {
         if (this.observableHandles.has(`frequency:${series.id}`) && !this.pullOnlyKeys.has(key)) {
+          hasMixedPushAndPull = true;
+          break;
+        }
+      }
+    }
+    // Check if any non-pull series shares an id with a registered pull observable handle.
+    if (!hasMixedPushAndPull && this.observableHandles.size > 0) {
+      for (const [key, series] of this.entries()) {
+        if (this.pullOnlyKeys.has(key)) continue;
+        if (
+          (series.type === "Gauge" && this.observableHandles.has(`gauge:${series.id}`)) ||
+          (series.type === "Counter" &&
+            (this.observableHandles.has(`counter-inc:${series.id}`) ||
+              this.observableHandles.has(`counter-updown:${series.id}`))) ||
+          (series.type === "Frequency" && this.observableHandles.has(`frequency:${series.id}`))
+        ) {
           hasMixedPushAndPull = true;
           break;
         }
@@ -298,7 +320,7 @@ class BridgeRegistry extends Map<string, Metadata> {
     }
 
     for (const [key, series] of this.entries()) {
-      if (series.type !== "Gauge" && !this.pullOnlyKeys.has(key)) continue;
+      if (!this.pullOnlyKeys.has(key)) continue;
       try {
         const state = series.hooks.get(this.snapshotContext);
         this.observeEntry(batchResult, series.type, series.id, attributesOf(series.attributes), state);
@@ -340,12 +362,11 @@ class BridgeRegistry extends Map<string, Metadata> {
   private bridgeObservable(key: string, metadata: Metadata, sync: boolean): void {
     const meter = this.meter();
     if (meter === undefined) return;
-    const pullOnly = this.pullOnlyKeys.has(key);
+    if (!this.pullOnlyKeys.has(key)) return;
     if (metadata.type === "Gauge") {
       this.registerObservable("gauge", metadata.id, metadata.description, meter, sync);
       return;
     }
-    if (!pullOnly) return;
     if (metadata.type === "Counter") {
       const state = metadata.hooks.get(this.snapshotContext) as
         | { readonly incremental?: boolean }
@@ -368,16 +389,26 @@ class BridgeRegistry extends Map<string, Metadata> {
     const { id, description } = metadata;
     const options = description === undefined ? {} : { description };
     const attrs = attributesOf(metadata.attributes);
-    if (metadata.type === "Gauge") {
-      const meter = this.meter();
-      if (meter !== undefined) this.registerObservable("gauge", id, description, meter, true);
-      return;
-    }
     if (pullOnly) {
       this.bridgeObservable(key, metadata, true);
       return;
     }
     switch (metadata.type) {
+      case "Gauge": {
+        this.wrap(
+          metadata,
+          (meter) => {
+            const state = metadata.hooks.get(this.snapshotContext) as
+              | { readonly value?: unknown }
+              | undefined;
+            if (state?.value === undefined) return;
+            const gauge = this.instrument(`gauge:${id}`, () => meter.createGauge(id, options));
+            gauge.record(numberOf(state.value), attrs);
+          },
+          true,
+        );
+        return;
+      }
       case "Counter": {
         const state = metadata.hooks.get(this.snapshotContext) as { readonly incremental?: boolean };
         if (state.incremental === true) {

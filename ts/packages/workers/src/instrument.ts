@@ -20,7 +20,14 @@
  * and the failure is written once per isolate to console.warn.
  */
 import type { Telemetry } from "@libo11y/core";
-import { instrumentServe, type ServeOptions } from "@libo11y/core/edge";
+import {
+  instrumentServe,
+  type ServeOptions,
+  stripTenantBaggage,
+  type TrustBoundary,
+} from "@libo11y/core/edge";
+import { getTenantAttribute, stripTenantFromContext } from "@libo11y/core/internal";
+import { context } from "@opentelemetry/api";
 import {
   traceQueueBatch,
   traceScheduled,
@@ -64,6 +71,13 @@ export interface InstrumentOptions<Env> {
    * instrumentServe when a framework (such as Effect HttpRouter) owns its own HTTP server spans.
    */
   readonly serve?: Omit<ServeOptions, "telemetry"> | false;
+  /**
+   * Trust boundary for incoming HTTP requests handled by `fetch`. Defaults to `"public"`, which
+   * strips any inbound W3C baggage entry for the configured `tenantAttribute` before anything
+   * reads it (including when `serve: false`). Set to `"internal"` for Workers invoked only via
+   * trusted internal hops such as service bindings, or pass a per-request classifier function.
+   */
+  readonly trustBoundary?: TrustBoundary;
   /** Options for the flush after each invocation (default deadline 5000 ms). */
   readonly flush?: WorkersFlushOptions;
 }
@@ -119,23 +133,48 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
     const run = (request: Request, env: Env, ctx: WaitUntil): Response | Promise<Response> =>
       fetchHandler.call(handler, request, env, ctx);
     const serveOptions = opts.serve;
+    const configuredBoundary: TrustBoundary =
+      (serveOptions !== false && serveOptions !== undefined ? serveOptions.trustBoundary : undefined) ??
+      opts.trustBoundary ??
+      "public";
+    const isPublicBoundary = (request: Request): boolean => {
+      if (typeof configuredBoundary === "function") {
+        try {
+          return configuredBoundary(request) === "public";
+        } catch {
+          return true;
+        }
+      }
+      return configuredBoundary === "public";
+    };
     wrapped.fetch = async (request, env, ctx) => {
       const telemetry = await telemetryFor(env);
       if (telemetry === undefined) return run(request, env, ctx);
+      const tenantAttribute = getTenantAttribute(telemetry);
+      const stripPublic = tenantAttribute !== undefined && isPublicBoundary(request);
+      const effectiveReq = stripPublic ? stripTenantBaggage(request, tenantAttribute) : request;
       if (serveOptions === false) {
         try {
-          return await run(request, env, ctx);
+          if (stripPublic) {
+            const cleanCtx = stripTenantFromContext(context.active(), tenantAttribute);
+            return await context.with(cleanCtx, () => run(effectiveReq, env, ctx));
+          }
+          return await run(effectiveReq, env, ctx);
         } finally {
           scheduleFlush(ctx, telemetry, opts.flush);
         }
       }
       let serve = served.get(telemetry);
       if (serve === undefined) {
-        serve = instrumentServe(run, { ...serveOptions, telemetry });
+        serve = instrumentServe(run, {
+          ...serveOptions,
+          trustBoundary: configuredBoundary,
+          telemetry,
+        });
         served.set(telemetry, serve);
       }
       try {
-        return await serve(request, env, ctx);
+        return await serve(effectiveReq, env, ctx);
       } finally {
         scheduleFlush(ctx, telemetry, opts.flush);
       }

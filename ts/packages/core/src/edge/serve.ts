@@ -24,7 +24,6 @@ import {
   createContextKey,
   type Histogram,
   isSpanContextValid,
-  ROOT_CONTEXT,
   type Span,
   SpanKind,
   type SpanOptions,
@@ -34,6 +33,7 @@ import {
 import type { LogAttributes } from "../log-values.ts";
 import { startRecord, type WideRecord } from "../record.ts";
 import type { Telemetry } from "../telemetry.ts";
+import { getTenantAttribute, stripTenantFromContext } from "../tenant.ts";
 import { matchesAny } from "./glob.ts";
 import {
   asException,
@@ -47,6 +47,7 @@ import {
   schemeOf,
   serverAttributes,
 } from "./http-common.ts";
+import { stripTenantBaggage, type TrustBoundary } from "./tenant-edge.ts";
 
 /** Options for {@link instrumentServe}. */
 export interface ServeOptions {
@@ -66,6 +67,14 @@ export interface ServeOptions {
    * still extracted.
    */
   readonly publicEndpoint?: boolean;
+  /**
+   * Trust boundary for inbound tenant routing baggage. `"public"` strips any inbound W3C baggage
+   * entry for the configured `tenantAttribute` from the request and extracted context before
+   * anything reads it. `"internal"` keeps it (for service bindings, Durable Object calls, and
+   * internal hops). May also be a per-request function returning `"public"` or `"internal"`.
+   * Defaults to `"public"` when `publicEndpoint` is true, else `"internal"`.
+   */
+  readonly trustBoundary?: TrustBoundary;
   /**
    * URL paths to leave uninstrumented, as Go path.Match patterns ("/healthz", "/debug/*"). They
    * match the percent-decoded path, as in Go, so "/café" matches a request for "/caf%C3%A9". A
@@ -103,6 +112,7 @@ export interface ServeOptions {
 
 /** What one request's telemetry needs once its span has started. */
 interface Begun {
+  readonly request: Request;
   readonly span: Span;
   readonly histogram: Histogram;
   readonly method: string;
@@ -163,17 +173,37 @@ export function instrumentServe<A extends unknown[]>(
     }
   };
   const summaryTelemetry = opts.canonicalLine === true ? opts.telemetry : undefined;
+  const resolveBoundary = (req: Request): "public" | "internal" => {
+    if (typeof opts.trustBoundary === "function") {
+      try {
+        return opts.trustBoundary(req);
+      } catch (err) {
+        reportError(
+          opts.telemetry,
+          "instrumentServe: the trustBoundary option failed, defaulting to public",
+          err,
+        );
+        return "public";
+      }
+    }
+    if (opts.trustBoundary !== undefined) return opts.trustBoundary;
+    return opts.publicEndpoint === true ? "public" : "internal";
+  };
 
   // begin extracts the inbound context and starts the server span, or returns undefined for an
   // ignored path. Whatever it throws comes from the telemetry, never from the handler.
   const begin = (req: Request): Begun | undefined => {
     const url = new URL(req.url);
     if (ignore.length > 0 && matchesAny(ignore, decodedPath(url.pathname))) return undefined;
+    const tenantAttribute = getTenantAttribute(opts.telemetry);
+    const isPublicBoundary = resolveBoundary(req) === "public";
+    const effectiveReq =
+      tenantAttribute !== undefined && isPublicBoundary ? stripTenantBaggage(req, tenantAttribute) : req;
     const { tracer, histogram, propagator } = instruments();
-    const { method, original } = normalizeMethod(req.method);
+    const { method, original } = normalizeMethod(effectiveReq.method);
     let resolved: string | undefined;
     try {
-      resolved = opts.route?.(req);
+      resolved = opts.route?.(effectiveReq);
     } catch (err) {
       // By class only: the function is handed the request, and its error can quote the URL.
       reportError(opts.telemetry, "instrumentServe: the route option failed, the request is unrouted", err);
@@ -183,13 +213,16 @@ export function instrumentServe<A extends unknown[]>(
 
     let extracted = context.active();
     try {
-      extracted = propagator.extract(extracted, req.headers, HEADERS_GETTER);
+      extracted = propagator.extract(extracted, effectiveReq.headers, HEADERS_GETTER);
     } catch (err) {
       reportError(
         opts.telemetry,
         "instrumentServe: extracting the inbound context failed, it is ignored",
         err,
       );
+    }
+    if (tenantAttribute !== undefined && isPublicBoundary) {
+      extracted = stripTenantFromContext(extracted, tenantAttribute);
     }
     const attributes: Attributes = {
       "http.request.method": method,
@@ -198,7 +231,7 @@ export function instrumentServe<A extends unknown[]>(
       "url.path": url.pathname,
       ...serverAttributes(url),
     };
-    const userAgent = req.headers.get("user-agent");
+    const userAgent = effectiveReq.headers.get("user-agent");
     if (userAgent !== null) attributes["user_agent.original"] = userAgent;
     if (startRoute !== undefined) attributes["http.route"] = startRoute;
     const spanOptions: SpanOptions = { kind: SpanKind.SERVER, attributes };
@@ -216,7 +249,18 @@ export function instrumentServe<A extends unknown[]>(
     if (summaryTelemetry !== undefined) {
       ({ context: handlerContext, record } = startRecord(handlerContext));
     }
-    return { span, histogram, method, original, scheme, startRoute, routeSlot, handlerContext, record };
+    return {
+      request: effectiveReq,
+      span,
+      histogram,
+      method,
+      original,
+      scheme,
+      startRoute,
+      routeSlot,
+      handlerContext,
+      record,
+    };
   };
 
   // respond ends the request, or arranges for the response body to end it, and returns the response
@@ -266,8 +310,18 @@ export function instrumentServe<A extends unknown[]>(
     }
     // An ignored path, or telemetry that could not start: the handler runs as if unwrapped.
     if (begun === undefined) return handler(req, ...rest);
-    const { span, histogram, method, original, scheme, startRoute, routeSlot, handlerContext, record } =
-      begun;
+    const {
+      request: effectiveReq,
+      span,
+      histogram,
+      method,
+      original,
+      scheme,
+      startRoute,
+      routeSlot,
+      handlerContext,
+      record,
+    } = begun;
     // The context the end is reported in, captured now: the body may finish where none is active.
     const spanContext = handlerContext;
 
@@ -305,7 +359,7 @@ export function instrumentServe<A extends unknown[]>(
           "http.response.status_code": outcome.status,
           ...(errorType === undefined ? {} : { "error.type": errorType }),
         },
-        trace.setSpan(ROOT_CONTEXT, span),
+        spanContext,
       );
       if (record !== undefined && summaryTelemetry !== undefined) {
         emitSummary(summaryTelemetry, record, spanContext, {
@@ -333,7 +387,7 @@ export function instrumentServe<A extends unknown[]>(
 
     let res: Response;
     try {
-      res = await context.with(handlerContext, () => handler(req, ...rest));
+      res = await context.with(handlerContext, () => handler(effectiveReq, ...rest));
     } catch (err) {
       finish({ status: 500, failure: { error: err } });
       throw err;
@@ -345,7 +399,7 @@ export function instrumentServe<A extends unknown[]>(
       return res;
     }
     try {
-      return respond(req, res, span, finish);
+      return respond(effectiveReq, res, span, finish);
     } catch (err) {
       // Nothing of the handler's runs in respond, so this is the telemetry failing on a response it
       // could not read, such as a value that is not a Response. The caller gets what the handler made.

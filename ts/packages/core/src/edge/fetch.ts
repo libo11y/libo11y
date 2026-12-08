@@ -8,7 +8,6 @@ import {
   type Context,
   context,
   type Histogram,
-  ROOT_CONTEXT,
   type Span,
   SpanKind,
   SpanStatusCode,
@@ -194,7 +193,7 @@ export function instrumentFetch(
           ...(status === undefined ? {} : { "http.response.status_code": status }),
           ...(errorType === undefined ? {} : { "error.type": errorType }),
         },
-        trace.setSpan(ROOT_CONTEXT, span),
+        spanContext,
       );
       span.end();
     };

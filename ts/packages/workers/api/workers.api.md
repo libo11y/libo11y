@@ -11,6 +11,7 @@ import { batchQueueMessages } from '@libo11y/core/edge';
 import { BatchQueueMessagesOptions } from '@libo11y/core/edge';
 import { Carrier } from '@libo11y/core';
 import { ContextManager } from '@opentelemetry/api';
+import { currentTenant } from '@libo11y/core';
 import { DEFAULT_CARRIER_FIELD } from '@libo11y/core/edge';
 import { DEFAULT_QUEUE_BATCH_MAX_BYTES } from '@libo11y/core/edge';
 import { DEFAULT_QUEUE_MESSAGE_MAX_BYTES } from '@libo11y/core/edge';
@@ -29,8 +30,14 @@ import { ServeOptions } from '@libo11y/core/edge';
 import { setRoute } from '@libo11y/core/edge';
 import { SignalReport } from '@libo11y/core';
 import { Span } from '@opentelemetry/api';
+import { stripBaggageHeader } from '@libo11y/core';
+import { stripTenantBaggage } from '@libo11y/core/edge';
+import { stripTenantFromContext } from '@libo11y/core';
 import { Telemetry } from '@libo11y/core';
 import { TelemetryOptions } from '@libo11y/core';
+import { TrustBoundary } from '@libo11y/core/edge';
+import { withTenant } from '@libo11y/core';
+import { WithTenantOptions } from '@libo11y/core';
 
 export { attachQueueCarrier }
 
@@ -53,6 +60,8 @@ export function createRumProxy(options: RumProxyOptions): (request: Request) => 
 
 // @public
 export function createTelemetry(options?: WorkersOptions): Promise<Telemetry>;
+
+export { currentTenant }
 
 export { DEFAULT_CARRIER_FIELD }
 
@@ -92,6 +101,7 @@ export interface InstrumentOptions<Env> {
     readonly options?: (env: Env) => WorkersOptions;
     readonly serve?: Omit<ServeOptions, "telemetry"> | false;
     readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
+    readonly trustBoundary?: TrustBoundary;
 }
 
 export { instrumentServe }
@@ -102,6 +112,12 @@ export function isRumProxyPath(pathname: string, prefix?: string): boolean;
 export { LifecycleOptions }
 
 export { Logger }
+
+// @public
+export const METRIC_EXPORT_FAILURES = "o11y.export.failures";
+
+// @public
+export type MetricsTemporalityPreference = "cumulative" | "delta" | "lowmemory";
 
 export { O11yError }
 
@@ -136,6 +152,12 @@ export { setRoute }
 export function setup(options?: WorkersOptions): Promise<Telemetry>;
 
 export { SignalReport }
+
+export { stripBaggageHeader }
+
+export { stripTenantBaggage }
+
+export { stripTenantFromContext }
 
 export { Telemetry }
 
@@ -187,13 +209,19 @@ export interface TraceSpanOptions {
     readonly telemetry?: Telemetry;
 }
 
+export { TrustBoundary }
+
 // @public
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 
 // @public
 export interface WaitUntil {
     waitUntil(promise: Promise<unknown>): void;
 }
+
+export { withTenant }
+
+export { WithTenantOptions }
 
 // @public
 export interface WorkerHandler<Env> {
@@ -222,6 +250,9 @@ export interface WorkersExporterOptions {
     readonly headers?: Readonly<Record<string, string>>;
     readonly logsEndpoint?: string;
     readonly metricsEndpoint?: string;
+    readonly name?: string;
+    readonly protocol?: "http/protobuf" | "http/json";
+    readonly temporalityPreference?: MetricsTemporalityPreference;
     readonly timeoutMillis?: number;
     readonly tracesEndpoint?: string;
 }
@@ -243,6 +274,7 @@ export function workersPlatform(opts?: WorkersPlatformOptions): Platform;
 
 // @public
 export interface WorkersPlatformOptions {
+    readonly additionalExporters?: readonly WorkersExporterOptions[];
     readonly env?: Readonly<Record<string, unknown>>;
     readonly exporter?: WorkersExporterOptions;
     readonly metricsFlushIntervalMillis?: number;

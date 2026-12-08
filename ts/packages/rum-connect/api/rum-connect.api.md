@@ -22,7 +22,7 @@ export function rpcOf(pathname: string): {
 } | undefined;
 
 // @public
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 
 // (No @packageDocumentation comment for this package)
 

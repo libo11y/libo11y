@@ -9,13 +9,18 @@
 
 export {
   type Carrier,
+  currentTenant,
   type LifecycleOptions,
   type Logger,
   O11yError,
   type O11yErrorCode,
   type SignalReport,
+  stripBaggageHeader,
+  stripTenantFromContext,
   type Telemetry,
   type TelemetryOptions,
+  type WithTenantOptions,
+  withTenant,
 } from "@libo11y/core";
 export {
   type AttachQueueCarrierOptions,
@@ -32,6 +37,8 @@ export {
   instrumentServe,
   type ServeOptions,
   setRoute,
+  stripTenantBaggage,
+  type TrustBoundary,
 } from "@libo11y/core/edge";
 export {
   enrichDurableObjectSpan,
@@ -50,7 +57,12 @@ export {
   type WorkerScheduledController,
 } from "./adapters.ts";
 export { createContextManager } from "./context.ts";
-export type { WorkersExporterOptions, WorkersFetch } from "./exporters.ts";
+export {
+  METRIC_EXPORT_FAILURES,
+  type MetricsTemporalityPreference,
+  type WorkersExporterOptions,
+  type WorkersFetch,
+} from "./exporters.ts";
 export { scheduleFlush, type WaitUntil, type WorkersFlushOptions } from "./flush.ts";
 export { type InstrumentOptions, instrument, type WorkerHandler } from "./instrument.ts";
 export {

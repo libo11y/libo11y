@@ -49,6 +49,9 @@ export interface Carrier {
 }
 
 // @public
+export function currentTenant(options?: WithTenantOptions): string | undefined;
+
+// @public
 export const DEFAULT_CARRIER_FIELD = "_o11y";
 
 // @public
@@ -145,6 +148,7 @@ export interface ServeOptions {
     readonly route?: (req: Request) => string | undefined;
     readonly serverTiming?: boolean;
     readonly telemetry?: Telemetry;
+    readonly trustBoundary?: TrustBoundary;
     readonly watchBody?: (res: Response) => boolean;
 }
 
@@ -176,6 +180,15 @@ export interface SpanSpec {
 }
 
 // @public
+export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
+
+// @public
+export function stripTenantBaggage(request: Request, attribute: string): Request;
+
+// @public
+export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+
+// @public
 export interface Telemetry {
     effectiveConfig(): string;
     event(name: string, attrs?: LogAttributes, ctx?: Context, time?: Date): boolean;
@@ -191,6 +204,18 @@ export interface Telemetry {
     shutdown(opts?: LifecycleOptions): Promise<SignalReport>;
     // (undocumented)
     readonly tracerProvider: TracerProvider;
+}
+
+// @public
+export type TrustBoundary = "public" | "internal" | ((request: Request) => "public" | "internal");
+
+// @public
+export function withTenant<T>(tenant: string | undefined, fn: () => T, options?: WithTenantOptions): T;
+
+// @public
+export interface WithTenantOptions {
+    readonly attribute?: string;
+    readonly telemetry?: Telemetry;
 }
 
 // (No @packageDocumentation comment for this package)

@@ -14,6 +14,7 @@ export {
   hasPendingExemplars,
   type ResourceMetricsWithExemplars,
 } from "./exemplars.ts";
+export { stripResourceAttributes } from "./identity.ts";
 export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
 export {
   getLogProcessorFactory,
@@ -67,6 +68,7 @@ export {
   type PropagationRuntime,
   setPropagationConfig,
 } from "./internal/propagation.ts";
+export { registerSelfMeterProvider, selfMeterProviderFor } from "./internal/self-metrics.ts";
 export type { LogAttributes, LogLevel, LogValue } from "./log-values.ts";
 export type { Logger } from "./logger.ts";
 export type {
@@ -79,3 +81,13 @@ export type {
   RuntimeMetrics,
 } from "./platform.ts";
 export type { LifecycleOptions, Signal, SignalReport, Telemetry } from "./telemetry.ts";
+export {
+  applyTenantToContext,
+  getGlobalTenantAttribute,
+  getTenantAttribute,
+  isValidTenantAttribute,
+  resolveTenant,
+  resolveTenantAttribute,
+  stripTenantFromContext,
+  type WithTenantOptions,
+} from "./tenant.ts";

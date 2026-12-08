@@ -44,6 +44,8 @@ export {
   type AlarmSpanOptions,
   type CarrierInput,
   captureContext,
+  currentTenant,
+  type EffectWithTenantOptions,
   enrichDurableObjectRpc,
   type LinkedContextOptions,
   linkCarriers,
@@ -55,4 +57,5 @@ export {
   withCronSpan,
   withLinkedContext,
   withQueueBatchSpan,
+  withTenant,
 } from "./workers.ts";

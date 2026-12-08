@@ -70,19 +70,25 @@ import { registerExemplarViews } from "./internal/exemplar-views.ts";
 import { getLogProcessorFactory } from "./internal/log-processor.ts";
 import { errorClass, REPORT_KEY } from "./internal/report.ts";
 import { seams } from "./internal/seams.ts";
+import { registerSelfMeterProvider } from "./internal/self-metrics.ts";
 import { registerExemplarStore } from "./internal/stores.ts";
 import { after, MAX_TIMEOUT_MILLIS } from "./internal/timers.ts";
 import { registerMetricWatch } from "./internal/watches.ts";
 import type { LogAttributes } from "./log-values.ts";
 import { CoreLogger, forceEmit, type Logger, LogPipeline } from "./logger.ts";
-import { CoalescingLogRecordProcessor, RedactingLogRecordProcessor } from "./logs-processor.ts";
+import {
+  CoalescingLogRecordProcessor,
+  RedactingLogRecordProcessor,
+  SettlingMultiLogRecordProcessor,
+} from "./logs-processor.ts";
 import { PolicyMeterProvider } from "./metrics.ts";
 import type { TelemetryOptions } from "./options.ts";
 import type { ExporterSet, Platform, RuntimeMetrics } from "./platform.ts";
 import { compileRegistries, MIN_PII_HASH_KEY_LENGTH, SensitivityPolicy } from "./policy.ts";
 import { BaggageEgressPropagator, resolvePropagator } from "./propagation.ts";
-import { redactingSpanExporter, redactingSpanProcessor } from "./spans.ts";
+import { redactingSpanExporter, redactingSpanProcessor, SettlingMultiSpanProcessor } from "./spans.ts";
 import { buildSummary } from "./summary.ts";
+import { registerTenantAttribute, setGlobalTenantAttribute, TenantSpanProcessor } from "./tenant.ts";
 import { VERSION } from "./version.ts";
 import { CORE_SCOPE, ViolationRecorder } from "./violations.ts";
 
@@ -749,6 +755,7 @@ class TelemetryHandle implements Telemetry {
 }
 
 function uninstall(installed: Installed): void {
+  setGlobalTenantAttribute(undefined);
   if (installed.propagator) propagation.disable();
   if (installed.logger) logs.disable();
   if (installed.meter) metrics.disable();
@@ -765,14 +772,19 @@ function selectExporters(config: ResolvedConfig, options: TelemetryOptions, buil
       traces === "none"
         ? undefined
         : (options.spanExporter ?? (wants(traces) ? built.spanExporter : undefined)),
+    additionalSpanExporters: traces === "none" || !wants(traces) ? undefined : built.additionalSpanExporters,
     metricReader:
       config.metrics === "none"
         ? undefined
         : (options.metricReader ?? (wants(config.metrics) ? built.metricReader : undefined)),
+    additionalMetricReaders:
+      config.metrics === "none" || !wants(config.metrics) ? undefined : built.additionalMetricReaders,
     logExporter:
       config.logs === "none"
         ? undefined
         : (options.logExporter ?? (wants(config.logs) ? built.logExporter : undefined)),
+    additionalLogExporters:
+      config.logs === "none" || !wants(config.logs) ? undefined : built.additionalLogExporters,
     // A log processor runs whatever the log route is, as Go's extra log handler does, and is off
     // only with the SDK disabled, as everything injected is.
     logProcessor: config.sdkDisabled ? undefined : options.logProcessor,
@@ -790,6 +802,9 @@ export async function createTelemetryWith(options: TelemetryOptions, platform: P
 function handleFor(parts: Parts): TelemetryHandle {
   const handle = new TelemetryHandle(parts);
   registerExemplarStore(handle, parts.exemplars);
+  if (parts.config.tenantAttribute !== undefined) {
+    registerTenantAttribute(handle, parts.config.tenantAttribute);
+  }
   return handle;
 }
 
@@ -827,7 +842,11 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
     const built = await buildResource(options, layers, policy, platform);
     const resource = built.resource;
 
-    const propagator = new BaggageEgressPropagator(selected.propagator, seams.baggageEgress ?? (() => true));
+    const propagator = new BaggageEgressPropagator(
+      selected.propagator,
+      seams.baggageEgress ?? (() => true),
+      config.tenantAttribute,
+    );
 
     // With metrics off nothing can read the store, so it samples nothing.
     const exemplars = new ExemplarStore({
@@ -863,10 +882,14 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
     if (metricReader !== undefined) {
       readers.push(gate === undefined ? metricReader : gatedMetricReader(metricReader, gate));
     }
+    for (const extraReader of exporters.additionalMetricReaders ?? []) {
+      readers.push(gate === undefined ? extraReader : gatedMetricReader(extraReader, gate));
+    }
     const views = [...(options.views ?? []), ...bucketViews(options.histogramBuckets)];
     // sdk-metrics refuses a view with a name whose instrumentName is missing or a wildcard, so every
     // renaming view the store learns maps its stream back to one instrument.
     sdkMeterProvider = new SdkMeterProvider({ resource, readers, views });
+    registerSelfMeterProvider(exemplars, sdkMeterProvider);
     registerExemplarViews(exemplars, views);
     if (exporters.metricReader !== undefined) handOver(injected, exporters.metricReader);
     else if (config.sdkDisabled) await stopInjectedQuietly(injected, "metrics");
@@ -882,6 +905,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
       exemplars,
       instrumentationErrorHandler,
       platform.gate,
+      config.tenantAttribute,
     );
 
     const errorHandler = rateLimitedErrorHandler(platform);
@@ -895,12 +919,20 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
 
     if (!config.sdkDisabled) {
       const spanProcessors: SpanProcessor[] = [];
+      if (config.tenantAttribute !== undefined) {
+        spanProcessors.push(new TenantSpanProcessor(config.tenantAttribute));
+      }
       if (exporters.spanProcessor !== undefined) {
         const counting = exporters.spanExporter === undefined ? policy : policy.silent();
         spanProcessors.push(redactingSpanProcessor(exporters.spanProcessor, counting));
       }
-      if (exporters.spanExporter !== undefined) {
-        const redacted = redactingSpanExporter(exporters.spanExporter, policy);
+      const allSpanExporters = [
+        ...(exporters.spanExporter === undefined ? [] : [exporters.spanExporter]),
+        ...(exporters.additionalSpanExporters ?? []),
+      ];
+      for (let index = 0; index < allSpanExporters.length; index++) {
+        const rawExporter = allSpanExporters[index] as NonNullable<ExporterSet["spanExporter"]>;
+        const redacted = redactingSpanExporter(rawExporter, index === 0 ? policy : policy.silent());
         spanProcessors.push(
           new BatchSpanProcessor({
             exporter: watches.traces.watch(gate === undefined ? redacted : gatedSpanExporter(redacted, gate)),
@@ -913,31 +945,39 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
       // gate closed is dropped rather than buffered.
       const sampler =
         gate === undefined ? config.sampler.instance : gatedSampler(config.sampler.instance, gate);
+      const effectiveSpanProcessors =
+        gate === undefined ? spanProcessors : spanProcessors.map((p) => gatedSpanProcessor(p, gate));
       tracerProvider = new TracerProvider({
         resource,
         sampler,
         spanProcessors:
-          gate === undefined ? spanProcessors : spanProcessors.map((p) => gatedSpanProcessor(p, gate)),
+          allSpanExporters.length > 1
+            ? [new SettlingMultiSpanProcessor(effectiveSpanProcessors)]
+            : effectiveSpanProcessors,
       });
       handOver(injected, exporters.spanProcessor);
       handOver(injected, exporters.spanExporter);
     }
 
-    if (exporters.logExporter !== undefined || exporters.logProcessor !== undefined) {
-      let processors: LogRecordProcessor[] = [new RedactingLogRecordProcessor(policy)];
+    const allLogExporters = [
+      ...(exporters.logExporter === undefined ? [] : [exporters.logExporter]),
+      ...(exporters.additionalLogExporters ?? []),
+    ];
+    if (allLogExporters.length > 0 || exporters.logProcessor !== undefined) {
+      let processors: LogRecordProcessor[] = [
+        new RedactingLogRecordProcessor(policy, config.tenantAttribute),
+      ];
       // A flush never overlaps another on a processor that exports, and its shutdown never
       // overlaps a flush: upstream's batch processor skips a flush that does, and loses records.
       if (exporters.logProcessor !== undefined) {
         processors.push(new CoalescingLogRecordProcessor(exporters.logProcessor));
       }
       if (gate !== undefined) processors = processors.map((p) => gatedLogRecordProcessor(p, gate));
-      if (exporters.logExporter !== undefined) {
+      const customLogProcessor = getLogProcessorFactory(platform);
+      for (const rawExporter of allLogExporters) {
         const records = gate === undefined ? undefined : trackLogRecords(gate);
         const exporter =
-          gate === undefined
-            ? exporters.logExporter
-            : gatedLogExporter(exporters.logExporter, gate, records?.has, records?.stop);
-        const customLogProcessor = getLogProcessorFactory(platform);
+          gate === undefined ? rawExporter : gatedLogExporter(rawExporter, gate, records?.has, records?.stop);
         const batch =
           customLogProcessor !== undefined
             ? customLogProcessor(watches.logs.watch(exporter), config.batch.logs)
@@ -949,7 +989,11 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
               );
         processors.push(gate === undefined ? batch : gatedLogRecordProcessor(batch, gate, records?.add));
       }
-      loggerProvider = new LoggerProvider({ resource, processors });
+      loggerProvider = new LoggerProvider({
+        resource,
+        processors:
+          allLogExporters.length > 1 ? [new SettlingMultiLogRecordProcessor(processors)] : processors,
+      });
     }
     if (loggerProvider !== undefined) {
       handOver(injected, exporters.logProcessor);
@@ -965,6 +1009,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
         : { console: new ConsoleSink(config.console, (line) => platform.writeConsoleLine(line)) }),
       ...(loggerProvider === undefined ? {} : { otlp: loggerProvider.getLogger(CORE_SCOPE, VERSION) }),
       ...(platform.gate === undefined ? {} : { gate: platform.gate }),
+      ...(config.tenantAttribute === undefined ? {} : { tenantAttribute: config.tenantAttribute }),
     });
     const logger = new CoreLogger(pipeline);
     const sayDropped = (signal: Signal, errorType: string, held = 0): void => {
@@ -1155,6 +1200,7 @@ export async function setupWith(options: TelemetryOptions, platform: Platform): 
     }
     installed.propagator = propagation.setGlobalPropagator(parts.propagator);
     if (!installed.propagator) refused.push("propagator");
+    setGlobalTenantAttribute(parts.config.tenantAttribute);
     setGlobalErrorHandler(handler);
   } catch (err) {
     // Leave nothing behind: what was installed is removed, the providers stop, the guard is free.

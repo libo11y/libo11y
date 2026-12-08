@@ -63,6 +63,12 @@ export interface TelemetryOptions {
   startupSummary?: boolean;
   /** Ignore every OTEL_* variable, OTEL_PROPAGATORS included (Go WithoutOTELEnv). A signal with nothing injected is off. */
   hermetic?: boolean;
+  /**
+   * Optional tenant routing attribute key (for example `"acme.tenant"`). When set, any active
+   * tenant in context (set via `withTenant` or propagated as W3C baggage) is stamped onto every
+   * span, log record, and metric data point recorded inside that context.
+   */
+  tenantAttribute?: string;
   spanExporter?: SpanExporter;
   spanProcessor?: SpanProcessor;
   metricReader?: IMetricReader;

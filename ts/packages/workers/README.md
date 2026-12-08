@@ -12,9 +12,9 @@ and cron triggers, and an authenticated RUM gateway proxy helper.
 npm install @libo11y/workers
 ```
 
-The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.10.0`
 (and attached as a tarball to the
-[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
+[`ts/v0.10.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.10.0)).
 
 `@opentelemetry/api` is a peer dependency. npm 7 and later and Bun install
 it automatically. If your application already depends on it, use a version
@@ -219,40 +219,113 @@ its string-valued `OTEL_*` keys are read as the standard variables, such as
 ignored. Nothing reads `process.env`. With `hermetic: true` no variable is
 read, and a signal with nothing injected exports nothing, as in core.
 
-`WorkersOptions` is core's `TelemetryOptions` with three more fields:
+`WorkersOptions` is core's `TelemetryOptions` with four more fields:
 
 | Option                       | Default                                      | What it does                                                                                              |
 | ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `env`                        | none                                         | the Worker's env bindings, for their `OTEL_*` variables                                                   |
 | `exporter`                   | from `OTEL_EXPORTER_OTLP_*`                  | where and how to export, as below                                                                         |
+| `additionalExporters`        | none                                         | extra OTLP exporters for dual-export rollouts, each with its own endpoint, `fetch`, and temporality       |
 | `metricsFlushIntervalMillis` | `0` (`15000` in `instrument()` with `serve`) | minimum time between metric collections in one isolate; `0` collects on every flush and exports on change |
 
-`exporter` takes:
+`exporter` (and each entry in `additionalExporters`) takes:
 
-| Field                                               | Default                 | Variable it beats                                                                   |
-| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
-| `endpoint`                                          | `http://localhost:4318` | `OTEL_EXPORTER_OTLP_ENDPOINT`; `v1/traces`, `v1/metrics` and `v1/logs` are appended |
-| `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` | from `endpoint`         | `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`, used as given                               |
-| `headers`                                           | none                    | merged over `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`  |
-| `fetch`                                             | the global `fetch`      | none; pass a service binding's or a Workers VPC binding's                           |
-| `compression`                                       | `"none"`                | `OTEL_EXPORTER_OTLP_COMPRESSION`; `"gzip"` uses `CompressionStream`                 |
-| `timeoutMillis`                                     | `10000`                 | `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`              |
+| Field                                               | Default                        | Variable it beats (primary exporter only)                                                      |
+| --------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `name`                                              | `"primary"` / `"additional-N"` | none; bounded `o11y.exporter` label on `o11y.export.failures`                                  |
+| `endpoint`                                          | `http://localhost:4318`        | `OTEL_EXPORTER_OTLP_ENDPOINT`; `v1/traces`, `v1/metrics` and `v1/logs` are appended            |
+| `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` | from `endpoint`                | `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`, used as given                                          |
+| `headers`                                           | none                           | merged over `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`             |
+| `fetch`                                             | the global `fetch`             | none; pass a service binding's or a Workers VPC binding's                                      |
+| `compression`                                       | `"none"`                       | `OTEL_EXPORTER_OTLP_COMPRESSION`; `"gzip"` uses `CompressionStream`                            |
+| `timeoutMillis`                                     | `10000`                        | `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`                         |
+| `protocol`                                          | signal's resolved protocol     | `OTEL_EXPORTER_OTLP_PROTOCOL` (`"http/protobuf"` or `"http/json"`)                             |
+| `temporalityPreference`                             | `"cumulative"`                 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` (`"cumulative"`, `"delta"`, `"lowmemory"`) |
 
 `OTEL_EXPORTER_OTLP_PROTOCOL` chooses `http/protobuf` (the default) or
 `http/json`. To export through a binding, write the function so the binding
-stays its `this`: `fetch: (req) => env.OTLP.fetch(req)`.
+stays its `this`: `fetch: (req) => env.OTLP.fetch(req)`. Entries in
+`additionalExporters` do not inherit the primary exporter's `OTEL_EXPORTER_OTLP_*`
+environment variables so credentials and endpoints stay isolated.
 
 An export never throws into the application. Transient responses (`429`,
 `502`, `503`, `504`) and network errors retry up to 2 times (3 total
 attempts, 200 ms to 1000 ms equal jitter, honoring strict RFC 9110
-`Retry-After`), strictly capped within `Math.min(timeoutMillis,
-remainingFlushDeadlineMillis)` and failing fast whenever the next wait would
-exceed the remaining deadline. On `2xx` responses, a bounded response body is
-inspected for OTLP `partialSuccess` rejections without failing the export.
+`Retry-After`) with the exact same serialized payload bytes, strictly capped
+within `Math.min(timeoutMillis, remainingFlushDeadlineMillis)` and failing
+fast whenever the next wait would exceed the remaining deadline. Final export
+failures after retries are exhausted increment the `o11y.export.failures`
+self-metric counter (`METRIC_EXPORT_FAILURES`, labels `o11y.signal`,
+`o11y.exporter`, `error.type`), recorded on `ROOT_CONTEXT` without a tenant
+attribute. On `2xx` responses, a bounded response body is inspected for OTLP
+`partialSuccess` rejections without failing the export.
+
+## Tenant routing, edge stripping, and dual export
+
+Configure `tenantAttribute` (for example `"acme.tenant"`) on `WorkersOptions`
+to stamp every span, log record, and synchronous metric data point recorded
+inside `withTenant(tenant, fn)` with that attribute and propagate it as W3C
+baggage across `instrumentFetch`, service bindings, `traceDurableObjectStub`,
+and detached queue `Carrier`s:
+
+```ts
+import { instrument, withTenant } from "@libo11y/workers";
+
+export default instrument(
+  {
+    async fetch(request: Request, env: Env): Promise<Response> {
+      const orgId = await authenticateOrg(request);
+      return withTenant(orgId, async () => handleAuthenticatedRequest(request, env));
+    },
+  },
+  {
+    // Public fetch handlers strip any inbound tenant baggage by default.
+    // Pass trustBoundary: "internal" on Workers invoked only via service bindings.
+    options: (env) => ({
+      serviceName: "api",
+      environment: env.ENVIRONMENT,
+      tenantAttribute: "acme.tenant",
+      env,
+      exporter: {
+        name: "legacy",
+        endpoint: "http://legacy-otlp:4318",
+        fetch: (req) => env.LEGACY_OTLP.fetch(req),
+        temporalityPreference: "cumulative",
+      },
+      additionalExporters: [
+        {
+          name: "gateway",
+          endpoint: "http://tenanted-gateway:4318",
+          fetch: (req) => env.GATEWAY_OTLP.fetch(req),
+          temporalityPreference: "delta",
+        },
+      ],
+    }),
+  },
+);
+```
+
+- **Edge stripping:** `instrument()` defaults `trustBoundary` to `"public"` for
+  `fetch` handlers (including when `serve: false`), stripping any inbound W3C
+  baggage entry matching `tenantAttribute` from both the request headers and
+  the extracted context before anything reads it while keeping unrelated
+  baggage entries. Set `trustBoundary: "internal"` (or a per-request classifier
+  function `(request) => "public" | "internal"`) on internal Workers invoked
+  via service bindings. Durable Objects (`instrumentServe` directly) and queue
+  consumers keep inbound tenant baggage by default. For manual handlers, call
+  `stripTenantBaggage(request, tenantAttribute)`.
+- **Delta without isolate identity:** in `"delta"` mode, metric resources omit
+  per-isolate identity (`service.instance.id`, `faas.instance`, `isolate.id`,
+  and `*.isolate.id`) while spans and logs keep `service.instance.id`.
+- **Dual export isolation:** traces, logs, and metrics fan out to the primary
+  exporter and every entry in `additionalExporters` concurrently. Failure of
+  one exporter never blocks or drops another, and each metric exporter runs on
+  its own `FlushMetricReader` with independent aggregation temporality.
 
 ## Metrics
 
 Metrics are CUMULATIVE, which Prometheus' OTLP receiver requires, unless
+`exporter.temporalityPreference` or
 `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` says `delta` or
 `lowmemory`. A periodic reader cannot work in a Worker, since a timer runs
 only while an invocation is alive, so `FlushMetricReader` collects on flush

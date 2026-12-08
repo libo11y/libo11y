@@ -69,3 +69,10 @@ export {
   setupWith,
   type Telemetry,
 } from "./telemetry.ts";
+export {
+  currentTenant,
+  stripBaggageHeader,
+  stripTenantFromContext,
+  type WithTenantOptions,
+  withTenant,
+} from "./tenant.ts";
