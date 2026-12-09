@@ -3,19 +3,19 @@
   "entries": {
     "@libo11y/web setup": {
       "code": "import { setup } from \"@libo11y/web\"; (globalThis as Record<string, unknown>).__x = setup;\n",
-      "budget": 83968
+      "budget": 86016
     },
     "@libo11y/rum setupRum": {
       "code": "import { setupRum } from \"@libo11y/rum\"; (globalThis as Record<string, unknown>).__x = setupRum;\n",
-      "budget": 96256
+      "budget": 98304
     },
     "@libo11y/rum/webext setupRumExtension": {
       "code": "import { setupRumExtension } from \"@libo11y/rum/webext\"; (globalThis as Record<string, unknown>).__x = setupRumExtension;\n",
-      "budget": 96000
+      "budget": 98048
     },
     "@libo11y/rum/webext setupRumWorker": {
       "code": "import { setupRumWorker } from \"@libo11y/rum/webext\"; (globalThis as Record<string, unknown>).__x = setupRumWorker;\n",
-      "budget": 83968
+      "budget": 86016
     },
     "@libo11y/rum-react RumErrorBoundary": {
       "code": "import { RumErrorBoundary } from \"@libo11y/rum-react\"; (globalThis as Record<string, unknown>).__x = RumErrorBoundary;\n",
@@ -34,19 +34,19 @@
       "code": "import { setupReactNative } from \"@libo11y/react-native\"; (globalThis as Record<string, unknown>).__x = setupReactNative;\n",
       "external": ["react-native"],
       "conditions": ["react-native"],
-      "budget": 81920
+      "budget": 83968
     },
     "@libo11y/react-native/expo setupExpo": {
       "code": "import { setupExpo } from \"@libo11y/react-native/expo\"; (globalThis as Record<string, unknown>).__x = setupExpo;\n",
       "external": ["react-native", "expo-application", "expo-device", "expo-file-system", "expo-updates"],
       "conditions": ["react-native"],
-      "budget": 83200
+      "budget": 85248
     },
     "@libo11y/rum-react-native setupRumReactNative": {
       "code": "import { setupRumReactNative } from \"@libo11y/rum-react-native\"; (globalThis as Record<string, unknown>).__x = setupRumReactNative;\n",
       "external": ["react-native", "react"],
       "conditions": ["react-native"],
-      "budget": 96256
+      "budget": 98304
     },
     "@libo11y/rum-react-native/expo setupRumExpo": {
       "code": "import { setupRumExpo } from \"@libo11y/rum-react-native/expo\"; (globalThis as Record<string, unknown>).__x = setupRumExpo;\n",
@@ -59,7 +59,7 @@
         "expo-updates"
       ],
       "conditions": ["react-native"],
-      "budget": 97536
+      "budget": 99584
     },
     "@libo11y/rum-expo-router useExpoRouterRum": {
       "code": "import { useExpoRouterRum } from \"@libo11y/rum-expo-router\"; (globalThis as Record<string, unknown>).__x = useExpoRouterRum;\n",
@@ -85,7 +85,7 @@
         "expo-updates"
       ],
       "conditions": ["react-native"],
-      "budget": 109568
+      "budget": 111616
     },
     "@libo11y/rum/bootstrap": {
       "code": "import { afterLoad, installRumBootstrap } from \"@libo11y/rum/bootstrap\"; (globalThis as Record<string, unknown>).__x = [afterLoad, installRumBootstrap];\n",

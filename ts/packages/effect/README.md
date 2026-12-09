@@ -13,9 +13,9 @@ everything else the telemetry exports.
 npm install @libo11y/effect effect @effect/opentelemetry
 ```
 
-The package first ships in `ts/v0.8.0`, published on npm there and at `0.9.0`
+The package first ships in `ts/v0.8.0`, published on npm there and at `0.10.0`
 (and attached as a tarball to the
-[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
+[`ts/v0.10.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.10.0)).
 
 `effect` and `@effect/opentelemetry` (both `^4.2.0`) and
 `@opentelemetry/api` (`>=1.10.0 <1.11.0`) are peer dependencies.
@@ -236,15 +236,38 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
 
 - `captureContext`: captures the active fiber's propagated span context and
   egress-filtered baggage into a detached `Carrier`.
+- `withTenant(tenant)` (pipeable, `withTenant(effect, tenant)`, or
+  `withTenant(tenant, effect)`) and `currentTenant`: run an Effect inside a
+  tenant routing context across async boundaries and forked child fibers so
+  every Effect span, log record, and metric data point carries the configured
+  `tenantAttribute`, and outgoing HTTP calls (`httpClientLayer`) and detached
+  `Carrier`s (`captureContext`) propagate it as W3C baggage. Passing
+  `undefined` or `""` clears the active tenant within the scope.
 - `withLinkedContext(carrier, name, options?)` and `linkCarriers(carriers)`:
   start a linked root span with merged carrier baggage, or attach deduplicated
-  carrier links onto the active span.
-- `traceDurableObjectMethods(className, methods)`,
+  carrier links onto the active span. When multiple `Carrier`s disagree on the
+  configured `tenantAttribute`, `withLinkedContext` drops the tenant entry
+  rather than letting the last carrier win; multi-tenant batch consumers
+  should wrap per-message work with `withTenant`.
+- `traceDurableObjectMethods(className, methods, options?)`,
   `traceDurableObjectCall(className, method)`,
-  `traceDurableObjectStub(className, stub)` (preserving dual Effect/Stream
-  return values) and `enrichDurableObjectRpc(className, handlers)`: emit or
-  enrich semconv 1.41.0 Durable Object spans (`<Class>/<method>`,
+  `traceDurableObjectStub(className, stub, options?)` (preserving dual
+  Effect/Stream return values) and `enrichDurableObjectRpc(className, handlers)`:
+  emit or enrich semconv 1.41.0 Durable Object spans (`<Class>/<method>`,
   `rpc.system.name: "cloudflare_durable_object"`, `o11y.durable_object.class`).
+  Arguments pass through unchanged by default. To propagate trace context
+  (parenting the DO `SERVER` span directly to the stub `CLIENT` span) and
+  tenant baggage over DO RPC, deploy callees first with
+  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at
+  least 32 UTF-8 bytes), then enable
+  `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
+  on callers. Envelopes are bound to `(className, method)`; unsigned,
+  cross-method replayed, or forged envelopes are ignored and left untouched.
+  When `propagateRpcContext: true` is enabled, the Effect stub returns an
+  Effect (and dual Stream) for every RPC call, awaiting Effect, Stream, or
+  Promise/thenable results; callers invoking raw Promise-based stubs directly
+  with `await stub.method()` should use `@libo11y/workers`'s
+  `traceDurableObjectStub`.
 - `withAlarmSpan(className, callback, links?)`: root `SERVER` alarm span
   with `faas.trigger: "timer"` and optional carrier links.
 - `withCronSpan(cron, jobOrOptions?)`: root `SERVER` scheduled span with
@@ -275,6 +298,10 @@ await rec.shutdown();
   `Metric.registerUnsafe` are not bridged because OpenTelemetry JS has no
   observable histogram or summary instrument (`Counter`, `Frequency` and
   `Gauge` registrations are bridged via `Observable*` instruments).
+- Push `Metric.gauge` series bridge to synchronous OpenTelemetry `Gauge`
+  instruments so updates carry active context attributes (`tenantAttribute`)
+  and exemplars; under `delta` temporality, a synchronous gauge that is not
+  updated during an export interval is not exported for that interval.
 - Effect metrics have no unit, so the instruments have none.
 - Without a global OpenTelemetry context manager, as with a telemetry from
   `createTelemetry` and no recorder, log records are not correlated. The

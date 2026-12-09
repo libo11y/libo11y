@@ -14,7 +14,7 @@ import { LoggerProvider } from '@opentelemetry/api';
 import type { LogRecordExporter } from '@opentelemetry/sdk-logs';
 import type { LogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { MeterProvider } from '@opentelemetry/api';
-import type { Resource } from '@opentelemetry/resources';
+import { Resource } from '@opentelemetry/resources';
 import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
 import { Sampler } from '@opentelemetry/sdk-trace';
 import type { SpanExporter } from '@opentelemetry/sdk-trace';
@@ -28,6 +28,9 @@ export interface AbortHandle {
     // (undocumented)
     readonly signal: AbortSignal;
 }
+
+// @public
+export function applyTenantToContext(ctx: Context, tenant: string | undefined, attribute: string | undefined): Context;
 
 // @public
 export interface BackoffPolicy {
@@ -120,6 +123,9 @@ export interface ExporterRequest {
 
 // @public
 export interface ExporterSet {
+    readonly additionalLogExporters?: readonly LogRecordExporter[];
+    readonly additionalMetricReaders?: readonly IMetricReader[];
+    readonly additionalSpanExporters?: readonly SpanExporter[];
     // (undocumented)
     readonly logExporter?: LogRecordExporter;
     // (undocumented)
@@ -129,10 +135,25 @@ export interface ExporterSet {
 }
 
 // @public
+export const FLUSH_SCOPE_SYMBOL: unique symbol;
+
+// @public
+export type FlushScopeRunner = <T>(timeoutMillis: number, fn: () => Promise<T>) => Promise<T>;
+
+// @public
+export function getFlushScope(platform: Platform): FlushScopeRunner | undefined;
+
+// @public
+export function getGlobalTenantAttribute(): string | undefined;
+
+// @public
 export function getLogProcessorFactory(platform: Platform): LogProcessorFactory | undefined;
 
 // @public
 export function getPropagationConfig(telemetry: Telemetry | undefined): PropagationConfig | undefined;
+
+// @public
+export function getTenantAttribute(telemetry?: Telemetry): string | undefined;
 
 // @public
 export function gzipBytes(body: Uint8Array): Promise<Uint8Array | undefined>;
@@ -163,6 +184,9 @@ export interface HttpStatusPolicy {
 
 // @public
 export function inspectPartialSuccess<Response>(signal: OtlpSignal, status: number, data: Uint8Array | undefined, serializer: Pick<ISerializer<never, Response>, "deserializeResponse">, maxBytes?: number): PartialSuccessInfo | undefined;
+
+// @public
+export function isValidTenantAttribute(value: unknown): value is string;
 
 // @public
 export function joinOtlpSignalPath(base: string, signal: OtlpSignal): string;
@@ -412,6 +436,9 @@ export interface RecordingGate {
 }
 
 // @public
+export function registerSelfMeterProvider(store: ExemplarStore, provider: MeterProvider): void;
+
+// @public
 export interface ResolvedConfig {
     // (undocumented)
     readonly batch: {
@@ -450,6 +477,7 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
+    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }
@@ -472,6 +500,12 @@ export interface ResolvedOtlpSignalConfig {
 
 // @public
 export function resolveOtlpSignalConfig(signal: OtlpSignal, options: OtlpSignalOptions, env: OtlpEnv, profile: OtlpEnvProfile): ResolvedOtlpSignalConfig;
+
+// @public
+export function resolveTenant(ctx: Context, tenantAttribute: string): string | undefined;
+
+// @public
+export function resolveTenantAttribute(options?: WithTenantOptions): string | undefined;
 
 // @public
 export interface ResourceLayers {
@@ -507,6 +541,12 @@ export interface RuntimeMetrics {
 }
 
 // @public
+export function selfMeterProviderFor(store: ExemplarStore): MeterProvider | undefined;
+
+// @public
+export function setFlushScope(platform: Platform, runner: FlushScopeRunner): void;
+
+// @public
 export function setLogProcessorFactory(platform: Platform, factory: LogProcessorFactory): void;
 
 // @public
@@ -530,6 +570,12 @@ export interface SignalReport {
 export type SignalRoute = "otlp" | "console" | "none" | "injected";
 
 // @public
+export function stripResourceAttributes(resource: Resource, dropKey: (key: string) => boolean): Resource;
+
+// @public
+export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+
+// @public
 export interface Telemetry {
     effectiveConfig(): string;
     event(name: string, attrs?: LogAttributes, ctx?: Context, time?: Date): boolean;
@@ -549,6 +595,12 @@ export interface Telemetry {
 
 // @public
 export function timeoutSignal(ms: number): AbortHandle;
+
+// @public
+export interface WithTenantOptions {
+    readonly attribute?: string;
+    readonly telemetry?: Telemetry;
+}
 
 // (No @packageDocumentation comment for this package)
 

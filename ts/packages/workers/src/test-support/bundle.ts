@@ -21,6 +21,7 @@ const result = await Bun.build({
       name: "workerd-builtins",
       setup(build) {
         build.onResolve({ filter: /^node:async_hooks$/ }, (args) => ({ path: args.path, external: true }));
+        build.onResolve({ filter: /^cloudflare:workers$/ }, (args) => ({ path: args.path, external: true }));
       },
     },
   ],

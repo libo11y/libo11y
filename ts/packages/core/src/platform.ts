@@ -38,8 +38,14 @@ export interface ExporterRequest {
  */
 export interface ExporterSet {
   readonly spanExporter?: SpanExporter;
+  /** Additional span exporters that receive a copy of every span independently of spanExporter. */
+  readonly additionalSpanExporters?: readonly SpanExporter[];
   readonly metricReader?: IMetricReader;
+  /** Additional metric readers registered alongside metricReader (each with its own temporality). */
+  readonly additionalMetricReaders?: readonly IMetricReader[];
   readonly logExporter?: LogRecordExporter;
+  /** Additional log exporters that receive a copy of every log record independently of logExporter. */
+  readonly additionalLogExporters?: readonly LogRecordExporter[];
 }
 
 /** The console methods console capture patches. */

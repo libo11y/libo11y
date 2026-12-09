@@ -51,6 +51,14 @@ export type ClientRuntime = "browser" | "react-native" | "server";
 export function createTelemetryRef(initial?: Telemetry): TelemetryRef;
 
 // @public
+export const currentTenant: Effect.Effect<string | undefined>;
+
+// @public
+export interface EffectWithTenantOptions {
+    readonly attribute?: string;
+}
+
+// @public
 export function enrichDurableObjectRpc<T extends Record<string, unknown>>(className: string, handlers: T): T;
 
 // @public
@@ -184,10 +192,22 @@ export const traceDurableObjectCall: {
 };
 
 // @public
-export function traceDurableObjectMethods<T extends Record<string, unknown>>(className: string, methods: T): T;
+export function traceDurableObjectMethods<T extends Record<string, unknown>>(className: string, methods: T, options?: TraceDurableObjectMethodsOptions): T;
 
 // @public
-export function traceDurableObjectStub<T extends object>(className: string, stub: T): T;
+export interface TraceDurableObjectMethodsOptions {
+    readonly acceptRpcCarrier?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+// @public
+export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceDurableObjectStubOptions): T;
+
+// @public
+export interface TraceDurableObjectStubOptions {
+    readonly propagateRpcContext?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
 
 // @public
 export function tracerLayer(telemetry: Telemetry, options?: TracerLayerOptions): Layer.Layer<OtelTracer.OtelTracer>;
@@ -198,7 +218,7 @@ export interface TracerLayerOptions {
 }
 
 // @public
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 
 // @public
 export type WebSocketConstructorFn = Socket.WebSocketConstructor["Service"];
@@ -237,6 +257,15 @@ export const withLinkedContext: {
 
 // @public
 export function withQueueBatchSpan<M = unknown>(queue: string, options?: QueueBatchSpanOptions<M>): <SE, SR, A, E, R>(consume: (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>) => (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>;
+
+// @public
+export function withTenant(tenant: string | undefined, options?: EffectWithTenantOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+// @public (undocumented)
+export function withTenant<A, E, R>(effect: Effect.Effect<A, E, R>, tenant: string | undefined, options?: EffectWithTenantOptions): Effect.Effect<A, E, R>;
+
+// @public (undocumented)
+export function withTenant<A, E, R>(tenant: string | undefined, effect: Effect.Effect<A, E, R>, options?: EffectWithTenantOptions): Effect.Effect<A, E, R>;
 
 // (No @packageDocumentation comment for this package)
 

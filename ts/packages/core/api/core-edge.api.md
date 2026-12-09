@@ -39,6 +39,9 @@ export interface BatchQueueMessagesOptions<T> {
 }
 
 // @public
+export function captureRpcCarrier(telemetry?: Telemetry, ctx?: Context): Carrier | undefined;
+
+// @public
 export interface Carrier {
     // (undocumented)
     readonly baggage?: string;
@@ -47,6 +50,9 @@ export interface Carrier {
     // (undocumented)
     readonly tracestate?: string;
 }
+
+// @public
+export function currentTenant(options?: WithTenantOptions): string | undefined;
 
 // @public
 export const DEFAULT_CARRIER_FIELD = "_o11y";
@@ -72,6 +78,9 @@ export interface ExtractQueueCarrierOptions {
 }
 
 // @public
+export function extractRpcCarrierContext(carrier: Carrier, telemetry?: Telemetry, baseCtx?: Context): Context;
+
+// @public
 export interface FetchOptions {
     readonly peerService?: string;
     readonly propagate?: (url: URL) => boolean;
@@ -83,6 +92,9 @@ export function instrumentFetch(fetchImpl?: typeof fetch, opts?: FetchOptions): 
 
 // @public
 export function instrumentServe<A extends unknown[]>(handler: (req: Request, ...rest: A) => Response | Promise<Response>, opts?: ServeOptions): (req: Request, ...rest: A) => Promise<Response>;
+
+// @public
+export function isRpcCarrierEnvelope(value: unknown): value is RpcCarrierEnvelope;
 
 // @public
 export interface LifecycleOptions {
@@ -120,6 +132,12 @@ export type LogValue = string | number | boolean | bigint | null | undefined | U
 };
 
 // @public
+export function makeRpcCarrierEnvelope(carrier: Carrier, secret: string | Uint8Array, binding: RpcCarrierBinding): RpcCarrierEnvelope;
+
+// @public
+export const MIN_RPC_CARRIER_SECRET_BYTES = 32;
+
+// @public
 export const OtlpProtobufMetricsSerializer: ISerializer<ResourceMetrics | ResourceMetricsWithExemplars, IExportMetricsServiceResponse>;
 
 // @public
@@ -127,6 +145,27 @@ export function queueBatchSpanSpec(queue: string, messageCount?: number): SpanSp
 
 // @public
 export type ResourceMetricsWithExemplars = ResourceMetrics;
+
+// @public
+export const RPC_CARRIER_ENVELOPE_KEY: "__libo11y_rpc_carrier_v1";
+
+// @public
+export interface RpcCarrierBinding {
+    // (undocumented)
+    readonly method: string;
+    // (undocumented)
+    readonly target: string;
+}
+
+// @public
+export interface RpcCarrierEnvelope {
+    // (undocumented)
+    readonly [RPC_CARRIER_ENVELOPE_KEY]: true;
+    // (undocumented)
+    readonly carrier: Carrier;
+    // (undocumented)
+    readonly mac: string;
+}
 
 // @public
 export interface ScheduledSpanOptions {
@@ -145,8 +184,12 @@ export interface ServeOptions {
     readonly route?: (req: Request) => string | undefined;
     readonly serverTiming?: boolean;
     readonly telemetry?: Telemetry;
+    readonly trustBoundary?: TrustBoundary;
     readonly watchBody?: (res: Response) => boolean;
 }
+
+// @public
+export function serviceBindingRpcSpanSpec(serviceName: string, method: string, kind: SpanKind.SERVER | SpanKind.CLIENT): SpanSpec;
 
 // @public
 export function setRoute(route: string): void;
@@ -176,6 +219,21 @@ export interface SpanSpec {
 }
 
 // @public
+export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
+
+// @public
+export function stripRpcCarrierFromArgs(args: readonly unknown[], secret: string | Uint8Array, binding: RpcCarrierBinding): {
+    readonly args: unknown[];
+    readonly carrier: Carrier | undefined;
+};
+
+// @public
+export function stripTenantBaggage(request: Request, attribute: string): Request;
+
+// @public
+export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+
+// @public
 export interface Telemetry {
     effectiveConfig(): string;
     event(name: string, attrs?: LogAttributes, ctx?: Context, time?: Date): boolean;
@@ -191,6 +249,24 @@ export interface Telemetry {
     shutdown(opts?: LifecycleOptions): Promise<SignalReport>;
     // (undocumented)
     readonly tracerProvider: TracerProvider;
+}
+
+// @public
+export type TrustBoundary = "public" | "internal" | ((request: Request) => "public" | "internal");
+
+// @public
+export function validateRpcCarrierSecret(secret: unknown, label: string): Uint8Array;
+
+// @public
+export function verifyRpcCarrierEnvelope(value: unknown, secret: string | Uint8Array, binding: RpcCarrierBinding): Carrier | undefined;
+
+// @public
+export function withTenant<T>(tenant: string | undefined, fn: () => T, options?: WithTenantOptions): T;
+
+// @public
+export interface WithTenantOptions {
+    readonly attribute?: string;
+    readonly telemetry?: Telemetry;
 }
 
 // (No @packageDocumentation comment for this package)

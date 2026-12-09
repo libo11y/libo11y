@@ -6,10 +6,11 @@
  * isolated: a flush waits only for what it exports itself, never for another invocation's exports.
  */
 import type { Platform } from "@libo11y/core";
-import { setLogProcessorFactory } from "@libo11y/core/internal";
+import { setFlushScope, setLogProcessorFactory } from "@libo11y/core/internal";
 import { createContextManager } from "./context.ts";
 import { otelEnv } from "./env.ts";
 import { buildExporters, type WorkersExporterOptions } from "./exporters.ts";
+import { activeFlushContext, withFlushContext } from "./flush.ts";
 import { IsolatedBatchLogRecordProcessor } from "./log-processor.ts";
 import { detectWorkersResource } from "./resource.ts";
 
@@ -35,6 +36,13 @@ export interface WorkersPlatformOptions {
   readonly env?: Readonly<Record<string, unknown>>;
   /** Where and how to export. Each field beats its OTEL_EXPORTER_OTLP_* variable. */
   readonly exporter?: WorkersExporterOptions;
+  /**
+   * Additional OTLP exporters for dual-export rollouts. Each exporter receives spans, logs, and
+   * metrics independently with its own endpoint/fetch binding, headers, compression, timeout,
+   * protocol, and metric temporality preference (without inheriting primary OTEL_EXPORTER_OTLP_*
+   * env variables). Failure of one exporter never blocks or drops another.
+   */
+  readonly additionalExporters?: readonly WorkersExporterOptions[];
   /**
    * The least time between two metric exports of one isolate, in milliseconds. Traces and logs
    * export on every flush; metrics export when changed (or on any DELTA data point) once this
@@ -62,7 +70,12 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     detectResource: (hermetic) => detectWorkersResource(hermetic, env),
     contextManager: createContextManager,
     buildExporters: (req) =>
-      buildExporters(req, { env, exporter: opts.exporter, metricsFlushIntervalMillis }),
+      buildExporters(req, {
+        env,
+        exporter: opts.exporter,
+        additionalExporters: opts.additionalExporters,
+        metricsFlushIntervalMillis,
+      }),
     writeConsoleLine: (line) => log(line),
     writeDiagnosticLine: (line) => warn(line),
     sha1: async (data) =>
@@ -76,5 +89,12 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     platform,
     (exporter, batch) => new IsolatedBatchLogRecordProcessor({ exporter, ...batch }),
   );
+  setFlushScope(platform, (timeoutMillis, fn) => {
+    const existing = activeFlushContext();
+    const candidateDeadline = Date.now() + timeoutMillis;
+    const deadlineAt =
+      existing !== undefined ? Math.min(existing.deadlineAt, candidateDeadline) : candidateDeadline;
+    return withFlushContext({ forceMetrics: existing?.forceMetrics ?? false, deadlineAt }, fn);
+  });
   return platform;
 }

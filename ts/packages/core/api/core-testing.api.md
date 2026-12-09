@@ -83,6 +83,9 @@ export interface ExporterRequest {
 
 // @public
 export interface ExporterSet {
+    readonly additionalLogExporters?: readonly LogRecordExporter[];
+    readonly additionalMetricReaders?: readonly IMetricReader[];
+    readonly additionalSpanExporters?: readonly SpanExporter[];
     // (undocumented)
     readonly logExporter?: LogRecordExporter;
     // (undocumented)
@@ -205,6 +208,7 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
+    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }

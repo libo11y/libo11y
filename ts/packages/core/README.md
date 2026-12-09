@@ -91,30 +91,31 @@ allowed values. An option that is `undefined` or `null` is not given and
 takes its default. The `OTEL_*` variables are not checked this way. Each
 keeps its own rule.
 
-| Option                                              | Effect                                                                                                                           |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                        |
-| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                              |
-| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                          |
-| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                  |
-| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it     |
-| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string     |
-| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                      |
-| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                     |
-| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                               |
-| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                              |
-| `logExport`                                         | export logs over OTLP. Default `true`                                                                                            |
-| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                      |
-| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it       |
-| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                               |
-| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                   |
-| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                      |
-| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                           |
-| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                      |
-| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span   |
-| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                 |
-| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                        |
-| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`) |
+| Option                                              | Effect                                                                                                                                                                                     |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                                                                                  |
+| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                                                                                        |
+| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                                                                                    |
+| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                                                                            |
+| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it                                                               |
+| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string                                                               |
+| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                                                                                |
+| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                                                                               |
+| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                                                                                         |
+| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                                                                                        |
+| `logExport`                                         | export logs over OTLP. Default `true`                                                                                                                                                      |
+| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                                                                                |
+| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it                                                                 |
+| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                                                                                         |
+| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                                                                             |
+| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                                                                                |
+| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                                                                                     |
+| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                                                                                |
+| `tenantAttribute`                                   | optional baggage-safe attribute key (for example `"acme.tenant"`). Inside `withTenant`, stamped on every span, log record and synchronous metric data point and propagated via W3C baggage |
+| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span                                                             |
+| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                                                                           |
+| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                                                                                  |
+| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`)                                                           |
 
 An injected `logProcessor` is a leg beside the log exporter. It does not
 change where records are exported, and it runs with `logExport: false` and
@@ -181,7 +182,7 @@ carries one schema URL, `SCHEMA_URL` from `@libo11y/spec`.
 | `resource`                                          | the composed, classified resource                                                           |
 | `effectiveConfig()`                                 | the resolved configuration on one line, as the canary reports it                            |
 | `event(name, attrs?, ctx?)`                         | emits a named event at info under a forced context                                          |
-| `forceFlush(opts?)`                                 | exports everything buffered, signal by signal                                               |
+| `forceFlush(opts?)`                                 | exports everything buffered across logs, metrics and traces concurrently                    |
 | `shutdown(opts?)`                                   | stops every signal. Every call returns the first call's promise                             |
 
 `shutdown` stops logs, metrics and traces concurrently under one deadline,
@@ -222,12 +223,14 @@ injected `metricReader`, `spanProcessor` or `logProcessor` owns its
 exporter, so core reports only what its `shutdown` or `forceFlush` rejects
 with.
 
-`forceFlush` flushes logs, then metrics, then traces. For each signal it
-exports what is buffered and also waits for the exports that were already
-in flight when that signal's turn came, such as a batch the timer had just
-sent. It does not wait for an export that starts later, so flushes that
-overlap do not hold each other back. An export that fails at any point
-while the flush runs is in its report, whichever signal was flushing then.
+`forceFlush` flushes logs, metrics, and traces concurrently under one deadline
+so a hanging or retrying exporter on one signal cannot spend another signal's
+budget. For each signal it exports what is buffered and also waits for the
+exports that were already in flight when the flush began, such as a batch the
+timer had just sent. It does not wait for an export that starts later, so
+flushes that overlap do not hold each other back. An export that fails at any
+point while the flush runs is in its report, reported in deterministic
+`[logs, metrics, traces]` order.
 
 A `forceFlush` that overlaps another still resolves only when what its
 caller emitted before the call has been exported. Upstream's batch log

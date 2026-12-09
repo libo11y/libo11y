@@ -11,6 +11,101 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+Adds tenant routing (`tenantAttribute`, `withTenant`), public-edge baggage
+stripping, delta metrics without isolate identity, and Workers dual export.
+
+### Added
+
+- `@libo11y/core`, `@libo11y/core/edge`, `@libo11y/server`, `@libo11y/workers`:
+  generic tenant routing via `TelemetryOptions.tenantAttribute`,
+  `withTenant(tenant, fn, options?)`, and `currentTenant(options?)`. Inside a
+  tenant context, the configured attribute is stamped automatically onto every
+  span, log record (both `telemetry.logger` and direct `LoggerProvider`
+  bridges), and synchronous metric data point (including
+  `http.client.request.duration` and internal-hop `http.server.request.duration`;
+  on public Workers `http.server.request.duration` carries no tenant because
+  `withTenant` runs inside the handler after authentication), and propagated as
+  W3C baggage on outgoing fetch, service binding, Durable Object, and detached
+  `Carrier` handoffs. Work started with no tenant carries no attribute.
+- `@libo11y/core`, `@libo11y/core/edge`, `@libo11y/workers`: public edge
+  stripping (`stripBaggageHeader`, `stripTenantBaggage`,
+  `stripTenantFromContext`, `TrustBoundary`, and `WorkersTrustBoundary`). Both
+  `instrumentServe` (when `tenantAttribute` is configured) and `@libo11y/workers`
+  `instrument()` (including with `serve: false`) default `trustBoundary` to
+  `"public"`, stripping inbound tenant baggage from both `Request.headers` and
+  the extracted context while preserving unrelated baggage entries.
+  `instrument()` invokes a `(request, env, ctx)` classifier once per request
+  and passes the resolved boundary down to `instrumentServe`.
+- `@libo11y/core/edge`, `@libo11y/workers`, `@libo11y/effect`: opt-in
+  HMAC-SHA256-authenticated RPC carrier propagation across Durable Object RPC
+  calls (`traceDurableObjectStub` <-> `traceDurableObjectMethod(s)`) and
+  Cloudflare Workers Service Binding RPC calls (`traceServiceBinding` <->
+  `traceRpcMethod(s)`). Both `propagateRpcContext` and `acceptRpcCarrier`
+  default to `false` (leaving RPC arguments byte-identical to `0.9.0`). Roll
+  out callees with `acceptRpcCarrier: true` and a shared `rpcCarrierSecret`
+  (at least 32 UTF-8 bytes from `env`) before enabling `propagateRpcContext:
+  true` on callers; envelopes are bound to `(target, method)`, unsigned,
+  cross-method replayed, or forged envelopes are ignored with arguments
+  untouched, and non-RPC methods (`fetch`, `connect`, `queue`, `scheduled`,
+  `tail`, `email`, `alarm`, `dup`, `dispose`) never receive an envelope. In
+  `@libo11y/effect`, the opt-in stub returns an Effect (and dual Stream) for
+  every call (awaiting Effect, Stream, or Promise/thenable results) and
+  captures the carrier inside the stub's `CLIENT` span.
+- `@libo11y/workers`: `WorkersExporterOptions.temporalityPreference`
+  (`"cumulative" | "delta" | "lowmemory"`, beating
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`),
+  `WorkersExporterOptions.stripIsolateIdentity`,
+  `WorkersExporterOptions.protocol`, and `WorkersExporterOptions.name`. Setting
+  `temporalityPreference: "delta"` explicitly (or `stripIsolateIdentity: true`
+  with delta temporality) omits per-isolate identity (`service.instance.id`,
+  `faas.instance`, `isolate.id`, and `*.isolate.id`) from metric resources and
+  exports every instrument (including `UpDownCounter` and
+  `ObservableUpDownCounter`) with `DELTA` temporality while spans and logs keep
+  `service.instance.id`; setting only
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
+  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
+  as `CUMULATIVE`). In isolate-stripped delta mode, `UpDownCounter` suits
+  running totals but drifts for level-style values (a dead isolate's last level
+  stays in the sum) and a lost delta batch skews totals permanently; use
+  `Gauge` for level-style values.
+- `@libo11y/workers`: dual export via `WorkersOptions.additionalExporters`.
+  Each additional exporter runs independently with its own endpoint, `fetch`
+  binding, headers, compression, timeout, protocol, and metric temporality (for
+  example cumulative to a legacy path and delta to a tenanted gateway) without
+  inheriting primary `OTEL_EXPORTER_OTLP_*` env variables. Logs, traces, and
+  metrics flush concurrently with isolated per-exporter deadline shares and
+  settling processors/readers so a hanging or retrying additional exporter
+  never blocks, starves, or drops the primary exporter.
+- `@libo11y/workers`: `METRIC_EXPORT_FAILURES` (`"o11y.export.failures"`)
+  self-metric counter incremented on `ROOT_CONTEXT` (no tenant attribute) with
+  `o11y.signal`, `o11y.exporter`, and `error.type` when an OTLP export fails
+  finally after bounded retries are exhausted.
+- `@libo11y/effect`: `withTenant` (supporting pipeable, data-first, and
+  tenant-first call forms) and `currentTenant` for tenant context propagation
+  across async Effect boundaries, forked child fibers, `captureContext`,
+  `withLinkedContext` (dropping the tenant entry when multiple `Carrier`s
+  disagree so batch consumers set the tenant per message),
+  `traceDurableObjectStub`/`traceDurableObjectMethods`, and `httpClientLayer`.
+
+### Changed
+
+- `@libo11y/core`: `forceFlush` now flushes logs, metrics, and traces
+  concurrently under its deadline (matching `shutdown`) and settles multiple
+  metric readers independently, reporting failures in deterministic
+  `[logs, metrics, traces]` order.
+- `@libo11y/core/edge`: `instrumentServe` and `instrumentFetch` now record
+  `http.server.request.duration` and `http.client.request.duration` under the
+  request's full span context rather than `ROOT_CONTEXT` so tenant baggage
+  stamps HTTP duration metrics alongside exemplars.
+- `@libo11y/effect`: push `Metric.gauge` series now bridge via synchronous
+  OpenTelemetry `Gauge` instruments (keeping pull-only `Metric.registerUnsafe`
+  gauges on `ObservableGauge`) so gauge updates inside `withTenant` carry the
+  active tenant attribute and exemplars. In `delta` temporality mode, an
+  un-updated synchronous gauge is not exported during an interval in which it
+  was not updated.
+
 ## [0.9.0] - 2026-12-06
 
 Adds spec 1.5.0, detached context propagation in `@libo11y/core`, the
@@ -1433,7 +1528,8 @@ sensitivity policy and HTTP instrumentation.
   protobuf. `decodeOtlpProtobuf` and `normalizeOtlp` decode and compare
   bodies directly.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...HEAD
+[0.10.0]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...ts/v0.10.0
 [0.9.0]: https://github.com/libo11y/libo11y/compare/ts/v0.8.0...ts/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/ts/v0.7.0...ts/v0.8.0
 [0.7.0]: https://github.com/libo11y/libo11y/compare/ts/v0.6.0...ts/v0.7.0

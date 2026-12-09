@@ -91,3 +91,61 @@ export function redactingSpanProcessor(inner: SpanProcessor, policy: Sensitivity
   }
   return processor;
 }
+
+/**
+ * Fans span lifecycle calls out to multiple independent SpanProcessors, awaiting every sibling
+ * via Promise.allSettled on forceFlush and shutdown so a fast failure on one exporter never
+ * short-circuits or drops a slower sibling exporter.
+ */
+export class SettlingMultiSpanProcessor implements SpanProcessor {
+  private readonly processors: readonly SpanProcessor[];
+
+  constructor(processors: readonly SpanProcessor[]) {
+    this.processors = processors;
+  }
+
+  onStart(span: Span, parentContext: Context): void {
+    for (const p of this.processors) {
+      try {
+        p.onStart(span, parentContext);
+      } catch {
+        // Isolate processor failures from sibling exporters.
+      }
+    }
+  }
+
+  onEnding(span: Span): void {
+    for (const p of this.processors) {
+      if (p.onEnding === undefined) continue;
+      try {
+        p.onEnding(span);
+      } catch {
+        // Isolate processor failures from sibling exporters.
+      }
+    }
+  }
+
+  onEnd(span: ReadableSpan): void {
+    for (const p of this.processors) {
+      try {
+        p.onEnd(span);
+      } catch {
+        // Isolate processor failures from sibling exporters.
+      }
+    }
+  }
+
+  async forceFlush(): Promise<void> {
+    const results = await Promise.allSettled(this.processors.map((p) => p.forceFlush()));
+    for (const r of results) {
+      if (r.status === "rejected") throw r.reason;
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    const results = await Promise.allSettled(this.processors.map((p) => p.shutdown()));
+    for (const r of results) {
+      if (r.status === "rejected") throw r.reason;
+    }
+  }
+}

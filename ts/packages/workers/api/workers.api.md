@@ -11,6 +11,7 @@ import { batchQueueMessages } from '@libo11y/core/edge';
 import { BatchQueueMessagesOptions } from '@libo11y/core/edge';
 import { Carrier } from '@libo11y/core';
 import { ContextManager } from '@opentelemetry/api';
+import { currentTenant } from '@libo11y/core';
 import { DEFAULT_CARRIER_FIELD } from '@libo11y/core/edge';
 import { DEFAULT_QUEUE_BATCH_MAX_BYTES } from '@libo11y/core/edge';
 import { DEFAULT_QUEUE_MESSAGE_MAX_BYTES } from '@libo11y/core/edge';
@@ -29,8 +30,14 @@ import { ServeOptions } from '@libo11y/core/edge';
 import { setRoute } from '@libo11y/core/edge';
 import { SignalReport } from '@libo11y/core';
 import { Span } from '@opentelemetry/api';
+import { stripBaggageHeader } from '@libo11y/core';
+import { stripTenantBaggage } from '@libo11y/core/edge';
+import { stripTenantFromContext } from '@libo11y/core';
 import { Telemetry } from '@libo11y/core';
 import { TelemetryOptions } from '@libo11y/core';
+import { TrustBoundary } from '@libo11y/core/edge';
+import { withTenant } from '@libo11y/core';
+import { WithTenantOptions } from '@libo11y/core';
 
 export { attachQueueCarrier }
 
@@ -53,6 +60,8 @@ export function createRumProxy(options: RumProxyOptions): (request: Request) => 
 
 // @public
 export function createTelemetry(options?: WorkersOptions): Promise<Telemetry>;
+
+export { currentTenant }
 
 export { DEFAULT_CARRIER_FIELD }
 
@@ -92,6 +101,7 @@ export interface InstrumentOptions<Env> {
     readonly options?: (env: Env) => WorkersOptions;
     readonly serve?: Omit<ServeOptions, "telemetry"> | false;
     readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
+    readonly trustBoundary?: WorkersTrustBoundary<Env>;
 }
 
 export { instrumentServe }
@@ -102,6 +112,12 @@ export function isRumProxyPath(pathname: string, prefix?: string): boolean;
 export { LifecycleOptions }
 
 export { Logger }
+
+// @public
+export const METRIC_EXPORT_FAILURES = "o11y.export.failures";
+
+// @public
+export type MetricsTemporalityPreference = "cumulative" | "delta" | "lowmemory";
 
 export { O11yError }
 
@@ -137,6 +153,12 @@ export function setup(options?: WorkersOptions): Promise<Telemetry>;
 
 export { SignalReport }
 
+export { stripBaggageHeader }
+
+export { stripTenantBaggage }
+
+export { stripTenantFromContext }
+
 export { Telemetry }
 
 export { TelemetryOptions }
@@ -153,13 +175,13 @@ export interface TraceAlarmOptions extends TraceSpanOptions {
 export function traceDurableObjectCall<R>(className: string, method: string, fn: (span: Span) => R, options?: TraceSpanOptions): R;
 
 // @public
-export function traceDurableObjectMethod<This, Args extends unknown[], R>(className: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceSpanOptions): (this: This, ...args: Args) => R;
+export function traceDurableObjectMethod<This, Args extends unknown[], R>(className: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceRpcMethodOptions): (this: This, ...args: Args) => R;
 
 // @public
-export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceSpanOptions): T;
+export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceRpcMethodOptions): T;
 
 // @public
-export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceSpanOptions): T;
+export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceStubOptions): T;
 
 // @public
 export function traceQueueBatch<R>(batch: WorkerMessageBatch | string, fn: (span: Span) => R, options?: TraceQueueBatchOptions): R;
@@ -172,6 +194,18 @@ export interface TraceQueueBatchOptions extends TraceSpanOptions {
 }
 
 // @public
+export function traceRpcMethod<This, Args extends unknown[], R>(serviceName: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceRpcMethodOptions): (this: This, ...args: Args) => R;
+
+// @public
+export interface TraceRpcMethodOptions extends TraceSpanOptions {
+    readonly acceptRpcCarrier?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+// @public
+export function traceRpcMethods<T extends object>(serviceName: string, methods: T, options?: TraceRpcMethodOptions): T;
+
+// @public
 export function traceScheduled<R>(cron: string | WorkerScheduledController, fn: (span: Span) => R, options?: TraceScheduledOptions): R;
 
 // @public
@@ -181,6 +215,9 @@ export interface TraceScheduledOptions extends TraceSpanOptions {
 }
 
 // @public
+export function traceServiceBinding<T extends object>(serviceName: string, binding: T, options?: TraceStubOptions): T;
+
+// @public
 export interface TraceSpanOptions {
     readonly attributes?: Attributes;
     readonly links?: readonly Link[];
@@ -188,12 +225,24 @@ export interface TraceSpanOptions {
 }
 
 // @public
-export const VERSION = "0.9.0";
+export interface TraceStubOptions extends TraceSpanOptions {
+    readonly propagateRpcContext?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+export { TrustBoundary }
+
+// @public
+export const VERSION = "0.10.0";
 
 // @public
 export interface WaitUntil {
     waitUntil(promise: Promise<unknown>): void;
 }
+
+export { withTenant }
+
+export { WithTenantOptions }
 
 // @public
 export interface WorkerHandler<Env> {
@@ -222,6 +271,10 @@ export interface WorkersExporterOptions {
     readonly headers?: Readonly<Record<string, string>>;
     readonly logsEndpoint?: string;
     readonly metricsEndpoint?: string;
+    readonly name?: string;
+    readonly protocol?: "http/protobuf" | "http/json";
+    readonly stripIsolateIdentity?: boolean;
+    readonly temporalityPreference?: MetricsTemporalityPreference;
     readonly timeoutMillis?: number;
     readonly tracesEndpoint?: string;
 }
@@ -243,10 +296,14 @@ export function workersPlatform(opts?: WorkersPlatformOptions): Platform;
 
 // @public
 export interface WorkersPlatformOptions {
+    readonly additionalExporters?: readonly WorkersExporterOptions[];
     readonly env?: Readonly<Record<string, unknown>>;
     readonly exporter?: WorkersExporterOptions;
     readonly metricsFlushIntervalMillis?: number;
 }
+
+// @public
+export type WorkersTrustBoundary<Env = unknown> = "public" | "internal" | ((request: Request, env: Env, ctx: WaitUntil) => "public" | "internal");
 
 // (No @packageDocumentation comment for this package)
 

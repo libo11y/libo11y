@@ -30,7 +30,10 @@ import {
   readBoundedResponseBytes,
   resolveOtlpSignalConfig,
   retryOtlpSend,
+  selfMeterProviderFor,
+  stripResourceAttributes,
 } from "@libo11y/core/internal";
+import { type Counter, ROOT_CONTEXT, ValueType } from "@opentelemetry/api";
 import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
 import {
   type ISerializer,
@@ -55,12 +58,24 @@ import { ConsoleSpanExporter, type ReadableSpan, type SpanExporter } from "@open
 import type { OtelEnv } from "./env.ts";
 import { activeFlushContext } from "./flush.ts";
 import { FlushMetricReader } from "./metric-reader.ts";
+import { VERSION } from "./version.ts";
+
+/** Self-metric counter incremented when an OTLP export fails finally after retries are exhausted. */
+export const METRIC_EXPORT_FAILURES = "o11y.export.failures";
+
+/** Metrics aggregation temporality preference for a Workers OTLP exporter. */
+export type MetricsTemporalityPreference = "cumulative" | "delta" | "lowmemory";
 
 /** A fetch function: the global fetch, or a binding's, such as `(req) => env.OTLP.fetch(req)`. */
 export type WorkersFetch = (request: Request) => Promise<Response>;
 
-/** Where and how the exporters send. Each field beats its OTEL_EXPORTER_OTLP_* variable. */
+/** Where and how an exporter sends. On the primary exporter, each field beats its OTEL_EXPORTER_OTLP_* variable. */
 export interface WorkersExporterOptions {
+  /**
+   * Optional bounded name identifying this exporter in diagnostics and the `o11y.exporter`
+   * attribute of `o11y.export.failures` (defaults to `"primary"` or `"additional-<index>"`).
+   */
+  readonly name?: string;
   /**
    * The base URL, as OTEL_EXPORTER_OTLP_ENDPOINT: each signal posts to it with v1/traces, v1/metrics
    * or v1/logs appended. Default http://localhost:4318.
@@ -83,12 +98,39 @@ export interface WorkersExporterOptions {
   readonly compression?: "gzip" | "none";
   /** The deadline of one export in milliseconds. Default OTEL_EXPORTER_OTLP_TIMEOUT, else 10000. */
   readonly timeoutMillis?: number;
+  /**
+   * OTLP wire protocol for this exporter (`"http/protobuf"` or `"http/json"`). Defaults to the
+   * signal's resolved protocol.
+   */
+  readonly protocol?: "http/protobuf" | "http/json";
+  /**
+   * Metrics aggregation temporality preference (`"cumulative"`, `"delta"`, or `"lowmemory"`).
+   * Beats OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE. Setting
+   * `temporalityPreference: "delta"` explicitly defaults `stripIsolateIdentity` to `true`
+   * (omitting `service.instance.id`, `faas.instance`, and `*.isolate.id` from metric resources and
+   * exporting all instruments, including UpDownCounters, with DELTA temporality). Setting only
+   * `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OTel spec-compliant behavior
+   * (CUMULATIVE UpDownCounters and `service.instance.id` preserved) unless
+   * `stripIsolateIdentity: true` is also set. Default `"cumulative"`.
+   */
+  readonly temporalityPreference?: MetricsTemporalityPreference;
+  /**
+   * Omit per-isolate identity (`service.instance.id`, `faas.instance`, `isolate.id`, `*.isolate.id`)
+   * from metric resources and export every instrument (including UpDownCounters) with DELTA
+   * temporality so series from different isolates cannot collide. Defaults to `true` when
+   * `temporalityPreference: "delta"` is set explicitly in code, and `false` otherwise (keeping
+   * env-only `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` spec-compliant). Only valid
+   * with delta temporality.
+   */
+  readonly stripIsolateIdentity?: boolean;
 }
 
 /** The options buildExporters takes beside core's request. */
 export interface WorkersExportConfig {
   readonly env: OtelEnv;
   readonly exporter?: WorkersExporterOptions | undefined;
+  /** Additional exporters receiving every signal independently, each with its own endpoint/fetch/temporality. */
+  readonly additionalExporters?: readonly WorkersExporterOptions[] | undefined;
   /** The least time between two metric exports of one isolate, in milliseconds. */
   readonly metricsFlushIntervalMillis: number;
 }
@@ -106,6 +148,91 @@ export interface SignalExport {
 const DEFAULT_ENDPOINT = "http://localhost:4318";
 const PROTOBUF = "application/x-protobuf";
 const JSON_TYPE = "application/json";
+const WORKERS_SCOPE = "@libo11y/workers";
+const VALID_TEMPORALITIES: readonly string[] = ["cumulative", "delta", "lowmemory"];
+const VALID_PROTOCOLS: readonly string[] = ["http/protobuf", "http/json"];
+const ISOLATE_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+  "service.instance.id",
+  "faas.instance",
+  "isolate.id",
+]);
+
+function isIsolateIdentityKey(key: string): boolean {
+  return ISOLATE_IDENTITY_KEYS.has(key) || key.endsWith(".isolate.id");
+}
+
+const strippedMetricResources = new WeakMap<ResourceMetrics["resource"], ResourceMetrics["resource"]>();
+
+function stripIsolateIdentity(metrics: ResourceMetrics): ResourceMetrics {
+  const original = metrics.resource;
+  let stripped = strippedMetricResources.get(original);
+  if (stripped === undefined) {
+    stripped = stripResourceAttributes(original, isIsolateIdentityKey);
+    strippedMetricResources.set(original, stripped);
+  }
+  return stripped === original ? metrics : { ...metrics, resource: stripped };
+}
+
+function validateExporterOptions(options: WorkersExporterOptions | undefined, label: string): void {
+  if (options === undefined) return;
+  const pref: unknown = options.temporalityPreference;
+  if (pref !== undefined && pref !== null && !VALID_TEMPORALITIES.includes(pref as string)) {
+    throw new O11yError(
+      "INVALID_OPTION",
+      `o11y: invalid ${label}.temporalityPreference ${JSON.stringify(pref)}; must be one of ${VALID_TEMPORALITIES.join(", ")}`,
+    );
+  }
+  const proto: unknown = options.protocol;
+  if (proto !== undefined && proto !== null && !VALID_PROTOCOLS.includes(proto as string)) {
+    throw new O11yError(
+      "UNSUPPORTED_PROTOCOL",
+      `o11y: unsupported OTLP protocol ${JSON.stringify(proto)} on ${label}; must be http/protobuf or http/json`,
+    );
+  }
+  const strip: unknown = options.stripIsolateIdentity;
+  if (strip !== undefined && typeof strip !== "boolean") {
+    throw new O11yError(
+      "INVALID_OPTION",
+      `o11y: invalid ${label}.stripIsolateIdentity ${JSON.stringify(strip)}; must be a boolean`,
+    );
+  }
+}
+
+function exportFailureErrorType(err: unknown): string {
+  if (err instanceof OtlpHttpError) return String(err.status);
+  if (err instanceof Error && err.name !== "") return err.name;
+  return "_OTHER";
+}
+
+function createFailureRecorder(
+  req: ExporterRequest,
+): (signal: OtlpSignal, exporterName: string, err: unknown) => void {
+  let counter: Counter | undefined;
+  return (signal, exporterName, err) => {
+    try {
+      if (counter === undefined) {
+        const provider = selfMeterProviderFor(req.exemplars);
+        if (provider === undefined) return;
+        counter = provider.getMeter(WORKERS_SCOPE, VERSION).createCounter(METRIC_EXPORT_FAILURES, {
+          unit: "{failure}",
+          description: "Final telemetry export failures after retries are exhausted.",
+          valueType: ValueType.INT,
+        });
+      }
+      counter.add(
+        1,
+        {
+          "o11y.signal": signal,
+          "o11y.exporter": exporterName,
+          "error.type": exportFailureErrorType(err),
+        },
+        ROOT_CONTEXT,
+      );
+    } catch {
+      // Self-metric recording must never throw into export callbacks.
+    }
+  };
+}
 
 const WORKERS_ENV_PROFILE: OtlpEnvProfile = {
   envKeys: "full",
@@ -239,6 +366,8 @@ export class FetchOtlpExporter<Internal> {
   private readonly contentType: string;
   private readonly serializer: ISerializer<Internal, unknown>;
   private readonly timers: RetryTimers;
+  private readonly onFinalFailure: ((err: unknown) => void) | undefined;
+  private readonly isAdditional: boolean;
   private readonly inFlight = new Set<AbortController>();
   private stopped = false;
 
@@ -248,12 +377,25 @@ export class FetchOtlpExporter<Internal> {
     serializer: ISerializer<Internal, unknown>,
     signal: OtlpSignal = "traces",
     timers?: RetryTimers,
+    onFinalFailure?: (err: unknown) => void,
+    isAdditional = false,
   ) {
     this.signal = signal;
     this.settings = settings;
     this.contentType = contentType;
     this.serializer = serializer;
     this.timers = timers ?? DEFAULT_RETRY_TIMERS;
+    this.onFinalFailure = onFinalFailure;
+    this.isAdditional = isAdditional;
+  }
+
+  private recordFailure(err: unknown): void {
+    if (this.stopped) return;
+    try {
+      this.onFinalFailure?.(err);
+    } catch {
+      // Failure reporting never throws.
+    }
   }
 
   export(items: Internal, resultCallback: (result: ExportResult) => void): void {
@@ -265,16 +407,22 @@ export class FetchOtlpExporter<Internal> {
     try {
       body = this.serializer.serializeRequest(items);
     } catch (err) {
+      this.recordFailure(err);
       resultCallback(failed(err));
       return;
     }
     if (body === undefined) {
-      resultCallback(failed(new Error("o11y: the batch could not be serialized")));
+      const err = new Error("o11y: the batch could not be serialized");
+      this.recordFailure(err);
+      resultCallback(failed(err));
       return;
     }
     this.send(body).then(
       () => resultCallback({ code: ExportResultCode.SUCCESS }),
-      (err: unknown) => resultCallback(failed(err)),
+      (err: unknown) => {
+        this.recordFailure(err);
+        resultCallback(failed(err));
+      },
     );
   }
 
@@ -285,7 +433,16 @@ export class FetchOtlpExporter<Internal> {
     const flushCtx = activeFlushContext();
     const remainingFlush =
       flushCtx !== undefined ? Math.max(0, flushCtx.deadlineAt - startedAt) : Number.POSITIVE_INFINITY;
-    const initialBudget = Math.min(timeoutMillis, remainingFlush);
+    // Additional exporters get their own bounded share slightly inside the flush deadline so a
+    // hanging additional exporter aborts and records its failure metric cleanly before the outer
+    // flush deadline fires, without ever consuming the primary exporter's concurrent share.
+    const flushShare =
+      this.isAdditional && Number.isFinite(remainingFlush) && remainingFlush > 0
+        ? remainingFlush > 80
+          ? remainingFlush - 40
+          : Math.max(1, Math.floor(remainingFlush * 0.8))
+        : remainingFlush;
+    const initialBudget = Math.min(timeoutMillis, flushShare);
     if (initialBudget <= 0) {
       throw new OtlpTimeoutError("o11y: the export did not finish before its deadline");
     }
@@ -466,23 +623,40 @@ export class FetchOtlpExporter<Internal> {
 
 /**
  * The OTLP metric exporter: CUMULATIVE temporality, which Prometheus' OTLP receiver requires,
- * unless OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE says delta or lowmemory.
+ * unless temporalityPreference or OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE says delta
+ * or lowmemory. In delta mode, metric resources omit per-isolate identity (service.instance.id,
+ * faas.instance, *.isolate.id) while spans and logs keep it.
  */
 class FetchOtlpMetricExporter extends FetchOtlpExporter<ResourceMetrics> implements PushMetricExporter {
   private readonly preference: OtlpTemporalityPreference;
+  private readonly stripIdentity: boolean;
 
   constructor(
     settings: SignalExport,
     contentType: string,
     serializer: ISerializer<ResourceMetrics, unknown>,
     preference: OtlpTemporalityPreference,
+    stripIdentity: boolean,
+    onFinalFailure?: (err: unknown) => void,
+    isAdditional = false,
   ) {
-    super(settings, contentType, serializer, "metrics");
+    super(settings, contentType, serializer, "metrics", undefined, onFinalFailure, isAdditional);
     this.preference = preference;
+    this.stripIdentity = stripIdentity;
+  }
+
+  override export(items: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
+    super.export(this.stripIdentity ? stripIsolateIdentity(items) : items, resultCallback);
   }
 
   selectAggregationTemporality(instrumentType: InstrumentType): AggregationTemporality {
     if (this.preference === "cumulative") return AggregationTemporality.CUMULATIVE;
+    // When isolate identity is stripped in delta mode, every instrument (including UpDownCounter /
+    // ObservableUpDownCounter) exports DELTA temporality so series from different isolates can
+    // never collide without service.instance.id.
+    if (this.preference === "delta" && this.stripIdentity) return AggregationTemporality.DELTA;
+    // OTel spec table for OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta / lowmemory:
+    // UpDownCounters stay CUMULATIVE (and service.instance.id is preserved on metric resources).
     switch (instrumentType) {
       case InstrumentType.COUNTER:
       case InstrumentType.OBSERVABLE_COUNTER:
@@ -512,69 +686,227 @@ function build<T>(kind: ExporterKind, fn: () => T): T {
   }
 }
 
-function spanExporter(req: ExporterRequest, config: WorkersExportConfig): SpanExporter | undefined {
-  const { traces, protocol } = req.config;
-  if (traces === "console") return new ConsoleSpanExporter();
-  if (traces !== "otlp") return undefined;
+function exporterNameOf(options: WorkersExporterOptions | undefined, fallback: string): string {
+  const trimmed = options?.name?.trim();
+  return trimmed !== undefined && trimmed !== "" ? trimmed : fallback;
+}
+
+function resolveExporterSettings(
+  signal: OtlpSignal,
+  options: WorkersExporterOptions | undefined,
+  env: OtelEnv,
+  inheritEnv: boolean,
+): SignalExport {
+  return resolveSignalExport(
+    signal,
+    inheritEnv ? options : ({ ...options, hermetic: true } as WorkersExporterOptions),
+    inheritEnv ? env : {},
+  );
+}
+
+function buildOtlpSpanExporter(
+  req: ExporterRequest,
+  options: WorkersExporterOptions | undefined,
+  env: OtelEnv,
+  inheritEnv: boolean,
+  name: string,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): SpanExporter {
   return build("span exporter", () => {
-    const json = protocol.traces === "http/json";
+    const protocol = options?.protocol ?? req.config.protocol.traces;
+    const json = protocol === "http/json";
     return new FetchOtlpExporter<ReadableSpan[]>(
-      resolveSignalExport("traces", config.exporter, config.env),
+      resolveExporterSettings("traces", options, env, inheritEnv),
       json ? JSON_TYPE : PROTOBUF,
       json ? JsonTraceSerializer : ProtobufTraceSerializer,
       "traces",
+      undefined,
+      (err) => recordFailure("traces", name, err),
+      !inheritEnv,
     );
   });
 }
 
-function logExporter(req: ExporterRequest, config: WorkersExportConfig): LogRecordExporter | undefined {
-  const { logs, protocol } = req.config;
-  if (logs === "console") return new ConsoleLogRecordExporter();
-  if (logs !== "otlp") return undefined;
+function buildOtlpLogExporter(
+  req: ExporterRequest,
+  options: WorkersExporterOptions | undefined,
+  env: OtelEnv,
+  inheritEnv: boolean,
+  name: string,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): LogRecordExporter {
   return build("log exporter", () => {
-    const json = protocol.logs === "http/json";
+    const protocol = options?.protocol ?? req.config.protocol.logs;
+    const json = protocol === "http/json";
     return new FetchOtlpExporter<ReadableLogRecord[]>(
-      resolveSignalExport("logs", config.exporter, config.env),
+      resolveExporterSettings("logs", options, env, inheritEnv),
       json ? JSON_TYPE : PROTOBUF,
       json ? JsonLogsSerializer : ProtobufLogsSerializer,
       "logs",
+      undefined,
+      (err) => recordFailure("logs", name, err),
+      !inheritEnv,
     );
   });
 }
 
-function metricReader(req: ExporterRequest, config: WorkersExportConfig): FlushMetricReader | undefined {
-  const { metrics, protocol, metricExport } = req.config;
-  if (metrics !== "otlp" && metrics !== "console") return undefined;
+function buildOtlpMetricReader(
+  req: ExporterRequest,
+  options: WorkersExporterOptions | undefined,
+  env: OtelEnv,
+  inheritEnv: boolean,
+  metricsFlushIntervalMillis: number,
+  name: string,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): FlushMetricReader {
   return build("metric reader", () => {
-    const json = protocol.metrics === "http/json";
-    const resolved =
-      metrics === "otlp" ? resolveSignalExport("metrics", config.exporter, config.env) : undefined;
-    const inner: PushMetricExporter =
-      metrics === "console"
-        ? new ConsoleMetricExporter({ temporalitySelector: () => AggregationTemporality.CUMULATIVE })
-        : new FetchOtlpMetricExporter(
-            resolved as SignalExport,
-            json ? JSON_TYPE : PROTOBUF,
-            json ? OtlpJsonMetricsSerializer : OtlpProtobufMetricsSerializer,
-            resolved?.temporalityPreference ?? "cumulative",
-          );
+    const protocol = options?.protocol ?? req.config.protocol.metrics;
+    const json = protocol === "http/json";
+    const resolved = resolveExporterSettings("metrics", options, env, inheritEnv);
+    const preference = resolved.temporalityPreference ?? "cumulative";
+    const stripIdentity =
+      options?.stripIsolateIdentity !== undefined
+        ? options.stripIsolateIdentity
+        : options?.temporalityPreference === "delta";
+    if (stripIdentity && preference !== "delta") {
+      throw new O11yError(
+        "INVALID_OPTION",
+        `o11y: stripIsolateIdentity requires delta temporality (got ${JSON.stringify(preference)})`,
+      );
+    }
+    const inner = new FetchOtlpMetricExporter(
+      resolved,
+      json ? JSON_TYPE : PROTOBUF,
+      json ? OtlpJsonMetricsSerializer : OtlpProtobufMetricsSerializer,
+      preference,
+      stripIdentity,
+      (err) => recordFailure("metrics", name, err),
+      !inheritEnv,
+    );
     return new FlushMetricReader({
       exporter: exemplarMetricExporter(inner, req.exemplars),
       exemplars: req.exemplars,
-      intervalMillis: config.metricsFlushIntervalMillis,
-      timeoutMillis: metricExport.timeoutMillis,
+      intervalMillis: metricsFlushIntervalMillis,
+      timeoutMillis: req.config.metricExport.timeoutMillis,
     });
   });
 }
 
-/** Builds the exporters for every signal the configuration routes to "otlp" or "console". */
+function spanExporter(
+  req: ExporterRequest,
+  config: WorkersExportConfig,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): SpanExporter | undefined {
+  const { traces } = req.config;
+  if (traces === "console") return new ConsoleSpanExporter();
+  if (traces !== "otlp") return undefined;
+  return buildOtlpSpanExporter(
+    req,
+    config.exporter,
+    config.env,
+    true,
+    exporterNameOf(config.exporter, "primary"),
+    recordFailure,
+  );
+}
+
+function logExporter(
+  req: ExporterRequest,
+  config: WorkersExportConfig,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): LogRecordExporter | undefined {
+  const { logs } = req.config;
+  if (logs === "console") return new ConsoleLogRecordExporter();
+  if (logs !== "otlp") return undefined;
+  return buildOtlpLogExporter(
+    req,
+    config.exporter,
+    config.env,
+    true,
+    exporterNameOf(config.exporter, "primary"),
+    recordFailure,
+  );
+}
+
+function metricReader(
+  req: ExporterRequest,
+  config: WorkersExportConfig,
+  recordFailure: (signal: OtlpSignal, exporterName: string, err: unknown) => void,
+): FlushMetricReader | undefined {
+  const { metrics, metricExport } = req.config;
+  if (metrics === "console") {
+    return build(
+      "metric reader",
+      () =>
+        new FlushMetricReader({
+          exporter: exemplarMetricExporter(
+            new ConsoleMetricExporter({ temporalitySelector: () => AggregationTemporality.CUMULATIVE }),
+            req.exemplars,
+          ),
+          exemplars: req.exemplars,
+          intervalMillis: config.metricsFlushIntervalMillis,
+          timeoutMillis: metricExport.timeoutMillis,
+        }),
+    );
+  }
+  if (metrics !== "otlp") return undefined;
+  return buildOtlpMetricReader(
+    req,
+    config.exporter,
+    config.env,
+    true,
+    config.metricsFlushIntervalMillis,
+    exporterNameOf(config.exporter, "primary"),
+    recordFailure,
+  );
+}
+
+/** Builds the primary and additional exporters for every signal routed to "otlp" or "console". */
 export function buildExporters(req: ExporterRequest, config: WorkersExportConfig): ExporterSet {
-  const spans = spanExporter(req, config);
-  const reader = metricReader(req, config);
-  const logs = logExporter(req, config);
+  validateExporterOptions(config.exporter, "exporter");
+  const extras = config.additionalExporters ?? [];
+  for (let index = 0; index < extras.length; index++) {
+    validateExporterOptions(extras[index], `additionalExporters[${index}]`);
+  }
+
+  const recordFailure = createFailureRecorder(req);
+  const spans = spanExporter(req, config, recordFailure);
+  const reader = metricReader(req, config, recordFailure);
+  const logs = logExporter(req, config, recordFailure);
+
+  const additionalSpanExporters: SpanExporter[] = [];
+  const additionalMetricReaders: FlushMetricReader[] = [];
+  const additionalLogExporters: LogRecordExporter[] = [];
+
+  extras.forEach((extra, index) => {
+    const name = exporterNameOf(extra, `additional-${index}`);
+    if (req.config.traces === "otlp") {
+      additionalSpanExporters.push(buildOtlpSpanExporter(req, extra, config.env, false, name, recordFailure));
+    }
+    if (req.config.metrics === "otlp") {
+      additionalMetricReaders.push(
+        buildOtlpMetricReader(
+          req,
+          extra,
+          config.env,
+          false,
+          config.metricsFlushIntervalMillis,
+          name,
+          recordFailure,
+        ),
+      );
+    }
+    if (req.config.logs === "otlp") {
+      additionalLogExporters.push(buildOtlpLogExporter(req, extra, config.env, false, name, recordFailure));
+    }
+  });
+
   return {
     ...(spans === undefined ? {} : { spanExporter: spans }),
+    ...(additionalSpanExporters.length === 0 ? {} : { additionalSpanExporters }),
     ...(reader === undefined ? {} : { metricReader: reader }),
+    ...(additionalMetricReaders.length === 0 ? {} : { additionalMetricReaders }),
     ...(logs === undefined ? {} : { logExporter: logs }),
+    ...(additionalLogExporters.length === 0 ? {} : { additionalLogExporters }),
   };
 }

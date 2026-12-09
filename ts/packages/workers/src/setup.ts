@@ -29,12 +29,13 @@ interface Memo {
 let memo: Memo | undefined;
 
 function split(options: WorkersOptions): { core: TelemetryOptions; platform: WorkersPlatformOptions } {
-  const { env, exporter, metricsFlushIntervalMillis, ...core } = options;
+  const { env, exporter, additionalExporters, metricsFlushIntervalMillis, ...core } = options;
   return {
     core,
     platform: {
       ...(env === undefined ? {} : { env }),
       ...(exporter === undefined ? {} : { exporter }),
+      ...(additionalExporters === undefined ? {} : { additionalExporters }),
       ...(metricsFlushIntervalMillis === undefined ? {} : { metricsFlushIntervalMillis }),
     },
   };
