@@ -535,33 +535,61 @@ test("additional exporters fan out spans, logs, and metrics independently withou
   }
 });
 
-test("M-a: RPC carrier HMAC-SHA256 matches node:crypto and rejects unsigned, wrong-secret, or tampered envelopes leaving args untouched", () => {
+test("M-a/L2/L3: RPC carrier HMAC-SHA256 matches node:crypto, enforces 32-byte secret, binds target+method, and rejects forged or replayed envelopes leaving args untouched", () => {
   const carrier = {
     traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
     tracestate: "vendor=1",
     baggage: "teeming.tenant=org_real",
   };
-  for (const secret of ["short-secret", "k".repeat(96)]) {
-    const env = makeRpcCarrierEnvelope(carrier, secret);
-    const canonical = `v1:${carrier.traceparent.length}:${carrier.traceparent}:${carrier.tracestate.length}:${carrier.tracestate}:${carrier.baggage.length}:${carrier.baggage}`;
+  const binding = { target: "ChannelObject", method: "postMessage" };
+
+  // L2: secrets shorter than 32 UTF-8 bytes reject with INVALID_OPTION.
+  assert.throws(
+    () => makeRpcCarrierEnvelope(carrier, "too-short-secret", binding),
+    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+  );
+  assert.throws(
+    () => makeRpcCarrierEnvelope(carrier, new Uint8Array(31), binding),
+    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+  );
+
+  for (const secret of ["0123456789abcdef0123456789abcdef", "k".repeat(96)]) {
+    const env = makeRpcCarrierEnvelope(carrier, secret, binding);
+    const canonical = `v1:${binding.target.length}:${binding.target}:${binding.method.length}:${binding.method}:${carrier.traceparent.length}:${carrier.traceparent}:${carrier.tracestate.length}:${carrier.tracestate}:${carrier.baggage.length}:${carrier.baggage}`;
     const expectedMac = createHmac("sha256", secret).update(canonical).digest("hex");
     assert.equal(env.mac, expectedMac, `HMAC-SHA256 mismatch for secret length ${secret.length}`);
 
-    const ok = stripRpcCarrierFromArgs(["hello", env], secret);
+    const ok = stripRpcCarrierFromArgs(["hello", env], secret, binding);
     assert.deepEqual(ok.args, ["hello"]);
     assert.deepEqual(ok.carrier, carrier);
 
     // Wrong secret leaves args untouched.
-    const wrong = stripRpcCarrierFromArgs(["hello", env], "other-secret");
+    const wrong = stripRpcCarrierFromArgs(["hello", env], "fedcba9876543210fedcba9876543210", binding);
     assert.deepEqual(wrong.args, ["hello", env]);
     assert.equal(wrong.carrier, undefined);
+
+    // L3: cross-method replay leaves args untouched and ignores envelope.
+    const wrongMethod = stripRpcCarrierFromArgs(["hello", env], secret, {
+      target: "ChannelObject",
+      method: "deleteRoom",
+    });
+    assert.deepEqual(wrongMethod.args, ["hello", env]);
+    assert.equal(wrongMethod.carrier, undefined);
+
+    // L3: cross-target replay leaves args untouched and ignores envelope.
+    const wrongTarget = stripRpcCarrierFromArgs(["hello", env], secret, {
+      target: "OtherObject",
+      method: "postMessage",
+    });
+    assert.deepEqual(wrongTarget.args, ["hello", env]);
+    assert.equal(wrongTarget.carrier, undefined);
 
     // Tampered carrier payload leaves args untouched.
     const tampered = {
       ...env,
       carrier: { ...carrier, baggage: "teeming.tenant=org_victim" },
     };
-    const tamperedRes = stripRpcCarrierFromArgs(["hello", tampered], secret);
+    const tamperedRes = stripRpcCarrierFromArgs(["hello", tampered], secret, binding);
     assert.deepEqual(tamperedRes.args, ["hello", tampered]);
     assert.equal(tamperedRes.carrier, undefined);
   }
@@ -571,7 +599,7 @@ test("M-a: RPC carrier HMAC-SHA256 matches node:crypto and rejects unsigned, wro
     [RPC_CARRIER_ENVELOPE_KEY]: true,
     carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
   };
-  const forgedRes = stripRpcCarrierFromArgs(["payload", forged], "shared-secret");
+  const forgedRes = stripRpcCarrierFromArgs(["payload", forged], "0123456789abcdef0123456789abcdef", binding);
   assert.deepEqual(forgedRes.args, ["payload", forged]);
   assert.equal(forgedRes.carrier, undefined);
 });

@@ -258,9 +258,16 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   Arguments pass through unchanged by default. To propagate trace context
   (parenting the DO `SERVER` span directly to the stub `CLIENT` span) and
   tenant baggage over DO RPC, deploy callees first with
-  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`, then
-  enable `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
-  on callers. Unsigned or forged envelopes are ignored and left untouched.
+  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at
+  least 32 UTF-8 bytes), then enable
+  `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
+  on callers. Envelopes are bound to `(className, method)`; unsigned,
+  cross-method replayed, or forged envelopes are ignored and left untouched.
+  When `propagateRpcContext: true` is enabled, the Effect stub returns an
+  Effect (and dual Stream) for every RPC call, awaiting Effect, Stream, or
+  Promise/thenable results; callers invoking raw Promise-based stubs directly
+  with `await stub.method()` should use `@libo11y/workers`'s
+  `traceDurableObjectStub`.
 - `withAlarmSpan(className, callback, links?)`: root `SERVER` alarm span
   with `faas.trigger: "timer"` and optional carrier links.
 - `withCronSpan(cron, jobOrOptions?)`: root `SERVER` scheduled span with

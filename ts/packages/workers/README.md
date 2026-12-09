@@ -340,13 +340,14 @@ export default instrument(
   `traceRpcMethod(s)` leave inbound arguments untouched by default
   (`acceptRpcCarrier: false`). To propagate trace context and tenant baggage
   across Durable Object or `WorkerEntrypoint` RPC calls without HTTP headers:
-  1. **Deploy callees first** with `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
+  1. **Deploy callees first** with `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at least 32 UTF-8 bytes).
   2. **Enable callers second** with `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
-     Envelopes are authenticated with HMAC-SHA256 using `rpcCarrierSecret` shared
-     via `env`; unsigned, wrong-secret, or forged envelopes from client data are
-     ignored and left untouched in the argument list. Non-RPC methods (`fetch`,
-     `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`, `dispose`)
-     never receive an RPC carrier envelope.
+     Envelopes are authenticated with HMAC-SHA256 bound to `(target, method)`
+     using `rpcCarrierSecret` shared via `env`; unsigned, wrong-secret,
+     cross-method replayed, or forged envelopes from client data are ignored
+     and left untouched in the argument list. Non-RPC methods (`fetch`,
+     `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
+     `dispose`) never receive an RPC carrier envelope.
 - **Delta without isolate identity:** setting `exporter.temporalityPreference:
   "delta"` explicitly in code defaults `stripIsolateIdentity` to `true`:
   metric resources omit per-isolate identity (`service.instance.id`,

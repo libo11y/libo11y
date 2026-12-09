@@ -45,12 +45,14 @@ stripping, delta metrics without isolate identity, and Workers dual export.
   `traceRpcMethod(s)`). Both `propagateRpcContext` and `acceptRpcCarrier`
   default to `false` (leaving RPC arguments byte-identical to `0.9.0`). Roll
   out callees with `acceptRpcCarrier: true` and a shared `rpcCarrierSecret`
-  from `env` before enabling `propagateRpcContext: true` on callers; unsigned
-  or forged envelopes are ignored with arguments untouched, and non-RPC methods
-  (`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
-  `dispose`) never receive an envelope. In `@libo11y/effect`, the carrier is
-  captured inside the stub's `CLIENT` span while preserving dual
-  `Effect`/`Stream` return values.
+  (at least 32 UTF-8 bytes from `env`) before enabling `propagateRpcContext:
+  true` on callers; envelopes are bound to `(target, method)`, unsigned,
+  cross-method replayed, or forged envelopes are ignored with arguments
+  untouched, and non-RPC methods (`fetch`, `connect`, `queue`, `scheduled`,
+  `tail`, `email`, `alarm`, `dup`, `dispose`) never receive an envelope. In
+  `@libo11y/effect`, the opt-in stub returns an Effect (and dual Stream) for
+  every call (awaiting Effect, Stream, or Promise/thenable results) and
+  captures the carrier inside the stub's `CLIENT` span.
 - `@libo11y/workers`: `WorkersExporterOptions.temporalityPreference`
   (`"cumulative" | "delta" | "lowmemory"`, beating
   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`),

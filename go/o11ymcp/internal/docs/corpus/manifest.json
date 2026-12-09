@@ -298,8 +298,8 @@
       "path": "docs/SPEC.md",
       "title": "The libo11y telemetry specification",
       "category": "docs",
-      "sha256": "8feb0aa5d5f567292cc7096bb94dc507753a200c3c8d454f6530eb7a01ae9866",
-      "bytes": 41739
+      "sha256": "940813e956b85514a373899733929ee9a85a55437debfe30b7ae4aaae24509b4",
+      "bytes": 41796
     },
     {
       "path": "docs/taxonomy/resource.md",
@@ -445,8 +445,8 @@
       "path": "ts/packages/effect/README.md",
       "title": "@libo11y/effect",
       "category": "readme",
-      "sha256": "e63a809a98a3b3c9c13c510f67f2e4e99664de419bec0411f5ab19dd483716ef",
-      "bytes": 14464
+      "sha256": "2a7958de0c3dd3cf5c57e917d1f1d694c594363ee2c5a6c1c5beab2e3f07e83e",
+      "bytes": 14880
     },
     {
       "path": "ts/packages/mcp/README.md",
@@ -557,8 +557,8 @@
       "path": "ts/packages/workers/README.md",
       "title": "@libo11y/workers",
       "category": "readme",
-      "sha256": "264fc667428005aebb2f855bf65b659549f4b741bc82749caaef8cf0686a40ad",
-      "bytes": 22861
+      "sha256": "90c3ad8f4732fbb487c30394a51b331130384946711d30c60dbd2f9131c8ac58",
+      "bytes": 22943
     },
     {
       "path": "zig/README.md",

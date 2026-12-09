@@ -566,9 +566,10 @@ these behaviours yet.
   tenant scope (`withTenant`), the SDK stamps that attribute onto every span,
   log record, and synchronous metric data point recorded in that context, and
   propagates it as W3C baggage across outgoing calls (HTTP fetch, service
-  bindings, Durable Object fetch, opt-in HMAC-authenticated JS RPC calls with
-  `propagateRpcContext: true` / `acceptRpcCarrier: true` and a shared
-  `rpcCarrierSecret`, and detached `Carrier`s). Work started with no active
+  bindings, Durable Object fetch, opt-in HMAC-authenticated JS RPC calls bound
+  to `(target, method)` with `propagateRpcContext: true` / `acceptRpcCarrier:
+  true` and a shared `rpcCarrierSecret` of at least 32 UTF-8 bytes, and
+  detached `Carrier`s). Work started with no active
   tenant carries no tenant attribute. When merging multiple detached `Carrier`s
   that disagree on `tenantAttribute` (such as a multi-tenant queue batch), the
   tenant entry is dropped and batch consumers set the tenant per message with

@@ -175,7 +175,7 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
 test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagation parents DO SERVER span to CLIENT span and preserves dual Effect/Stream", async () => {
   const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
   try {
-    const rpcCarrierSecret = "effect-shared-secret";
+    const rpcCarrierSecret = "effect-shared-secret-32-bytes!!!";
 
     // H-a: default traceDurableObjectStub never appends an envelope.
     let defaultSeenArgs: unknown[] = [];
@@ -309,6 +309,47 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
       rec.logs().find((l) => l.body === "effect do rpc" && l.spanId === doServerSpan.spanContext().spanId)
         ?.attributes["teeming.tenant"],
       "org_eff_do",
+    );
+  } finally {
+    await rec.shutdown();
+  }
+});
+
+test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-returning members once and propagates rejections", async () => {
+  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  try {
+    const rpcCarrierSecret = "effect-promise-stub-secret-32b!!";
+    let callCount = 0;
+    let seenArgCount = 0;
+    const rawPromiseStub = {
+      async getCount(...args: unknown[]): Promise<number> {
+        callCount++;
+        seenArgCount = args.length;
+        return 42;
+      },
+      async fail(): Promise<number> {
+        throw new Error("rpc boom");
+      },
+    };
+
+    const stub = traceDurableObjectStub("CounterObject", rawPromiseStub, {
+      propagateRpcContext: true,
+      rpcCarrierSecret,
+    });
+
+    const eff = stub.getCount("k") as unknown as Effect.Effect<number, unknown>;
+    assert.equal(callCount, 0, "lazy Effect must not invoke RPC before run");
+    const value = await Effect.runPromise(
+      eff.pipe(Effect.withSpan("api.count"), withTenant("org_prom"), Effect.provide(layer(rec.telemetry))),
+    );
+    assert.equal(value, 42);
+    assert.equal(callCount, 1, "Promise-returning member must be called exactly once");
+    assert.equal(seenArgCount, 2, "signed carrier envelope appended when running inside tenant/span");
+
+    const failing = stub.fail() as unknown as Effect.Effect<number, unknown>;
+    await assert.rejects(
+      () => Effect.runPromise(failing.pipe(Effect.provide(layer(rec.telemetry)))),
+      /rpc boom/,
     );
   } finally {
     await rec.shutdown();

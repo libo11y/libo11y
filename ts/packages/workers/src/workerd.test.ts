@@ -531,7 +531,7 @@ const appWorker :Workerd.Worker = (
   bindings = [
     (name = "LEGACY_OTLP", service = "legacy"),
     (name = "GATEWAY_OTLP", service = "gateway"),
-    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret"),
+    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret-32bytes"),
     (name = "ROOM", durableObjectNamespace = "Room"),
     (name = "INTERNAL_SVC", service = (name = "internal-svc", entrypoint = "InternalWorker")),
   ],
@@ -546,7 +546,7 @@ const internalWorker :Workerd.Worker = (
   bindings = [
     (name = "LEGACY_OTLP", service = "legacy"),
     (name = "GATEWAY_OTLP", service = "gateway"),
-    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret"),
+    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret-32bytes"),
   ],
 );
 `,

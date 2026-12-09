@@ -755,11 +755,20 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
   });
 
   try {
-    const rpcCarrierSecret = "test-shared-do-secret";
+    const rpcCarrierSecret = "test-shared-do-secret-32-bytes!!";
 
-    // H-a: missing secret with propagateRpcContext or acceptRpcCarrier rejects immediately.
+    // H-a/L2: missing or <32-byte secret with propagateRpcContext or acceptRpcCarrier rejects immediately.
     assert.throws(
       () => traceDurableObjectStub("ChannelObject", {}, { telemetry, propagateRpcContext: true }),
+      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+    );
+    assert.throws(
+      () =>
+        traceDurableObjectStub(
+          "ChannelObject",
+          {},
+          { telemetry, propagateRpcContext: true, rpcCarrierSecret: "too-short" },
+        ),
       (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
     );
     assert.throws(
@@ -809,6 +818,11 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
           telemetry.meterProvider.getMeter("do").createCounter("do.rpc.calls").add(1);
           return `posted:${String(args[0])}`;
         },
+        async deleteMessage(
+          ...args: unknown[]
+        ): Promise<{ readonly args: unknown[]; readonly tenant: string | undefined }> {
+          return { args, tenant: currentTenant({ telemetry }) };
+        },
       },
       { telemetry, acceptRpcCarrier: true, rpcCarrierSecret },
     );
@@ -821,6 +835,24 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     await context.with(ROOT_CONTEXT, () => doMethods.postMessage("payload", forgedEnvelope));
     assert.deepEqual(seenArgs, ["payload", forgedEnvelope], "forged envelope must stay in args untouched");
     assert.equal(seenTenantInDo, undefined, "forged envelope must never set tenant");
+
+    // L3: capture a real envelope signed for ChannelObject/postMessage and replay it to deleteMessage.
+    let capturedEnvelope: unknown;
+    const captureStub = traceDurableObjectStub(
+      "ChannelObject",
+      {
+        async postMessage(...args: unknown[]): Promise<void> {
+          capturedEnvelope = args[args.length - 1];
+        },
+      },
+      { telemetry, propagateRpcContext: true, rpcCarrierSecret },
+    );
+    await withTenant("org_rpc", () => captureStub.postMessage("capture"), { telemetry });
+    const replayed = await context.with(ROOT_CONTEXT, () =>
+      doMethods.deleteMessage("id-1", capturedEnvelope),
+    );
+    assert.equal(replayed.tenant, undefined, "cross-method replayed envelope must be ignored");
+    assert.deepEqual(replayed.args, ["id-1", capturedEnvelope], "replayed envelope stays in args untouched");
 
     // M-a: default acceptRpcCarrier (false) never strips even a properly signed envelope.
     let optOutArgs: unknown[] = [];
@@ -875,7 +907,10 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     const spans = flat(sink.traces(), "resourceSpans", "scopeSpans", "spans");
-    const clientSpan = spans.find((s) => s.name === "ChannelObject/postMessage" && s.kind === 3);
+    const apiSpan = spans.find((s) => s.name === "api.handler");
+    const clientSpan = spans.find(
+      (s) => s.name === "ChannelObject/postMessage" && s.kind === 3 && s.parentSpanId === apiSpan?.spanId,
+    );
     const serverSpan = spans.find(
       (s) => s.name === "ChannelObject/postMessage" && s.kind === 2 && s.parentSpanId === clientSpan?.spanId,
     );
@@ -916,7 +951,7 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
   });
 
   try {
-    const rpcCarrierSecret = "test-shared-svc-secret";
+    const rpcCarrierSecret = "test-shared-svc-secret-32-bytes!";
     let seenArgs: unknown[] = [];
     let seenTenantInSvc: string | undefined;
     const entrypoint = traceRpcMethods(
