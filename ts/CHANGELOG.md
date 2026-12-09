@@ -11,6 +11,14 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.1-rc.2] - 2026-12-09
+
+A prerelease on the `next` dist-tag that tests npm trusted publishing from the release workflow. Its packages are the same as 0.10.0.
+
+### Changed
+
+- The release workflow publishes to npm with verbose logging, so a failed trusted publishing exchange names its cause.
+
 ## [0.10.0] - 2026-12-08
 
 Adds experimental baggage attributes, public-edge baggage stripping, W3C context over JS RPC, spec-compliant Workers metric temporality, and multiple Workers exporters.
@@ -1543,7 +1551,8 @@ sensitivity policy and HTTP instrumentation.
   protobuf. `decodeOtlpProtobuf` and `normalizeOtlp` decode and compare
   bodies directly.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.1-rc.2...HEAD
+[0.10.1-rc.2]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...ts/v0.10.1-rc.2
 [0.10.0]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...ts/v0.10.0
 [0.9.0]: https://github.com/libo11y/libo11y/compare/ts/v0.8.0...ts/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/ts/v0.7.0...ts/v0.8.0

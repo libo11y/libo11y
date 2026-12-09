@@ -97,7 +97,7 @@ export { TelemetryOptions }
 export { UrlMatcher }
 
 // @public
-export const VERSION = "0.10.0";
+export const VERSION = "0.10.1-rc.2";
 
 // (No @packageDocumentation comment for this package)
 
