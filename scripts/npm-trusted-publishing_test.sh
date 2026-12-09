@@ -5,8 +5,9 @@
 # with ${NODE_AUTH_TOKEN} and, when none is given, fills it with a
 # placeholder token. npm then publishes with that token instead of
 # exchanging the job's OIDC token, and the registry answers 404 on the PUT.
-# That is how ts/v0.10.0's publish-npm job failed (run 48201410866), and why
-# 0.8.0 and 0.9.0 were published by hand. So no job in release.yml may set
+# It hid the real refusal when ts/v0.10.0's publish-npm job failed (run
+# 48201410866): trusted publishers that predate the move to the libo11y
+# organization, which docs/CONVENTIONS.md covers. So no job in release.yml may set
 # `registry-url` or `NODE_AUTH_TOKEN`; npm's default registry is
 # registry.npmjs.org already.
 set -euo pipefail

@@ -460,6 +460,14 @@ on Linux and macOS.
   `release.yml` in `libo11y/libo11y`, with no environment, and
   allows `npm publish`. A tag ruleset lets only repository admins create,
   move or delete `ts/v*` tags, because pushing one publishes to npm.
+- After the repository moves to another owner or is renamed, revoke and
+  recreate the trusted publisher on every npm package, even when `npm
+  trust list` already shows the new repository. Publishers created before
+  the move to the `libo11y` organization kept refusing the token exchange
+  with "package not found", so `0.6.0` to `0.10.0` were published by hand.
+  Recreating them on 2026-12-09 fixed it from `0.10.1-rc.2`. The
+  `publish-npm` job runs `npm publish --loglevel verbose`, so a refused
+  exchange prints its reason in the job log.
 - npm sets up trust only on a package that already exists, so trusted
   publishing cannot publish the first version of a new package. A
   release with a package new to npm completes without it, and consumers

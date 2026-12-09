@@ -4,8 +4,8 @@
       "path": "README.md",
       "title": "libo11y",
       "category": "readme",
-      "sha256": "71c9f5315a86e520cb66c9818ba762728c3dd9d0a17f9ef2e317f3338b32f80e",
-      "bytes": 39328
+      "sha256": "b2b55932a297b5201bfe1d1e3a2cf20bcfb0e73ec7fa154cd64d973ae954e860",
+      "bytes": 39485
     },
     {
       "path": "agents/skills/libo11y-contributing/SKILL.md",
@@ -32,8 +32,8 @@
       "path": "agents/skills/libo11y-contributing/references/releases.md",
       "title": "Releases and Tag Routes",
       "category": "skill",
-      "sha256": "a01a983714341feacedce03df1853d072c023b68190800012105f13f9f45e2bb",
-      "bytes": 4398
+      "sha256": "7adb1cc19af8667ef4aa1f720c8ae69e182eeab28e62c741ac36edc5b34efdd5",
+      "bytes": 4760
     },
     {
       "path": "agents/skills/libo11y-contributing/references/repo-map.md",
@@ -270,8 +270,8 @@
       "path": "docs/CONVENTIONS.md",
       "title": "libo11y conventions",
       "category": "docs",
-      "sha256": "f222c7eb572dec4947ac42d5dcaf2d516e9b3bcda8fd5ad6916155ba92924044",
-      "bytes": 60543
+      "sha256": "d3f43e0ac38e33706c9622a9933cd1baf23d9b458faaaebce4f356a22f55e129",
+      "bytes": 61090
     },
     {
       "path": "docs/DESIGN.md",

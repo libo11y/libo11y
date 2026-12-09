@@ -759,19 +759,20 @@ The 17 TypeScript packages release in lockstep. One `ts/vX.Y.Z` tag publishes
 `@libo11y/rum-react-native`, `@libo11y/rum-expo-router`,
 `@libo11y/sourcemaps`, `@libo11y/workers`, and `@libo11y/effect` at version
 X.Y.Z, with npm provenance through npm trusted publishing for packages
-already registered on npm. Since `0.6.0` a maintainer publishes them by
-hand, without provenance, because npm's token exchange rejects this
-repository's GitHub OIDC tokens
-([npm/cli#9969](https://github.com/npm/cli/issues/9969)); the release
-skips the versions already on npm. The first version on npm is `0.1.1`, and
+already registered on npm. From `0.6.0` to `0.10.0` a maintainer
+published them by hand, without provenance, because npm's token exchange
+rejected this repository's GitHub OIDC tokens with "package not found":
+the packages' trusted publishers were created before the repository moved
+to the `libo11y` organization. Recreating them fixed it, and CI publishes
+again from `0.10.1-rc.2`. The release skips the versions already on npm. The first version on npm is `0.1.1`, and
 `@libo11y/web` and `@libo11y/webext` join at `0.2.1`. The RUM packages and
 `@libo11y/sourcemaps` first ship in `ts/v0.3.0`, and `@libo11y/rum-replay`
 and `@libo11y/react-native` in `ts/v0.4.0`; all seven join npm at `0.4.0`.
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` first ship in
 `ts/v0.6.0` and join npm there. `@libo11y/workers` and `@libo11y/effect`
 first ship in `ts/v0.8.0` and join npm there. All seventeen packages
-are published on npm at `0.9.0` and attached as tarballs to the `ts/v0.9.0`
-GitHub Release. The TypeScript packages at `ts/v0.9.0` implement spec 1.5.0. Each
+are published on npm at `0.10.0` and attached as tarballs to the `ts/v0.10.0`
+GitHub Release. The TypeScript packages at `ts/v0.10.0` implement spec 1.5.0. Each
 TypeScript release is listed in [`ts/CHANGELOG.md`](ts/CHANGELOG.md).
 Trusted publishing cannot create a package on npm, so a release leaves a
 package that is new to npm out of npm. The GitHub Release for the tag
