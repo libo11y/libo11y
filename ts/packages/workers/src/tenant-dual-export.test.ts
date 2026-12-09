@@ -264,7 +264,7 @@ test("delta export retries transiently with identical payload bytes and counts f
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     env: {
       OTEL_EXPORTER_OTLP_ENDPOINT: sink.url,
       OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
@@ -326,7 +326,7 @@ test("delta export retries transiently with identical payload bytes and counts f
       assert.equal(r2.ok, false);
     });
 
-    // 3. On next healthy flush, o11y.export.failures exports to platform tenant (no teeming.tenant).
+    // 3. On next healthy flush, o11y.export.failures exports to platform tenant (no app.tenant).
     mode = "ok";
     const r3 = await scheduleFlush({ waitUntil() {} }, telemetry, {
       forceMetrics: true,
@@ -345,7 +345,7 @@ test("delta export retries transiently with identical payload bytes and counts f
     assert.equal(dpAttrs["o11y.signal"], "metrics");
     assert.equal(dpAttrs["o11y.exporter"], "gateway");
     assert.equal(dpAttrs["error.type"], "503");
-    assert.equal(dpAttrs["teeming.tenant"], undefined, "self-metric must carry no tenant attribute");
+    assert.equal(dpAttrs["app.tenant"], undefined, "self-metric must carry no tenant attribute");
   } finally {
     await telemetry.shutdown();
     await sink.close();
@@ -359,7 +359,7 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     env: { OTEL_EXPORTER_OTLP_ENDPOINT: sink.url, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" },
   });
 
@@ -406,7 +406,7 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
 
     const waits: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) };
-    const spoofedHeaders = { baggage: "teeming.tenant=org_evil, other=ok" };
+    const spoofedHeaders = { baggage: "app.tenant=org_evil, other=ok" };
 
     await publicWorker.fetch(new Request("https://public.test/a", { headers: spoofedHeaders }), {}, ctx);
     await publicServeFalseWorker.fetch(
@@ -415,7 +415,7 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
       ctx,
     );
     await internalWorker.fetch(
-      new Request("https://internal.test/c", { headers: { baggage: "teeming.tenant=org_trusted" } }),
+      new Request("https://internal.test/c", { headers: { baggage: "app.tenant=org_trusted" } }),
       {},
       ctx,
     );
@@ -430,8 +430,8 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
     const logs = flat(sink.logs(), "resourceLogs", "scopeLogs", "logRecords");
     const pubLog = logs.find((l) => (l.body as Json)?.stringValue === "public fetch log");
     const intLog = logs.find((l) => (l.body as Json)?.stringValue === "internal fetch log");
-    assert.equal(attrs(pubLog as Json)["teeming.tenant"], undefined);
-    assert.equal(attrs(intLog as Json)["teeming.tenant"], "org_trusted");
+    assert.equal(attrs(pubLog as Json)["app.tenant"], undefined);
+    assert.equal(attrs(intLog as Json)["app.tenant"], "org_trusted");
   } finally {
     await telemetry.shutdown();
     await sink.close();
@@ -445,7 +445,7 @@ test("tenant baggage travels across service binding fetch, Durable Object stub.f
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     env: { OTEL_EXPORTER_OTLP_ENDPOINT: sink.url, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" },
   });
 
@@ -513,14 +513,14 @@ test("tenant baggage travels across service binding fetch, Durable Object stub.f
     for (const body of ["service binding handled", "do handled", "queue handled"]) {
       const rec = logs.find((l) => (l.body as Json)?.stringValue === body);
       assert.ok(rec, `missing log ${body}`);
-      assert.equal(attrs(rec)["teeming.tenant"], "org_chain", `${body} must inherit tenant`);
+      assert.equal(attrs(rec)["app.tenant"], "org_chain", `${body} must inherit tenant`);
     }
 
     const spans = flat(sink.traces(), "resourceSpans", "scopeSpans", "spans");
     for (const name of ["root.req", "Workspace/fetch", "Workspace/sync", "queue.item"]) {
       const s = spans.find((sp) => sp.name === name);
       assert.ok(s, `missing span ${name}`);
-      assert.equal(attrs(s)["teeming.tenant"], "org_chain", `${name} span must inherit tenant`);
+      assert.equal(attrs(s)["app.tenant"], "org_chain", `${name} span must inherit tenant`);
     }
   } finally {
     await telemetry.shutdown();
@@ -560,7 +560,7 @@ test("B1: a hanging additional exporter never starves the primary exporter on an
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: {
       name: "legacy",
       endpoint: legacySink.url,
@@ -631,7 +631,7 @@ test("B1: a 503-retrying additional exporter never blocks or starves the primary
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: {
       name: "legacy",
       endpoint: legacySink.url,
@@ -750,7 +750,7 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
@@ -830,7 +830,7 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     // M-a: forged unsigned envelope from client data is ignored and left untouched in args.
     const forgedEnvelope = {
       __libo11y_rpc_carrier_v1: true,
-      carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+      carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
     };
     await context.with(ROOT_CONTEXT, () => doMethods.postMessage("payload", forgedEnvelope));
     assert.deepEqual(seenArgs, ["payload", forgedEnvelope], "forged envelope must stay in args untouched");
@@ -918,20 +918,20 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     assert.ok(serverSpan, "missing DO RPC server span");
     assert.equal(serverSpan.traceId, clientSpan.traceId, "DO RPC server span must join caller trace");
     assert.equal(serverSpan.parentSpanId, clientSpan.spanId);
-    assert.equal(attrs(clientSpan)["teeming.tenant"], "org_rpc");
-    assert.equal(attrs(serverSpan)["teeming.tenant"], "org_rpc");
+    assert.equal(attrs(clientSpan)["app.tenant"], "org_rpc");
+    assert.equal(attrs(serverSpan)["app.tenant"], "org_rpc");
 
     const logs = flat(sink.logs(), "resourceLogs", "scopeLogs", "logRecords");
     const doLog = logs.find(
       (l) => (l.body as Json)?.stringValue === "do rpc handled" && l.spanId === serverSpan.spanId,
     );
-    assert.equal(attrs(doLog as Json)["teeming.tenant"], "org_rpc");
+    assert.equal(attrs(doLog as Json)["app.tenant"], "org_rpc");
 
     const doMetric = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").find(
       (m) => m.name === "do.rpc.calls",
     );
     const dps = ((doMetric?.sum as Json)?.dataPoints ?? []) as Json[];
-    assert.ok(dps.some((dp) => attrs(dp)["teeming.tenant"] === "org_rpc"));
+    assert.ok(dps.some((dp) => attrs(dp)["app.tenant"] === "org_rpc"));
   } finally {
     await telemetry.shutdown();
     await sink.close();
@@ -946,7 +946,7 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
@@ -1023,7 +1023,7 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
     assert.equal(serverSpan.traceId, clientSpan.traceId);
     assert.equal(serverSpan.parentSpanId, clientSpan.spanId);
     assert.equal(attrs(clientSpan)["rpc.system.name"], "cloudflare_workers_rpc");
-    assert.equal(attrs(serverSpan)["teeming.tenant"], "org_billing");
+    assert.equal(attrs(serverSpan)["app.tenant"], "org_billing");
   } finally {
     await telemetry.shutdown();
     await sink.close();
@@ -1039,7 +1039,7 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: {
       name: "legacy",
       endpoint: cumulativeSink.url,
@@ -1191,7 +1191,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
@@ -1235,7 +1235,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
     // 1. Untrusted caller (wrong secret): classified once, stripped.
     const pubRes = await wrapped.fetch?.(
       new Request("https://api.example/mixed", {
-        headers: { baggage: "teeming.tenant=org_spoof, keep=1", "x-internal-secret": "wrong" },
+        headers: { baggage: "app.tenant=org_spoof, keep=1", "x-internal-secret": "wrong" },
       }),
       env,
       ctx,
@@ -1249,7 +1249,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
     const intRes = await wrapped.fetch?.(
       new Request("https://api.example/mixed", {
         headers: {
-          baggage: "teeming.tenant=org_real, keep=1",
+          baggage: "app.tenant=org_real, keep=1",
           "x-internal-secret": "shared-hop-secret",
         },
       }),
@@ -1258,7 +1258,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
     );
     assert.equal(classifierCalls, 2, "second request must also invoke classifier exactly once");
     assert.deepEqual(await intRes?.json(), {
-      baggage: "teeming.tenant=org_real, keep=1",
+      baggage: "app.tenant=org_real, keep=1",
       tenant: "org_real",
     });
 
@@ -1277,7 +1277,7 @@ test("M3: two tenants interleaved concurrently in one isolate stay completely se
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: { endpoint: sink.url, protocol: "http/json", temporalityPreference: "cumulative" },
   });
 
@@ -1317,29 +1317,29 @@ test("M3: two tenants interleaved concurrently in one isolate stay completely se
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     const spans = flat(sink.traces(), "resourceSpans", "scopeSpans", "spans");
-    assert.equal(attrs(spans.find((s) => s.name === "req.org_alpha") as Json)["teeming.tenant"], "org_alpha");
-    assert.equal(attrs(spans.find((s) => s.name === "req.org_beta") as Json)["teeming.tenant"], "org_beta");
+    assert.equal(attrs(spans.find((s) => s.name === "req.org_alpha") as Json)["app.tenant"], "org_alpha");
+    assert.equal(attrs(spans.find((s) => s.name === "req.org_beta") as Json)["app.tenant"], "org_beta");
 
     const logs = flat(sink.logs(), "resourceLogs", "scopeLogs", "logRecords");
     for (const l of logs) {
       const body = String((l.body as Json)?.stringValue ?? "");
       if (body.startsWith("step-org_alpha-")) {
-        assert.equal(attrs(l)["teeming.tenant"], "org_alpha");
+        assert.equal(attrs(l)["app.tenant"], "org_alpha");
       } else if (body.startsWith("step-org_beta-")) {
-        assert.equal(attrs(l)["teeming.tenant"], "org_beta");
+        assert.equal(attrs(l)["app.tenant"], "org_beta");
       }
     }
 
     const metricsList = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
     const opsMetric = metricsList.find((m) => m.name === "tenant.ops");
     const opsDps = ((opsMetric?.sum as Json)?.dataPoints ?? []) as Json[];
-    assert.equal(numberVal(opsDps.find((d) => attrs(d)["teeming.tenant"] === "org_alpha")), 3);
-    assert.equal(numberVal(opsDps.find((d) => attrs(d)["teeming.tenant"] === "org_beta")), 3);
+    assert.equal(numberVal(opsDps.find((d) => attrs(d)["app.tenant"] === "org_alpha")), 3);
+    assert.equal(numberVal(opsDps.find((d) => attrs(d)["app.tenant"] === "org_beta")), 3);
 
     const durMetric = metricsList.find((m) => m.name === "tenant.duration");
     const durDps = ((durMetric?.histogram as Json)?.dataPoints ?? []) as Json[];
-    const durA = durDps.find((d) => attrs(d)["teeming.tenant"] === "org_alpha");
-    const durB = durDps.find((d) => attrs(d)["teeming.tenant"] === "org_beta");
+    const durA = durDps.find((d) => attrs(d)["app.tenant"] === "org_alpha");
+    const durB = durDps.find((d) => attrs(d)["app.tenant"] === "org_beta");
     assert.equal(Number(durA?.count), 3);
     assert.equal(Number(durA?.sum), 28);
     assert.equal(Number(durB?.count), 3);
@@ -1359,7 +1359,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     exporter: {
       name: "legacy",
       endpoint: cumSink.url,
@@ -1421,7 +1421,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
       for (const m of flat(deltaSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
         if (m.name !== metricName) continue;
         for (const dp of ((m.sum as Json)?.dataPoints ?? []) as Json[]) {
-          if (attrs(dp)["teeming.tenant"] === tenant) total += numberVal(dp);
+          if (attrs(dp)["app.tenant"] === tenant) total += numberVal(dp);
         }
       }
       return total;
@@ -1432,7 +1432,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
       for (const m of flat(cumSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
         if (m.name !== metricName) continue;
         for (const dp of ((m.sum as Json)?.dataPoints ?? []) as Json[]) {
-          if (attrs(dp)["teeming.tenant"] === tenant) last = numberVal(dp);
+          if (attrs(dp)["app.tenant"] === tenant) last = numberVal(dp);
         }
       }
       return last;
@@ -1462,7 +1462,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
       for (const m of flat(deltaSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
         if (m.name !== "agree.hist") continue;
         for (const dp of ((m.histogram as Json)?.dataPoints ?? []) as Json[]) {
-          if (attrs(dp)["teeming.tenant"] === tenant) {
+          if (attrs(dp)["app.tenant"] === tenant) {
             deltaCount += Number(dp.count);
             deltaSum += Number(dp.sum);
           }
@@ -1473,7 +1473,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
       for (const m of flat(cumSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
         if (m.name !== "agree.hist") continue;
         for (const dp of ((m.histogram as Json)?.dataPoints ?? []) as Json[]) {
-          if (attrs(dp)["teeming.tenant"] === tenant) {
+          if (attrs(dp)["app.tenant"] === tenant) {
             cumCount = Number(dp.count);
             cumSum = Number(dp.sum);
           }

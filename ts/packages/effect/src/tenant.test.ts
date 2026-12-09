@@ -21,7 +21,7 @@ import {
 } from "./index.ts";
 
 test("withTenant supports pipeable, data-first, and tenant-first forms and stamps Effect spans, logs, and metrics across async and forked fibers", async () => {
-  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
   try {
     const requests = Metric.counter("effect.tenant.requests", { incremental: true });
     const latency = Metric.histogram("effect.tenant.latency", { boundaries: [10, 100] });
@@ -76,37 +76,37 @@ test("withTenant supports pipeable, data-first, and tenant-first forms and stamp
     await Effect.runPromise(program.pipe(Effect.provide(layer(rec.telemetry))));
 
     const spanByName = (name: string) => rec.spans().find((s) => s.name === name);
-    assert.equal(spanByName("untagged.span")?.attributes["teeming.tenant"], undefined);
-    assert.equal(spanByName("pipe.span")?.attributes["teeming.tenant"], "org_pipe");
-    assert.equal(spanByName("forked.span")?.attributes["teeming.tenant"], "org_pipe");
-    assert.equal(spanByName("first.span")?.attributes["teeming.tenant"], "org_first");
-    assert.equal(spanByName("second.span")?.attributes["teeming.tenant"], "org_second");
+    assert.equal(spanByName("untagged.span")?.attributes["app.tenant"], undefined);
+    assert.equal(spanByName("pipe.span")?.attributes["app.tenant"], "org_pipe");
+    assert.equal(spanByName("forked.span")?.attributes["app.tenant"], "org_pipe");
+    assert.equal(spanByName("first.span")?.attributes["app.tenant"], "org_first");
+    assert.equal(spanByName("second.span")?.attributes["app.tenant"], "org_second");
 
     const logByBody = (body: string) => rec.logs().find((l) => l.body === body);
-    assert.equal(logByBody("untagged log")?.attributes["teeming.tenant"], undefined);
-    assert.equal(logByBody("pipe log")?.attributes["teeming.tenant"], "org_pipe");
-    assert.equal(logByBody("forked log")?.attributes["teeming.tenant"], "org_pipe");
-    assert.equal(logByBody("first log")?.attributes["teeming.tenant"], "org_first");
-    assert.equal(logByBody("second log")?.attributes["teeming.tenant"], "org_second");
+    assert.equal(logByBody("untagged log")?.attributes["app.tenant"], undefined);
+    assert.equal(logByBody("pipe log")?.attributes["app.tenant"], "org_pipe");
+    assert.equal(logByBody("forked log")?.attributes["app.tenant"], "org_pipe");
+    assert.equal(logByBody("first log")?.attributes["app.tenant"], "org_first");
+    assert.equal(logByBody("second log")?.attributes["app.tenant"], "org_second");
 
     const collected = await rec.metrics();
     const metric = (name: string) =>
       collected.scopeMetrics.flatMap((s) => s.metrics).find((m) => m.descriptor.name === name);
 
     const reqPoints = metric("effect.tenant.requests")?.dataPoints ?? [];
-    assert.equal(reqPoints.find((p) => p.attributes["teeming.tenant"] === undefined)?.value, 1);
-    assert.equal(reqPoints.find((p) => p.attributes["teeming.tenant"] === "org_pipe")?.value, 2);
-    assert.equal(metric("effect.tenant.latency")?.dataPoints[0]?.attributes["teeming.tenant"], "org_pipe");
-    assert.equal(metric("effect.tenant.depth")?.dataPoints[0]?.attributes["teeming.tenant"], "org_pipe");
+    assert.equal(reqPoints.find((p) => p.attributes["app.tenant"] === undefined)?.value, 1);
+    assert.equal(reqPoints.find((p) => p.attributes["app.tenant"] === "org_pipe")?.value, 2);
+    assert.equal(metric("effect.tenant.latency")?.dataPoints[0]?.attributes["app.tenant"], "org_pipe");
+    assert.equal(metric("effect.tenant.depth")?.dataPoints[0]?.attributes["app.tenant"], "org_pipe");
     assert.equal(metric("effect.tenant.depth")?.dataPoints[0]?.value, 11);
-    assert.equal(metric("effect.tenant.outcomes")?.dataPoints[0]?.attributes["teeming.tenant"], "org_pipe");
+    assert.equal(metric("effect.tenant.outcomes")?.dataPoints[0]?.attributes["app.tenant"], "org_pipe");
   } finally {
     await rec.shutdown();
   }
 });
 
 test("withTenant nests, clears, and composes with captureContext, withLinkedContext, and httpClientLayer", async () => {
-  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
   const seenHeaders: Headers[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
@@ -142,7 +142,7 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
 
       // Detached handoff via withLinkedContext restores tenant baggage onto linked span & logs.
       const parsed = parseCarrier(serialized);
-      assert.ok(parsed?.baggage?.includes("teeming.tenant=org_outer"));
+      assert.ok(parsed?.baggage?.includes("app.tenant=org_outer"));
       yield* Effect.gen(function* () {
         yield* Effect.sleep("5 millis");
         assert.equal(yield* currentTenant, "org_outer");
@@ -156,24 +156,24 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
     );
     await Effect.runPromise(program.pipe(Effect.provide(env)));
 
-    assert.ok(seenHeaders[0]?.get("baggage")?.includes("teeming.tenant=org_outer"));
+    assert.ok(seenHeaders[0]?.get("baggage")?.includes("app.tenant=org_outer"));
     const spanByName = (name: string) => rec.spans().find((s) => s.name === name);
-    assert.equal(spanByName("outer.span")?.attributes["teeming.tenant"], "org_outer");
-    assert.equal(spanByName("inner.span")?.attributes["teeming.tenant"], "org_inner");
-    assert.equal(spanByName("cleared.span")?.attributes["teeming.tenant"], undefined);
-    assert.equal(spanByName("linked.job")?.attributes["teeming.tenant"], "org_outer");
+    assert.equal(spanByName("outer.span")?.attributes["app.tenant"], "org_outer");
+    assert.equal(spanByName("inner.span")?.attributes["app.tenant"], "org_inner");
+    assert.equal(spanByName("cleared.span")?.attributes["app.tenant"], undefined);
+    assert.equal(spanByName("linked.job")?.attributes["app.tenant"], "org_outer");
 
     const logByBody = (body: string) => rec.logs().find((l) => l.body === body);
-    assert.equal(logByBody("inner log")?.attributes["teeming.tenant"], "org_inner");
-    assert.equal(logByBody("cleared log")?.attributes["teeming.tenant"], undefined);
-    assert.equal(logByBody("linked log")?.attributes["teeming.tenant"], "org_outer");
+    assert.equal(logByBody("inner log")?.attributes["app.tenant"], "org_inner");
+    assert.equal(logByBody("cleared log")?.attributes["app.tenant"], undefined);
+    assert.equal(logByBody("linked log")?.attributes["app.tenant"], "org_outer");
   } finally {
     await rec.shutdown();
   }
 });
 
 test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagation parents DO SERVER span to CLIENT span and preserves dual Effect/Stream", async () => {
-  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
   try {
     const rpcCarrierSecret = "effect-shared-secret-32-bytes!!!";
 
@@ -220,7 +220,7 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
     // M-a: forged unsigned envelope is ignored and stays in args untouched.
     const forged = {
       __libo11y_rpc_carrier_v1: true,
-      carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+      carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
     };
     const forgedOut = await Effect.runPromise(
       serverMethods.send("msg", forged).pipe(Effect.provide(layer(rec.telemetry))),
@@ -283,7 +283,7 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
         (s) =>
           s.name === "ChannelObject/send" &&
           s.kind === SpanKind.CLIENT &&
-          s.attributes["teeming.tenant"] === "org_eff_do" &&
+          s.attributes["app.tenant"] === "org_eff_do" &&
           rec
             .spans()
             .some(
@@ -304,10 +304,10 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
       );
     assert.ok(doServerSpan, "missing ChannelObject/send SERVER span");
     assert.equal(doServerSpan.spanContext().traceId, clientSpan.spanContext().traceId);
-    assert.equal(doServerSpan.attributes["teeming.tenant"], "org_eff_do");
+    assert.equal(doServerSpan.attributes["app.tenant"], "org_eff_do");
     assert.equal(
       rec.logs().find((l) => l.body === "effect do rpc" && l.spanId === doServerSpan.spanContext().spanId)
-        ?.attributes["teeming.tenant"],
+        ?.attributes["app.tenant"],
       "org_eff_do",
     );
   } finally {
@@ -316,7 +316,7 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
 });
 
 test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-returning members once and propagates rejections", async () => {
-  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
   try {
     const rpcCarrierSecret = "effect-promise-stub-secret-32b!!";
     let callCount = 0;
@@ -357,7 +357,7 @@ test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-retu
 });
 
 test("M1: withLinkedContext drops tenant baggage when multiple Carriers disagree, and keeps it when they agree", async () => {
-  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
   try {
     const program = Effect.gen(function* () {
       const carrierA1 = yield* captureContext.pipe(Effect.withSpan("src.a1"), withTenant("org_a"));
@@ -390,14 +390,14 @@ test("M1: withLinkedContext drops tenant baggage when multiple Carriers disagree
     await Effect.runPromise(program.pipe(Effect.provide(layer(rec.telemetry))));
 
     const spanByName = (name: string) => rec.spans().find((s) => s.name === name);
-    assert.equal(spanByName("batch.agreed")?.attributes["teeming.tenant"], "org_a");
-    assert.equal(spanByName("batch.disagreed")?.attributes["teeming.tenant"], undefined);
-    assert.equal(spanByName("batch.mixed")?.attributes["teeming.tenant"], undefined);
+    assert.equal(spanByName("batch.agreed")?.attributes["app.tenant"], "org_a");
+    assert.equal(spanByName("batch.disagreed")?.attributes["app.tenant"], undefined);
+    assert.equal(spanByName("batch.mixed")?.attributes["app.tenant"], undefined);
 
     const logByBody = (body: string) => rec.logs().find((l) => l.body === body);
-    assert.equal(logByBody("batch agreed")?.attributes["teeming.tenant"], "org_a");
-    assert.equal(logByBody("batch disagreed")?.attributes["teeming.tenant"], undefined);
-    assert.equal(logByBody("batch mixed")?.attributes["teeming.tenant"], undefined);
+    assert.equal(logByBody("batch agreed")?.attributes["app.tenant"], "org_a");
+    assert.equal(logByBody("batch disagreed")?.attributes["app.tenant"], undefined);
+    assert.equal(logByBody("batch mixed")?.attributes["app.tenant"], undefined);
   } finally {
     await rec.shutdown();
   }

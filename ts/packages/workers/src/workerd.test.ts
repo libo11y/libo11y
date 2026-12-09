@@ -567,9 +567,9 @@ const internalWorker :Workerd.Worker = (
     const base = `http://127.0.0.1:${port}`;
     await waitUntilServing(`${base}/edge-check`, child, () => output);
 
-    // 1. Public edge strips spoofed teeming.tenant baggage while keeping other entries.
+    // 1. Public edge strips spoofed app.tenant baggage while keeping other entries.
     const edgeRes = await fetch(`${base}/edge-check`, {
-      headers: { baggage: "teeming.tenant=org_spoof, keep=ok" },
+      headers: { baggage: "app.tenant=org_spoof, keep=ok" },
     });
     assert.equal(edgeRes.status, 200);
     const edgeJson = (await edgeRes.json()) as { seenBaggage: string | null; seenTenant: string | null };
@@ -579,7 +579,7 @@ const internalWorker :Workerd.Worker = (
     // 2. Authenticated tenant work propagates across DO fetch, DO RPC, service binding fetch+RPC,
     // and queue hop, and dual-exports cumulative + delta.
     const r1 = await fetch(`${base}/org/org_real`, {
-      headers: { baggage: "teeming.tenant=org_spoof" },
+      headers: { baggage: "app.tenant=org_spoof" },
     });
     assert.equal(r1.status, 200, `${await r1.clone().text()}\n${output}`);
     const j1 = (await r1.json()) as {
@@ -661,10 +661,10 @@ const internalWorker :Workerd.Worker = (
       for (const name of ["org.work", "Room/sync", "Room/postNote", "InternalSvc/audit", "queue.note"]) {
         const match = spans.find((s) => s.name === name && (name.includes("/") ? s.kind === 2 : true));
         assert.ok(match, `missing span ${name}`);
-        assert.equal(attrs(match)["teeming.tenant"], "org_real", `${name} must carry org_real`);
+        assert.equal(attrs(match)["app.tenant"], "org_real", `${name} must carry org_real`);
       }
       const edgeSpan = spans.find((s) => s.name === "GET /edge-check");
-      assert.equal(attrs(edgeSpan as Json)["teeming.tenant"], undefined);
+      assert.equal(attrs(edgeSpan as Json)["app.tenant"], undefined);
     }
 
     // Legacy sink: cumulative (2) WITH service.instance.id.
@@ -673,7 +673,7 @@ const internalWorker :Workerd.Worker = (
     const legacySum = legacyHits()[0]?.sum as Json | undefined;
     assert.equal(legacySum?.aggregationTemporality, 2);
 
-    // Gateway sink: delta (1) WITHOUT service.instance.id (including UpDownCounter), carrying teeming.tenant.
+    // Gateway sink: delta (1) WITHOUT service.instance.id (including UpDownCounter), carrying app.tenant.
     const gatewayMetricRes = resourcesOf(gatewaySink.metrics(), "resourceMetrics");
     for (const r of gatewayMetricRes) {
       assert.equal(
@@ -685,7 +685,7 @@ const internalWorker :Workerd.Worker = (
     const gatewaySum = gatewayHits()[0]?.sum as Json | undefined;
     assert.equal(gatewaySum?.aggregationTemporality, 1);
     const firstGatewayDp = (gatewaySum?.dataPoints as Json[] | undefined)?.[0] as Json;
-    assert.equal(attrs(firstGatewayDp)["teeming.tenant"], "org_real");
+    assert.equal(attrs(firstGatewayDp)["app.tenant"], "org_real");
     const gatewayUdcSum = gatewayActive()[0]?.sum as Json | undefined;
     assert.equal(gatewayUdcSum?.aggregationTemporality, 1, "gateway UpDownCounter must use DELTA (1)");
 
