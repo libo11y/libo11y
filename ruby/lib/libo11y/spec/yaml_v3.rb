@@ -55,7 +55,11 @@ module Libo11y
 
       ALIAS_RATIO_LOW = 400_000.0
       ALIAS_RATIO_HIGH = 4_000_000.0
-      MAX_DEPTH = 10_000
+      # libyaml 0.2.6+ counts block and flow levels together, with a default
+      # limit near 1000. Leave room for its scanner's bookkeeping and enforce
+      # the same collection limit with older libyaml builds too.
+      MAX_DEPTH = 900
+      DEPTH_ERROR = "YAML collection nesting exceeds the limit of #{MAX_DEPTH}".freeze
 
       class Handler < Psych::Handler
         # double_quoted holds, for each double-quoted scalar, the index of
@@ -124,7 +128,7 @@ module Libo11y
         end
 
         def start_sequence(anchor, tag, _implicit, _style)
-          raise SyntaxError, "the document nests too deeply" if @stack.length >= MAX_DEPTH
+          raise SyntaxError, DEPTH_ERROR if @stack.length >= MAX_DEPTH
 
           anchor = restore(anchor)
           node = SequenceNode.new(tag: restore(tag), items: [], anchor: anchor)
@@ -138,7 +142,7 @@ module Libo11y
         end
 
         def start_mapping(anchor, tag, _implicit, _style)
-          raise SyntaxError, "the document nests too deeply" if @stack.length >= MAX_DEPTH
+          raise SyntaxError, DEPTH_ERROR if @stack.length >= MAX_DEPTH
 
           anchor = restore(anchor)
           node = MappingNode.new(tag: restore(tag), pairs: [], anchor: anchor)
@@ -268,6 +272,10 @@ module Libo11y
       rescue SyntaxError => e
         e
       rescue Psych::Exception => e
+        # The scanner can look ahead through a complex key before emitting
+        # collection events. Normalize its limit error if it gets there first.
+        return SyntaxError.new(DEPTH_ERROR) if e.message.include?("exceeded maximum nesting depth")
+
         SyntaxError.new(e.message)
       end
 

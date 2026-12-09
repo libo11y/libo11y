@@ -241,13 +241,52 @@ RSpec.describe "Application registries at setup" do
       expect(kind("schema: \"a \\/ b\"\nsurprise: 1\n---\nb: 1\n")).to eq("syntax")
     end
 
-    it "decodes deeply nested YAML << merge chains iteratively without overflowing the stack" do
-      depth = 2_500
-      text = "schema: libo11y.app-registry/v1\nnamespace: acme\nattributes:\n  acme.a: " \
-             "#{"{<<: " * depth}{type: string, sensitivity: internal, cardinality: unbounded}#{"}" * depth}\n"
+    it "decodes long shallow anchored YAML << merge chains iteratively without overflowing the stack" do
+      # The explicit attributes shadow these definitions in the root merge.
+      # Only the final alias is decoded, so the chain costs linear work.
+      text = +"<<:\n  - attributes: &a0 {type: string, sensitivity: internal, cardinality: unbounded}\n"
+      1.upto(2_500) { |i| text << "  - attributes: &a#{i} {<<: *a#{i - 1}}\n" }
+      text << "schema: libo11y.app-registry/v1\nnamespace: acme\nattributes:\n"
+      # Ordinary declarations keep this linear chain within yaml.v3's alias
+      # work budget, which is a separate protection from collection depth.
+      100.times { |i| text << "  acme.seed#{i}: {type: string, sensitivity: internal, cardinality: unbounded}\n" }
+      text << "  acme.a: *a2500\n"
       reg = Libo11y::Spec::AppRegistry.parse(text)
       expect(reg.attributes.fetch("acme.a").type).to eq("string")
       expect(reg.attributes.fetch("acme.a").sensitivity).to eq("internal")
+    end
+
+    [896, 897].each do |merges|
+      it "accepts #{merges + 3} nested YAML collections" do
+        text = "schema: libo11y.app-registry/v1\nnamespace: acme\nattributes:\n  acme.a: " \
+               "#{"{<<: " * merges}{type: string, sensitivity: internal, cardinality: unbounded}#{"}" * merges}\n"
+
+        expect(Libo11y::Spec::AppRegistry.parse(text).attributes.fetch("acme.a").type).to eq("string")
+      end
+    end
+
+    it "reports the Ruby collection nesting limit as a typed syntax error" do
+      text = "schema: libo11y.app-registry/v1\nnamespace: acme\nattributes:\n  acme.a: " \
+             "#{"{<<: " * 898}{type: string, sensitivity: internal, cardinality: unbounded}#{"}" * 898}\n"
+
+      expect { Libo11y::Spec::AppRegistry.parse(text) }
+        .to raise_error(Libo11y::Spec::AppRegistry::ParseError, /syntax: YAML collection nesting exceeds the limit of 900/) do |error|
+          expect(error.kind).to eq("syntax")
+        end
+    end
+
+    it "counts nested sequences toward the same collection limit" do
+      text = "#{"[" * 901}0#{"]" * 901}"
+
+      expect { Libo11y::Spec::AppRegistry.parse(text) }
+        .to raise_error(Libo11y::Spec::AppRegistry::ParseError, /syntax: YAML collection nesting exceeds the limit of 900/)
+    end
+
+    it "normalizes nesting errors when libyaml looks ahead through a complex key" do
+      text = "? #{"[" * 1_200}0#{"]" * 1_200}\n: value\n"
+
+      expect { Libo11y::Spec::AppRegistry.parse(text) }
+        .to raise_error(Libo11y::Spec::AppRegistry::ParseError, /syntax: YAML collection nesting exceeds the limit of 900/)
     end
   end
 end
