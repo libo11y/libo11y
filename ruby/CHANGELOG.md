@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Application registry YAML parsing enforces a 900-collection nesting limit on every platform and raises a typed syntax error naming that limit. Long shallow alias merge chains still resolve iteratively. libyaml 0.2.6 and later previously rejected deeply nested input before Ruby's own limit, which also broke macOS CI.
+
 ## [0.3.0] - 2026-11-29
 
 Renames `Libo11y::Proc` to `Libo11y::ChildProcess`, removes `sdk_provider`,
