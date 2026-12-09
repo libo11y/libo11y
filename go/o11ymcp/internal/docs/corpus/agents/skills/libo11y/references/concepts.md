@@ -28,6 +28,17 @@ libo11y provides one opinionated setup call per language built purely on OpenTel
 | RUM Ops Pack (Grafana and Prometheus) (`ops`) | ops, rum | `libo11y-ops` | `0.2.0` |
 <!-- generated:end platforms:table -->
 
+## Baggage attributes and edge trust (TypeScript, experimental)
+
+`@libo11y/core`, `@libo11y/server`, `@libo11y/workers` and `@libo11y/effect` (`0.10.0`) follow the OpenTelemetry baggage-to-attribute pattern (contrib `BaggageSpanProcessor`) with an allowlist. Other languages do not implement it yet; `docs/SPEC.md` section 6 and `docs/PARITY.md` are authoritative.
+
+- **Allowlist.** `baggageAttributes: ["app.tenant"]` copies that W3C Baggage entry, when present in the active context, onto every span when it starts, every log record, and every synchronous metric data point. Unlisted keys are never copied. Stamping log records and metric points goes beyond contrib.
+- **Setting values.** `withBaggage({ "app.tenant": "org_123" }, fn)` and `getBaggageValue(key)` in core; `withBaggage(entries)` and `getBaggageValue(key)` as Effects in `@libo11y/effect`. `withTenant(key, tenant, fn)` and `currentTenant(key)` are one-key helpers with the key passed explicitly.
+- **Cardinality.** Each listed key is a metric attribute. List only keys with bounded values, never user IDs, request IDs, or free text.
+- **Public edges.** Any client can send a `baggage` header, and the W3C Baggage security considerations treat it as untrusted. `instrumentServe` and `@libo11y/workers` `instrument()` default to `trustBoundary: "public"`, which strips the listed keys (`stripBaggageKeys`, default `baggageAttributes`) from inbound requests and keeps other entries. Set values with `withBaggage` after authentication. Use `trustBoundary: "internal"` only on hops nothing public can reach.
+- **JS RPC.** Durable Object and service-binding RPC carry `traceparent`, `tracestate` and `baggage` from the configured propagator in a plain trailing argument when callers opt in with `propagateRpcContext: true` and callees with `acceptRpcCarrier: true`. No signature: JS RPC is reachable only through bindings inside the account.
+- **Temporality.** `temporalityPreference` follows the OpenTelemetry table (`delta` keeps UpDownCounters CUMULATIVE) and `service.instance.id` stays on every signal. Collapse per-instance series in a collector, not the SDK.
+
 ## RUM data model
 
 RUM organizes client telemetry into six categories:
