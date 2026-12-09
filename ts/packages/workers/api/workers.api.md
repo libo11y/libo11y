@@ -101,7 +101,7 @@ export interface InstrumentOptions<Env> {
     readonly options?: (env: Env) => WorkersOptions;
     readonly serve?: Omit<ServeOptions, "telemetry"> | false;
     readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
-    readonly trustBoundary?: TrustBoundary;
+    readonly trustBoundary?: WorkersTrustBoundary<Env>;
 }
 
 export { instrumentServe }
@@ -181,7 +181,7 @@ export function traceDurableObjectMethod<This, Args extends unknown[], R>(classN
 export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceSpanOptions): T;
 
 // @public
-export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceSpanOptions): T;
+export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceStubOptions): T;
 
 // @public
 export function traceQueueBatch<R>(batch: WorkerMessageBatch | string, fn: (span: Span) => R, options?: TraceQueueBatchOptions): R;
@@ -194,6 +194,12 @@ export interface TraceQueueBatchOptions extends TraceSpanOptions {
 }
 
 // @public
+export function traceRpcMethod<This, Args extends unknown[], R>(serviceName: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceSpanOptions): (this: This, ...args: Args) => R;
+
+// @public
+export function traceRpcMethods<T extends object>(serviceName: string, methods: T, options?: TraceSpanOptions): T;
+
+// @public
 export function traceScheduled<R>(cron: string | WorkerScheduledController, fn: (span: Span) => R, options?: TraceScheduledOptions): R;
 
 // @public
@@ -203,10 +209,18 @@ export interface TraceScheduledOptions extends TraceSpanOptions {
 }
 
 // @public
+export function traceServiceBinding<T extends object>(serviceName: string, binding: T, options?: TraceStubOptions): T;
+
+// @public
 export interface TraceSpanOptions {
     readonly attributes?: Attributes;
     readonly links?: readonly Link[];
     readonly telemetry?: Telemetry;
+}
+
+// @public
+export interface TraceStubOptions extends TraceSpanOptions {
+    readonly propagateRpcContext?: boolean;
 }
 
 export { TrustBoundary }
@@ -279,6 +293,9 @@ export interface WorkersPlatformOptions {
     readonly exporter?: WorkersExporterOptions;
     readonly metricsFlushIntervalMillis?: number;
 }
+
+// @public
+export type WorkersTrustBoundary<Env = unknown> = "public" | "internal" | ((request: Request, env: Env, ctx: WaitUntil) => "public" | "internal");
 
 // (No @packageDocumentation comment for this package)
 

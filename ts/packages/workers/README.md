@@ -265,8 +265,11 @@ attribute. On `2xx` responses, a bounded response body is inspected for OTLP
 Configure `tenantAttribute` (for example `"acme.tenant"`) on `WorkersOptions`
 to stamp every span, log record, and synchronous metric data point recorded
 inside `withTenant(tenant, fn)` with that attribute and propagate it as W3C
-baggage across `instrumentFetch`, service bindings, `traceDurableObjectStub`,
-and detached queue `Carrier`s:
+baggage across `instrumentFetch`, `traceServiceBinding` (both `fetch` and
+`WorkerEntrypoint` RPC via `traceRpcMethod`/`traceRpcMethods`),
+`traceDurableObjectStub` (both `stub.fetch` and Durable Object RPC via
+`traceDurableObjectMethod`/`traceDurableObjectMethods`), and detached queue
+`Carrier`s:
 
 ```ts
 import { instrument, withTenant } from "@libo11y/workers";
@@ -280,7 +283,8 @@ export default instrument(
   },
   {
     // Public fetch handlers strip any inbound tenant baggage by default.
-    // Pass trustBoundary: "internal" on Workers invoked only via service bindings.
+    // Use trustBoundary: "internal" ONLY on Workers with no workers.dev URL,
+    // preview URL, or public route.
     options: (env) => ({
       serviceName: "api",
       environment: env.ENVIRONMENT,
@@ -305,22 +309,43 @@ export default instrument(
 );
 ```
 
-- **Edge stripping:** `instrument()` defaults `trustBoundary` to `"public"` for
-  `fetch` handlers (including when `serve: false`), stripping any inbound W3C
-  baggage entry matching `tenantAttribute` from both the request headers and
-  the extracted context before anything reads it while keeping unrelated
-  baggage entries. Set `trustBoundary: "internal"` (or a per-request classifier
-  function `(request) => "public" | "internal"`) on internal Workers invoked
-  via service bindings. Durable Objects (`instrumentServe` directly) and queue
-  consumers keep inbound tenant baggage by default. For manual handlers, call
-  `stripTenantBaggage(request, tenantAttribute)`.
-- **Delta without isolate identity:** in `"delta"` mode, metric resources omit
-  per-isolate identity (`service.instance.id`, `faas.instance`, `isolate.id`,
-  and `*.isolate.id`) while spans and logs keep `service.instance.id`.
-- **Dual export isolation:** traces, logs, and metrics fan out to the primary
-  exporter and every entry in `additionalExporters` concurrently. Failure of
-  one exporter never blocks or drops another, and each metric exporter runs on
-  its own `FlushMetricReader` with independent aggregation temporality.
+- **Edge stripping and `trustBoundary` safety:** `instrument()` defaults
+  `trustBoundary` to `"public"` for `fetch` handlers (including when
+  `serve: false`), and direct `instrumentServe` calls also default to
+  `"public"` whenever `tenantAttribute` is configured. Inbound W3C baggage
+  matching `tenantAttribute` is stripped from both `Request.headers` and the
+  extracted context before anything reads it, while unrelated baggage entries
+  are preserved.
+  - **`trustBoundary: "internal"` is only safe when the Worker is unreachable
+    from the public internet**: disable `workers.dev` (`workers_dev = false`),
+    disable preview URLs (`preview_urls = false`), and attach no public routes
+    so the Worker can only be reached via trusted Service Bindings or Durable
+    Objects.
+  - **Mixed Workers (public + internal hops):** pass a classifier function
+    `(request, env, ctx) => "public" | "internal"` to `instrument()` (invoked
+    once per request with the full handler arguments). Classify using a
+    non-spoofable signal such as a shared internal secret header checked
+    against `env.INTERNAL_HOP_SECRET`, never a client-controlled `Host` or
+    path header alone.
+  - **Outer HTTP metrics on public Workers:** on public Workers,
+    `http.server.request.duration` (and the outer `instrumentServe` `SERVER`
+    span) carries no tenant attribute because `withTenant` runs inside the
+    handler after authentication. Downstream internal hops (`trustBoundary:
+    "internal"`, Durable Object RPC, service bindings, and queue consumers)
+    and metrics recorded inside `withTenant` carry the tenant attribute.
+  - For manual HTTP handlers, call `stripTenantBaggage(request, tenantAttribute)`.
+- **Delta without isolate identity:** in `"delta"` mode, every metric
+  instrument (including `UpDownCounter` and `ObservableUpDownCounter`) exports
+  `DELTA` temporality and metric resources omit per-isolate identity
+  (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
+  so series from different isolates cannot collide; spans and logs keep
+  `service.instance.id`.
+- **Dual export isolation:** traces, logs, and metrics flush concurrently
+  across all signals and fan out concurrently to the primary exporter and
+  every entry in `additionalExporters`. Each exporter runs with its own
+  bounded share of the flush deadline and independent `FlushMetricReader`
+  temporality, so a hanging or 503-retrying additional exporter never blocks,
+  starves, or drops the primary exporter.
 
 ## Metrics
 

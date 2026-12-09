@@ -135,6 +135,15 @@ export interface ExporterSet {
 }
 
 // @public
+export const FLUSH_SCOPE_SYMBOL: unique symbol;
+
+// @public
+export type FlushScopeRunner = <T>(timeoutMillis: number, fn: () => Promise<T>) => Promise<T>;
+
+// @public
+export function getFlushScope(platform: Platform): FlushScopeRunner | undefined;
+
+// @public
 export function getGlobalTenantAttribute(): string | undefined;
 
 // @public
@@ -533,6 +542,9 @@ export interface RuntimeMetrics {
 
 // @public
 export function selfMeterProviderFor(store: ExemplarStore): MeterProvider | undefined;
+
+// @public
+export function setFlushScope(platform: Platform, runner: FlushScopeRunner): void;
 
 // @public
 export function setLogProcessorFactory(platform: Platform, factory: LogProcessorFactory): void;

@@ -182,7 +182,7 @@ carries one schema URL, `SCHEMA_URL` from `@libo11y/spec`.
 | `resource`                                          | the composed, classified resource                                                           |
 | `effectiveConfig()`                                 | the resolved configuration on one line, as the canary reports it                            |
 | `event(name, attrs?, ctx?)`                         | emits a named event at info under a forced context                                          |
-| `forceFlush(opts?)`                                 | exports everything buffered, signal by signal                                               |
+| `forceFlush(opts?)`                                 | exports everything buffered across logs, metrics and traces concurrently                    |
 | `shutdown(opts?)`                                   | stops every signal. Every call returns the first call's promise                             |
 
 `shutdown` stops logs, metrics and traces concurrently under one deadline,
@@ -223,12 +223,14 @@ injected `metricReader`, `spanProcessor` or `logProcessor` owns its
 exporter, so core reports only what its `shutdown` or `forceFlush` rejects
 with.
 
-`forceFlush` flushes logs, then metrics, then traces. For each signal it
-exports what is buffered and also waits for the exports that were already
-in flight when that signal's turn came, such as a batch the timer had just
-sent. It does not wait for an export that starts later, so flushes that
-overlap do not hold each other back. An export that fails at any point
-while the flush runs is in its report, whichever signal was flushing then.
+`forceFlush` flushes logs, metrics, and traces concurrently under one deadline
+so a hanging or retrying exporter on one signal cannot spend another signal's
+budget. For each signal it exports what is buffered and also waits for the
+exports that were already in flight when the flush began, such as a batch the
+timer had just sent. It does not wait for an export that starts later, so
+flushes that overlap do not hold each other back. An export that fails at any
+point while the flush runs is in its report, reported in deterministic
+`[logs, metrics, traces]` order.
 
 A `forceFlush` that overlaps another still resolves only when what its
 caller emitted before the call has been exported. Upstream's batch log

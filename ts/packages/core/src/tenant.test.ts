@@ -415,6 +415,31 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
       HEADERS_GETTER,
     );
     assert.equal(propagation.getBaggage(extracted)?.getEntry("other.key")?.value, "kept");
+
+    // H1: direct instrumentServe with tenantAttribute configured must default to "public" even
+    // when neither publicEndpoint nor trustBoundary is specified.
+    let defaultSawBaggage: string | null = null;
+    let defaultSawTenant: string | undefined;
+    const defaultHandler = instrumentServe(
+      async (req) => {
+        defaultSawBaggage = req.headers.get("baggage");
+        defaultSawTenant = currentTenant();
+        telemetry.logger.info("default public log");
+        return new Response("ok");
+      },
+      { telemetry, route: () => "/default-public" },
+    );
+    await defaultHandler(new Request("https://edge.test/default-public", { headers }));
+    await telemetry.forceFlush();
+
+    assert.equal(defaultSawBaggage, "other.key=kept");
+    assert.equal(defaultSawTenant, undefined);
+    const defaultSpan = spans.getFinishedSpans().find((s) => s.name === "GET /default-public");
+    assert.equal(defaultSpan?.attributes["teeming.tenant"], undefined);
+    assert.equal(
+      logs.getFinishedLogRecords().find((l) => l.body === "default public log")?.attributes["teeming.tenant"],
+      undefined,
+    );
   } finally {
     await telemetry.shutdown();
   }

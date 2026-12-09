@@ -17,14 +17,18 @@ import {
 } from "@libo11y/core";
 import {
   alarmSpanSpec,
+  captureRpcCarrier,
   DEFAULT_CARRIER_FIELD,
   durableObjectEnrichAttributes,
   durableObjectSpanSpec,
   extractQueueCarrier,
+  extractRpcCarrierContext,
+  makeRpcCarrierEnvelope,
   queueBatchSpanSpec,
   type ScheduledSpanOptions,
   type SpanSpec,
   scheduledSpanSpec,
+  stripRpcCarrierFromArgs,
 } from "@libo11y/core/edge";
 import {
   applyTenantToContext,
@@ -35,12 +39,14 @@ import {
 import {
   type Baggage,
   INVALID_SPAN_CONTEXT,
+  isSpanContextValid,
   type Context as OtelContext,
   type Link as OtelLink,
   SpanKind as OtelSpanKind,
   context as otelContext,
   propagation as otelPropagation,
   trace as otelTrace,
+  ROOT_CONTEXT,
 } from "@opentelemetry/api";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -119,21 +125,48 @@ const BAGGAGE_MERGE_TELEMETRY = {
   },
 } as unknown as Telemetry;
 
-function mergeCarrierBaggage(carriers: readonly (Carrier | null | undefined)[]): Baggage | undefined {
+function mergeCarrierBaggage(
+  carriers: readonly (Carrier | null | undefined)[],
+  tenantAttribute: string | undefined,
+): { readonly baggage: Baggage | undefined; readonly tenantConflict: boolean } {
+  const present = carriers.filter(
+    (c): c is Carrier =>
+      c !== null &&
+      c !== undefined &&
+      (c.traceparent !== "" || (c.baggage !== undefined && c.baggage !== "")),
+  );
   let hasCarrierBaggage = false;
-  for (const c of carriers) {
-    if (c?.baggage !== undefined && c.baggage !== "") {
+  for (const c of present) {
+    if (c.baggage !== undefined && c.baggage !== "") {
       hasCarrierBaggage = true;
       break;
     }
   }
-  if (!hasCarrierBaggage) return undefined;
+  if (!hasCarrierBaggage) return { baggage: undefined, tenantConflict: false };
+
   let ctx = otelContext.active();
-  for (const c of carriers) {
-    if (c?.baggage === undefined || c.baggage === "") continue;
+  const seenTenants = new Set<string>();
+  for (const c of present) {
+    if (tenantAttribute !== undefined && present.length > 1) {
+      if (c.baggage !== undefined && c.baggage !== "") {
+        const single = startLinkedSpan(BAGGAGE_MERGE_TELEMETRY, c, "baggage", {
+          context: ROOT_CONTEXT,
+        }).context;
+        seenTenants.add(otelPropagation.getBaggage(single)?.getEntry(tenantAttribute)?.value ?? "");
+      } else {
+        seenTenants.add("");
+      }
+    }
+    if (c.baggage === undefined || c.baggage === "") continue;
     ctx = startLinkedSpan(BAGGAGE_MERGE_TELEMETRY, c, "baggage", { context: ctx }).context;
   }
-  return otelPropagation.getBaggage(ctx);
+
+  let merged = otelPropagation.getBaggage(ctx);
+  const tenantConflict = tenantAttribute !== undefined && seenTenants.size > 1;
+  if (tenantConflict && merged !== undefined && tenantAttribute !== undefined) {
+    merged = merged.removeEntry(tenantAttribute);
+  }
+  return { baggage: merged, tenantConflict };
 }
 
 type OtelContextTransform = (ctx: OtelContext) => OtelContext;
@@ -243,19 +276,90 @@ export const currentTenant: Effect.Effect<string | undefined> = Effect.withFiber
   }),
 );
 
-function applySpanToValue(value: unknown, name: string, options: Tracer.SpanOptionsNoTrace): unknown {
+function withRpcCarrierEffect<A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  name: string,
+  options: Tracer.SpanOptionsNoTrace,
+  carrier: Carrier | undefined,
+): Effect.Effect<A, E, R> {
+  if (carrier === undefined) return Effect.withSpan(effect, name, options);
+  return Effect.withFiber((fiber) => {
+    const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+    const extracted = extractRpcCarrierContext(carrier, telemetry, otelContext.active());
+    const parentSc = otelTrace.getSpanContext(extracted);
+    const spanOptions: Tracer.SpanOptionsNoTrace =
+      parentSc !== undefined && isSpanContextValid(parentSc)
+        ? {
+            ...options,
+            parent: OtelTracer.makeExternalSpan({
+              traceId: parentSc.traceId,
+              spanId: parentSc.spanId,
+              traceFlags: parentSc.traceFlags,
+              ...(parentSc.traceState === undefined ? {} : { traceState: parentSc.traceState }),
+            }),
+          }
+        : options;
+    const traced = Effect.withSpan(effect, name, spanOptions);
+    const baggage = otelPropagation.getBaggage(extracted);
+    if (baggage === undefined) return traced;
+    const baseTracer = fiber.getRef(Tracer.Tracer);
+    return Effect.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage));
+  });
+}
+
+function withRpcCarrierStream<A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+  name: string,
+  options: Tracer.SpanOptionsNoTrace,
+  carrier: Carrier | undefined,
+): Stream.Stream<A, E, R> {
+  if (carrier === undefined) return Stream.withSpan(stream, name, options);
+  return Stream.unwrap(
+    Effect.withFiber((fiber) => {
+      const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+      const extracted = extractRpcCarrierContext(carrier, telemetry, otelContext.active());
+      const parentSc = otelTrace.getSpanContext(extracted);
+      const spanOptions: Tracer.SpanOptionsNoTrace =
+        parentSc !== undefined && isSpanContextValid(parentSc)
+          ? {
+              ...options,
+              parent: OtelTracer.makeExternalSpan({
+                traceId: parentSc.traceId,
+                spanId: parentSc.spanId,
+                traceFlags: parentSc.traceFlags,
+                ...(parentSc.traceState === undefined ? {} : { traceState: parentSc.traceState }),
+              }),
+            }
+          : options;
+      const traced = Stream.withSpan(stream, name, spanOptions);
+      const baggage = otelPropagation.getBaggage(extracted);
+      if (baggage === undefined) return Effect.succeed(traced);
+      const baseTracer = fiber.getRef(Tracer.Tracer);
+      return Effect.succeed(
+        Stream.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage)),
+      );
+    }),
+  );
+}
+
+function applySpanToValue(
+  value: unknown,
+  name: string,
+  options: Tracer.SpanOptionsNoTrace,
+  carrier?: Carrier,
+): unknown {
   const isEff = Effect.isEffect(value);
   const isStr = Stream.isStream(value);
   if (isEff && isStr) {
-    const tracedEffect = Effect.withSpan(value, name, options);
-    const tracedStream = Stream.withSpan(value, name, options);
+    const tracedEffect = withRpcCarrierEffect(value, name, options, carrier);
+    const tracedStream = withRpcCarrierStream(value, name, options, carrier);
     return Object.assign(tracedEffect, {
       [Stream.TypeId]: tracedStream[Stream.TypeId],
       channel: tracedStream.channel,
     });
   }
-  if (isEff) return Effect.withSpan(value, name, options);
-  if (isStr) return Stream.withSpan(value, name, options);
+  if (isEff) return withRpcCarrierEffect(value, name, options, carrier);
+  if (isStr) return withRpcCarrierStream(value, name, options, carrier);
   return value;
 }
 
@@ -313,7 +417,9 @@ export type LinkedContextOptions = Omit<Tracer.SpanOptionsNoTrace, "root">;
 /**
  * Runs an Effect inside a new root span linked to one or more detached `@libo11y/core` `Carrier`s,
  * preserving caller ambient baggage while merging carrier baggage (carrier keys overwrite matching
- * caller keys).
+ * caller keys). When multiple Carriers disagree on the configured `tenantAttribute`, the tenant
+ * entry is dropped rather than letting the last carrier win; multi-tenant batch consumers should
+ * wrap per-message work with `withTenant`.
  */
 export const withLinkedContext: {
   (
@@ -335,22 +441,31 @@ export const withLinkedContext: {
     name: string,
     options?: LinkedContextOptions,
   ): Effect.Effect<A, E, R> =>
-    Effect.suspend(() => {
-      const carriers = normalizeCarriers(carrier);
-      const carrierLinks = toEffectSpanLinks(linksFromCarriers(carriers));
-      const allLinks = [...carrierLinks, ...(options?.links ?? [])];
-      const mergedBaggage = mergeCarrierBaggage(carriers);
-      const traced = Effect.withSpan(effect, name, {
-        ...options,
-        root: true,
-        ...(allLinks.length > 0 ? { links: allLinks } : {}),
-      });
-      if (mergedBaggage === undefined) return traced;
-      return Effect.withFiber((fiber) => {
+    Effect.suspend(() =>
+      Effect.withFiber((fiber) => {
+        const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+        const tenantAttribute = getTenantAttribute(telemetry) ?? getGlobalTenantAttribute();
+        const carriers = normalizeCarriers(carrier);
+        const carrierLinks = toEffectSpanLinks(linksFromCarriers(carriers));
+        const allLinks = [...carrierLinks, ...(options?.links ?? [])];
+        const { baggage: mergedBaggage, tenantConflict } = mergeCarrierBaggage(carriers, tenantAttribute);
+        const traced = Effect.withSpan(effect, name, {
+          ...options,
+          root: true,
+          ...(allLinks.length > 0 ? { links: allLinks } : {}),
+        });
+        if (mergedBaggage === undefined && !tenantConflict) return traced;
         const baseTracer = fiber.getRef(Tracer.Tracer);
-        return Effect.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, mergedBaggage));
-      });
-    }),
+        const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => {
+          let next = mergedBaggage !== undefined ? otelPropagation.setBaggage(ctx, mergedBaggage) : ctx;
+          if (tenantConflict && tenantAttribute !== undefined) {
+            next = applyTenantToContext(next, undefined, tenantAttribute);
+          }
+          return next;
+        });
+        return Effect.provideService(traced, Tracer.Tracer, wrappedTracer);
+      }),
+    ),
 );
 
 /**
@@ -370,8 +485,9 @@ export function traceDurableObjectMethods<T extends Record<string, unknown>>(
       return [
         name,
         function (this: unknown, ...args: readonly unknown[]) {
-          const result: unknown = Reflect.apply(member, this, args);
-          return applySpanToValue(result, spec.name, spanOptions);
+          const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args);
+          const result: unknown = Reflect.apply(member, this, cleanArgs);
+          return applySpanToValue(result, spec.name, spanOptions, carrier);
         },
       ];
     }),
@@ -410,7 +526,9 @@ export function traceDurableObjectStub<T extends object>(className: string, stub
       const spec = durableObjectSpanSpec(className, prop, OtelSpanKind.CLIENT);
       const spanOptions = specToSpanOptions(spec);
       return (...args: readonly unknown[]) => {
-        const result: unknown = Reflect.apply(member, target, args);
+        const carrier = captureRpcCarrier(undefined, otelContext.active());
+        const callArgs = carrier !== undefined ? [...args, makeRpcCarrierEnvelope(carrier)] : args;
+        const result: unknown = Reflect.apply(member, target, callArgs);
         return applySpanToValue(result, spec.name, spanOptions);
       };
     },

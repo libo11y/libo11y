@@ -17,6 +17,12 @@ export {
 export { stripResourceAttributes } from "./identity.ts";
 export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
 export {
+  FLUSH_SCOPE_SYMBOL,
+  type FlushScopeRunner,
+  getFlushScope,
+  setFlushScope,
+} from "./internal/flush-scope.ts";
+export {
   getLogProcessorFactory,
   LOG_PROCESSOR_SYMBOL,
   type LogProcessorFactory,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseCarrier, serializeCarrier } from "@libo11y/core";
 import { createRecorder } from "@libo11y/test";
+import { SpanKind } from "@opentelemetry/api";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { HttpClient } from "effect/http";
@@ -12,6 +13,8 @@ import {
   currentTenant,
   httpClientLayer,
   layer,
+  traceDurableObjectMethods,
+  traceDurableObjectStub,
   withLinkedContext,
   withTenant,
 } from "./index.ts";
@@ -163,6 +166,101 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
     assert.equal(logByBody("inner log")?.attributes["teeming.tenant"], "org_inner");
     assert.equal(logByBody("cleared log")?.attributes["teeming.tenant"], undefined);
     assert.equal(logByBody("linked log")?.attributes["teeming.tenant"], "org_outer");
+  } finally {
+    await rec.shutdown();
+  }
+});
+
+test("H2: Effect traceDurableObjectStub and traceDurableObjectMethods propagate tenant baggage over RPC", async () => {
+  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  try {
+    let seenArgs: unknown[] = [];
+    const serverMethods = traceDurableObjectMethods("ChannelObject", {
+      send(...args: unknown[]) {
+        seenArgs = args;
+        return Effect.gen(function* () {
+          const t = yield* currentTenant;
+          yield* Effect.log("effect do rpc");
+          return `${String(args[0])}:${t ?? "none"}`;
+        });
+      },
+    });
+
+    // Simulate separate RPC boundary with structured-cloned arguments (separate Effect.runPromise).
+    const rpcStub = traceDurableObjectStub("ChannelObject", {
+      send(...args: unknown[]) {
+        const cloned = structuredClone(args);
+        return Effect.promise(() =>
+          Effect.runPromise(serverMethods.send(...cloned).pipe(Effect.provide(layer(rec.telemetry)))),
+        );
+      },
+    });
+
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* rpcStub.send("hi");
+      }).pipe(Effect.withSpan("api.call"), withTenant("org_eff_do"), Effect.provide(layer(rec.telemetry))),
+    );
+
+    assert.equal(out, "hi:org_eff_do");
+    assert.deepEqual(seenArgs, ["hi"], "DO Effect method must not see internal RPC envelope");
+
+    const doServerSpan = rec
+      .spans()
+      .find((s) => s.name === "ChannelObject/send" && s.kind === SpanKind.SERVER);
+    assert.ok(doServerSpan, "missing ChannelObject/send SERVER span");
+    assert.equal(doServerSpan.attributes["teeming.tenant"], "org_eff_do");
+    assert.equal(
+      rec.logs().find((l) => l.body === "effect do rpc")?.attributes["teeming.tenant"],
+      "org_eff_do",
+    );
+  } finally {
+    await rec.shutdown();
+  }
+});
+
+test("M1: withLinkedContext drops tenant baggage when multiple Carriers disagree, and keeps it when they agree", async () => {
+  const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
+  try {
+    const program = Effect.gen(function* () {
+      const carrierA1 = yield* captureContext.pipe(Effect.withSpan("src.a1"), withTenant("org_a"));
+      const carrierA2 = yield* captureContext.pipe(Effect.withSpan("src.a2"), withTenant("org_a"));
+      const carrierB = yield* captureContext.pipe(Effect.withSpan("src.b"), withTenant("org_b"));
+      const carrierNone = yield* captureContext.pipe(Effect.withSpan("src.none"));
+
+      // 1. Same tenant across all carriers -> keeps tenant.
+      const agreed = yield* currentTenant.pipe(
+        Effect.tap(() => Effect.log("batch agreed")),
+        withLinkedContext([carrierA1, carrierA2], "batch.agreed"),
+      );
+      assert.equal(agreed, "org_a");
+
+      // 2. Conflicting tenants -> drops tenant (instead of last-carrier-wins).
+      const disagreed = yield* currentTenant.pipe(
+        Effect.tap(() => Effect.log("batch disagreed")),
+        withLinkedContext([carrierA1, carrierB], "batch.disagreed"),
+      );
+      assert.equal(disagreed, undefined);
+
+      // 3. Mix of tenanted and untagged carriers -> drops tenant too.
+      const mixed = yield* currentTenant.pipe(
+        Effect.tap(() => Effect.log("batch mixed")),
+        withLinkedContext([carrierA1, carrierNone], "batch.mixed"),
+      );
+      assert.equal(mixed, undefined);
+    });
+
+    await Effect.runPromise(program.pipe(Effect.provide(layer(rec.telemetry))));
+
+    const spanByName = (name: string) => rec.spans().find((s) => s.name === name);
+    assert.equal(spanByName("batch.agreed")?.attributes["teeming.tenant"], "org_a");
+    assert.equal(spanByName("batch.disagreed")?.attributes["teeming.tenant"], undefined);
+    assert.equal(spanByName("batch.mixed")?.attributes["teeming.tenant"], undefined);
+
+    const logByBody = (body: string) => rec.logs().find((l) => l.body === body);
+    assert.equal(logByBody("batch agreed")?.attributes["teeming.tenant"], "org_a");
+    assert.equal(logByBody("batch disagreed")?.attributes["teeming.tenant"], undefined);
+    assert.equal(logByBody("batch mixed")?.attributes["teeming.tenant"], undefined);
   } finally {
     await rec.shutdown();
   }

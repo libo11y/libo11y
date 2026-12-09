@@ -72,7 +72,8 @@ export interface ServeOptions {
    * entry for the configured `tenantAttribute` from the request and extracted context before
    * anything reads it. `"internal"` keeps it (for service bindings, Durable Object calls, and
    * internal hops). May also be a per-request function returning `"public"` or `"internal"`.
-   * Defaults to `"public"` when `publicEndpoint` is true, else `"internal"`.
+   * Defaults to `"public"` whenever `tenantAttribute` is configured on telemetry; internal hops
+   * must opt in explicitly with `trustBoundary: "internal"` (or a classifier function).
    */
   readonly trustBoundary?: TrustBoundary;
   /**
@@ -187,7 +188,7 @@ export function instrumentServe<A extends unknown[]>(
       }
     }
     if (opts.trustBoundary !== undefined) return opts.trustBoundary;
-    return opts.publicEndpoint === true ? "public" : "internal";
+    return "public";
   };
 
   // begin extracts the inbound context and starts the server span, or returns undefined for an

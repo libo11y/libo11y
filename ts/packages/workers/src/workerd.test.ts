@@ -498,7 +498,7 @@ const effectWorker :Workerd.Worker = (
   }
 });
 
-test("workerd: tenant routing, public edge stripping, DO baggage propagation, and cumulative + delta dual export", {
+test("workerd: tenant routing, public edge stripping, DO fetch+RPC, service binding fetch+RPC, queue hop, and cumulative+delta dual export", {
   skip: !underBun,
 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "libo11y-workerd-dual-"));
@@ -517,6 +517,7 @@ test("workerd: tenant routing, public edge stripping, DO baggage propagation, an
 const config :Workerd.Config = (
   services = [
     (name = "app", worker = .appWorker),
+    (name = "internal-svc", worker = .internalWorker),
     (name = "legacy", external = (address = "127.0.0.1:${legacyPort}", http = ())),
     (name = "gateway", external = (address = "127.0.0.1:${gatewayPort}", http = ())),
   ],
@@ -531,9 +532,20 @@ const appWorker :Workerd.Worker = (
     (name = "LEGACY_OTLP", service = "legacy"),
     (name = "GATEWAY_OTLP", service = "gateway"),
     (name = "ROOM", durableObjectNamespace = "Room"),
+    (name = "INTERNAL_SVC", service = (name = "internal-svc", entrypoint = "InternalWorker")),
   ],
   durableObjectNamespaces = [(className = "Room", uniqueKey = "libo11y-dual-room")],
   durableObjectStorage = (inMemory = void),
+);
+
+const internalWorker :Workerd.Worker = (
+  modules = [(name = "worker.js", esModule = embed "worker.js")],
+  compatibilityDate = "${COMPATIBILITY_DATE}",
+  compatibilityFlags = ["nodejs_compat"],
+  bindings = [
+    (name = "LEGACY_OTLP", service = "legacy"),
+    (name = "GATEWAY_OTLP", service = "gateway"),
+  ],
 );
 `,
   );
@@ -562,14 +574,26 @@ const appWorker :Workerd.Worker = (
     assert.equal(edgeJson.seenBaggage, "keep=ok");
     assert.equal(edgeJson.seenTenant, null);
 
-    // 2. Authenticated tenant work propagates to Durable Object and dual-exports cumulative + delta.
+    // 2. Authenticated tenant work propagates across DO fetch, DO RPC, service binding fetch+RPC,
+    // and queue hop, and dual-exports cumulative + delta.
     const r1 = await fetch(`${base}/org/org_real`, {
       headers: { baggage: "teeming.tenant=org_spoof" },
     });
-    assert.equal(r1.status, 200);
-    const j1 = (await r1.json()) as { tenant: string; doTenant: string };
+    assert.equal(r1.status, 200, `${await r1.clone().text()}\n${output}`);
+    const j1 = (await r1.json()) as {
+      tenant: string;
+      doTenant: string;
+      doRpcTenant: string | null;
+      svcFetchTenant: string | null;
+      svcRpcTenant: string | null;
+      queueTenant: string | null;
+    };
     assert.equal(j1.tenant, "org_real");
     assert.equal(j1.doTenant, "org_real");
+    assert.equal(j1.doRpcTenant, "org_real", "tenant must survive DO RPC hop in workerd");
+    assert.equal(j1.svcFetchTenant, "org_real", "tenant must survive service binding fetch hop in workerd");
+    assert.equal(j1.svcRpcTenant, "org_real", "tenant must survive service binding RPC hop in workerd");
+    assert.equal(j1.queueTenant, "org_real", "tenant must survive queue hop in workerd");
 
     const r2 = await fetch(`${base}/org/org_real`);
     assert.equal(r2.status, 200);
@@ -586,37 +610,58 @@ const appWorker :Workerd.Worker = (
       flat(gatewaySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
         (m) => m.name === "org.hits",
       );
+    const gatewayActive = () =>
+      flat(gatewaySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
+        (m) => m.name === "org.active",
+      );
 
     await waitFor(
       () => legacySpans().filter((s) => s.name === "Room/sync").length >= 2,
-      "legacy DO spans",
+      "legacy DO fetch spans",
       legacySink,
     );
     await waitFor(
-      () => gatewaySpans().filter((s) => s.name === "Room/sync").length >= 2,
-      "gateway DO spans",
+      () => gatewaySpans().filter((s) => s.name === "Room/postNote" && s.kind === 2).length >= 2,
+      "gateway DO RPC server spans",
       gatewaySink,
     );
     await waitFor(
-      () => legacyLogs().some((l) => (l.body as Json)?.stringValue === "room synced"),
-      "legacy DO logs",
+      () => gatewaySpans().filter((s) => s.name === "InternalSvc/audit" && s.kind === 2).length >= 2,
+      "gateway service binding RPC server spans",
+      gatewaySink,
+    );
+    await waitFor(
+      () => gatewaySpans().filter((s) => s.name === "queue.note").length >= 2,
+      "gateway queue consumer spans",
+      gatewaySink,
+    );
+    await waitFor(
+      () => legacyLogs().some((l) => (l.body as Json)?.stringValue === "room note posted"),
+      "legacy DO RPC logs",
       legacySink,
     );
     await waitFor(
-      () => gatewayLogs().some((l) => (l.body as Json)?.stringValue === "room synced"),
-      "gateway DO logs",
+      () => gatewayLogs().some((l) => (l.body as Json)?.stringValue === "internal svc audit"),
+      "gateway service binding RPC logs",
+      gatewaySink,
+    );
+    await waitFor(
+      () => gatewayLogs().some((l) => (l.body as Json)?.stringValue === "queue note handled"),
+      "gateway queue logs",
       gatewaySink,
     );
     await waitFor(() => legacyHits().length >= 2, "legacy cumulative metrics", legacySink);
     await waitFor(() => gatewayHits().length >= 2, "gateway delta metrics", gatewaySink);
+    await waitFor(() => gatewayActive().length >= 2, "gateway delta UpDownCounter metrics", gatewaySink);
 
-    // Verify tenant attribute stamped on both sinks (and absent on edge-check).
+    // Verify tenant attribute stamped on both sinks across all hops (and absent on edge-check).
     for (const spans of [legacySpans(), gatewaySpans()]) {
-      const orgSpan = spans.find((s) => s.name === "org.work");
-      const doSpan = spans.find((s) => s.name === "Room/sync");
+      for (const name of ["org.work", "Room/sync", "Room/postNote", "InternalSvc/audit", "queue.note"]) {
+        const match = spans.find((s) => s.name === name && (name.includes("/") ? s.kind === 2 : true));
+        assert.ok(match, `missing span ${name}`);
+        assert.equal(attrs(match)["teeming.tenant"], "org_real", `${name} must carry org_real`);
+      }
       const edgeSpan = spans.find((s) => s.name === "GET /edge-check");
-      assert.equal(attrs(orgSpan as Json)["teeming.tenant"], "org_real");
-      assert.equal(attrs(doSpan as Json)["teeming.tenant"], "org_real");
       assert.equal(attrs(edgeSpan as Json)["teeming.tenant"], undefined);
     }
 
@@ -626,7 +671,7 @@ const appWorker :Workerd.Worker = (
     const legacySum = legacyHits()[0]?.sum as Json | undefined;
     assert.equal(legacySum?.aggregationTemporality, 2);
 
-    // Gateway sink: delta (1) WITHOUT service.instance.id, carrying teeming.tenant on data point.
+    // Gateway sink: delta (1) WITHOUT service.instance.id (including UpDownCounter), carrying teeming.tenant.
     const gatewayMetricRes = resourcesOf(gatewaySink.metrics(), "resourceMetrics");
     for (const r of gatewayMetricRes) {
       assert.equal(
@@ -639,6 +684,8 @@ const appWorker :Workerd.Worker = (
     assert.equal(gatewaySum?.aggregationTemporality, 1);
     const firstGatewayDp = (gatewaySum?.dataPoints as Json[] | undefined)?.[0] as Json;
     assert.equal(attrs(firstGatewayDp)["teeming.tenant"], "org_real");
+    const gatewayUdcSum = gatewayActive()[0]?.sum as Json | undefined;
+    assert.equal(gatewayUdcSum?.aggregationTemporality, 1, "gateway UpDownCounter must use DELTA (1)");
 
     assert.doesNotMatch(output, /Uncaught|Disallowed operation|dropped queued cross-context actions/);
   } finally {

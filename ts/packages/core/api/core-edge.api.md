@@ -39,6 +39,9 @@ export interface BatchQueueMessagesOptions<T> {
 }
 
 // @public
+export function captureRpcCarrier(telemetry?: Telemetry, ctx?: Context): Carrier | undefined;
+
+// @public
 export interface Carrier {
     // (undocumented)
     readonly baggage?: string;
@@ -75,6 +78,9 @@ export interface ExtractQueueCarrierOptions {
 }
 
 // @public
+export function extractRpcCarrierContext(carrier: Carrier, telemetry?: Telemetry, baseCtx?: Context): Context;
+
+// @public
 export interface FetchOptions {
     readonly peerService?: string;
     readonly propagate?: (url: URL) => boolean;
@@ -86,6 +92,9 @@ export function instrumentFetch(fetchImpl?: typeof fetch, opts?: FetchOptions): 
 
 // @public
 export function instrumentServe<A extends unknown[]>(handler: (req: Request, ...rest: A) => Response | Promise<Response>, opts?: ServeOptions): (req: Request, ...rest: A) => Promise<Response>;
+
+// @public
+export function isRpcCarrierEnvelope(value: unknown): value is RpcCarrierEnvelope;
 
 // @public
 export interface LifecycleOptions {
@@ -123,6 +132,9 @@ export type LogValue = string | number | boolean | bigint | null | undefined | U
 };
 
 // @public
+export function makeRpcCarrierEnvelope(carrier: Carrier): RpcCarrierEnvelope;
+
+// @public
 export const OtlpProtobufMetricsSerializer: ISerializer<ResourceMetrics | ResourceMetricsWithExemplars, IExportMetricsServiceResponse>;
 
 // @public
@@ -130,6 +142,17 @@ export function queueBatchSpanSpec(queue: string, messageCount?: number): SpanSp
 
 // @public
 export type ResourceMetricsWithExemplars = ResourceMetrics;
+
+// @public
+export const RPC_CARRIER_ENVELOPE_KEY: "__libo11y_rpc_carrier_v1";
+
+// @public
+export interface RpcCarrierEnvelope {
+    // (undocumented)
+    readonly [RPC_CARRIER_ENVELOPE_KEY]: true;
+    // (undocumented)
+    readonly carrier: Carrier;
+}
 
 // @public
 export interface ScheduledSpanOptions {
@@ -151,6 +174,9 @@ export interface ServeOptions {
     readonly trustBoundary?: TrustBoundary;
     readonly watchBody?: (res: Response) => boolean;
 }
+
+// @public
+export function serviceBindingRpcSpanSpec(serviceName: string, method: string, kind: SpanKind.SERVER | SpanKind.CLIENT): SpanSpec;
 
 // @public
 export function setRoute(route: string): void;
@@ -181,6 +207,12 @@ export interface SpanSpec {
 
 // @public
 export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
+
+// @public
+export function stripRpcCarrierFromArgs(args: readonly unknown[]): {
+    readonly args: unknown[];
+    readonly carrier: Carrier | undefined;
+};
 
 // @public
 export function stripTenantBaggage(request: Request, attribute: string): Request;

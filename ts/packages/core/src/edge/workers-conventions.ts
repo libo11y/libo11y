@@ -46,6 +46,26 @@ export function durableObjectSpanSpec(
   };
 }
 
+/**
+ * Semconv 1.41.0 span specification for a Cloudflare Workers Service Binding RPC invocation.
+ * Uses rpc.system.name and "<Service>/<method>" (never rpc.service or rpc.system).
+ */
+export function serviceBindingRpcSpanSpec(
+  serviceName: string,
+  method: string,
+  kind: SpanKind.SERVER | SpanKind.CLIENT,
+): SpanSpec {
+  const name = `${serviceName}/${method}`;
+  return {
+    name,
+    kind,
+    attributes: {
+      "rpc.system.name": "cloudflare_workers_rpc",
+      "rpc.method": name,
+    },
+  };
+}
+
 /** Attributes to enrich an existing span inside a Durable Object without opening a duplicate span. */
 export function durableObjectEnrichAttributes(className: string): Attributes {
   return { [ATTR_DURABLE_OBJECT_CLASS]: className };

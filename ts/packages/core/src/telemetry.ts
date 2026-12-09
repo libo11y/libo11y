@@ -4,9 +4,9 @@
  * o11y.telemetry.configured canary through the strict path, and only then installs the globals:
  * the context manager, tracer, meter, logger and propagator providers, then the error handler.
  *
- * shutdown stops logs, metrics and traces concurrently under one deadline, so a hung exporter on
- * one signal cannot spend the others' budget. Every caller gets the same promise, which never
- * rejects. forceFlush runs the signals in turn under the same deadline handling.
+ * shutdown and forceFlush stop or flush logs, metrics and traces concurrently under one deadline,
+ * so a hung exporter on one signal cannot spend the others' budget. Every caller of shutdown gets
+ * the same promise, which never rejects.
  *
  * Each signal's exporter is watched (export-watch.ts). A signal is reported as failed when its
  * provider says so, when the deadline passes, or when an export failed while it flushed, which the
@@ -67,6 +67,7 @@ import {
 import { buildResource } from "./identity.ts";
 import { DISABLED_SYMBOL } from "./internal/disabled.ts";
 import { registerExemplarViews } from "./internal/exemplar-views.ts";
+import { getFlushScope } from "./internal/flush-scope.ts";
 import { getLogProcessorFactory } from "./internal/log-processor.ts";
 import { errorClass, REPORT_KEY } from "./internal/report.ts";
 import { seams } from "./internal/seams.ts";
@@ -447,6 +448,7 @@ interface Parts {
   readonly pipeline: LogPipeline;
   readonly logger: CoreLogger;
   readonly sdkMeterProvider: SdkMeterProvider;
+  readonly metricReaders: readonly IMetricReader[];
   readonly meterProvider: PolicyMeterProvider;
   readonly tracerProvider: TracerProvider | undefined;
   readonly loggerProvider: LoggerProvider | undefined;
@@ -522,7 +524,14 @@ class TelemetryHandle implements Telemetry {
   }
 
   private steps(): Step[] {
-    const { loggerProvider: lp, sdkMeterProvider: mp, tracerProvider: tp, watches, injected } = this.parts;
+    const {
+      loggerProvider: lp,
+      sdkMeterProvider: mp,
+      metricReaders,
+      tracerProvider: tp,
+      watches,
+      injected,
+    } = this.parts;
     const isolated = this.parts.platform.isolatedFlushes === true;
     const unowned = (signal: Signal): InjectedPart[] =>
       injected.filter((p) => p.signal === signal && !p.handed && !p.stopped);
@@ -575,58 +584,82 @@ class TelemetryHandle implements Telemetry {
         },
       };
     };
+    const metricsProvider =
+      metricReaders.length > 1
+        ? {
+            shutdown: () => mp.shutdown(),
+            forceFlush: async () => {
+              const results = await Promise.allSettled(metricReaders.map((r) => r.forceFlush()));
+              for (const r of results) {
+                if (r.status === "rejected") throw r.reason;
+              }
+            },
+          }
+        : mp;
     const steps: Step[] = [];
     if (lp !== undefined || unowned("logs").length > 0) steps.push(step("logs", lp));
-    steps.push(step("metrics", mp));
+    steps.push(step("metrics", metricsProvider));
     if (tp !== undefined || unowned("traces").length > 0) steps.push(step("traces", tp));
     return steps;
   }
 
   forceFlush(opts?: LifecycleOptions): Promise<SignalReport> {
-    return this.runFlush(clampTimeout(opts?.timeoutMillis)).catch((err: unknown) =>
+    const timeoutMillis = clampTimeout(opts?.timeoutMillis);
+    const scope = getFlushScope(this.parts.platform);
+    const run = () => this.runFlush(timeoutMillis);
+    return (scope !== undefined ? scope(timeoutMillis, run) : run()).catch((err: unknown) =>
       report([{ signal: "lifecycle", error: err }]),
     );
   }
 
   private async runFlush(timeoutMillis: number): Promise<SignalReport> {
     const timer = deadline(timeoutMillis);
-    const errors: { signal: Signal; error: unknown }[] = [];
     const steps = this.steps();
-    // Every signal is observed from the start: the signals flush in turn, and an export already in
-    // flight can fail while an earlier signal is still flushing.
+    // Flush every signal concurrently under the deadline so a hanging or retrying exporter on one
+    // signal cannot consume another signal's budget. Errors are still reported in deterministic
+    // [logs, metrics, traces] order.
     const seen = steps.map((s) => s.watch.observe());
+    let outcomes: unknown[];
     try {
-      for (const [i, step] of steps.entries()) {
-        // The provider's own failure first, else an export that failed since the flush began.
-        const outcome = (await settle(step.flush, timer.expired)) ?? seen[i]?.failure()?.error;
-        if (outcome === EXPIRED)
-          errors.push({
-            signal: step.signal,
-            error: new Error(`o11y: flush ${step.signal}: deadline exceeded`),
-          });
-        else if (outcome !== undefined)
-          errors.push({ signal: step.signal, error: wrap(`o11y: flush ${step.signal}`, outcome) });
-      }
+      outcomes = await Promise.all(steps.map((s) => settle(s.flush, timer.expired)));
+      outcomes = outcomes.map((outcome, i) => outcome ?? seen[i]?.failure()?.error);
     } finally {
       timer.cancel();
       for (const observation of seen) observation.end();
     }
+    const errors: { signal: Signal; error: unknown }[] = [];
+    steps.forEach((step, i) => {
+      const outcome = outcomes[i];
+      if (outcome === EXPIRED) {
+        errors.push({
+          signal: step.signal,
+          error: new Error(`o11y: flush ${step.signal}: deadline exceeded`),
+        });
+      } else if (outcome !== undefined) {
+        errors.push({ signal: step.signal, error: wrap(`o11y: flush ${step.signal}`, outcome) });
+      }
+    });
     return report(errors);
   }
 
   shutdown(opts?: LifecycleOptions): Promise<SignalReport> {
-    this.shutdownPromise ??= this.runShutdown(clampTimeout(opts?.timeoutMillis)).catch((err: unknown) => {
-      // runShutdown settles every signal itself, so this is a failure of the shutdown machinery.
-      // A global telemetry still gives its globals and the guard back.
-      if (this.installed !== undefined) {
-        try {
-          uninstall(this.installed);
-        } finally {
-          releaseGuard();
+    const timeoutMillis = clampTimeout(opts?.timeoutMillis);
+    const scope = getFlushScope(this.parts.platform);
+    const run = () => this.runShutdown(timeoutMillis);
+    this.shutdownPromise ??= (scope !== undefined ? scope(timeoutMillis, run) : run()).catch(
+      (err: unknown) => {
+        // runShutdown settles every signal itself, so this is a failure of the shutdown machinery.
+        // A global telemetry still gives its globals and the guard back.
+        if (this.installed !== undefined) {
+          try {
+            uninstall(this.installed);
+          } finally {
+            releaseGuard();
+          }
         }
-      }
-      return report([{ signal: "lifecycle", error: err }]);
-    });
+        return report([{ signal: "lifecycle", error: err }]);
+      },
+    );
     return this.shutdownPromise;
   }
 
@@ -1059,6 +1092,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
       pipeline,
       logger,
       sdkMeterProvider,
+      metricReaders: readers,
       meterProvider,
       tracerProvider,
       loggerProvider,

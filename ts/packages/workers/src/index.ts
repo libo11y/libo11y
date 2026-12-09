@@ -46,13 +46,17 @@ export {
   type TraceQueueBatchOptions,
   type TraceScheduledOptions,
   type TraceSpanOptions,
+  type TraceStubOptions,
   traceAlarm,
   traceDurableObjectCall,
   traceDurableObjectMethod,
   traceDurableObjectMethods,
   traceDurableObjectStub,
   traceQueueBatch,
+  traceRpcMethod,
+  traceRpcMethods,
   traceScheduled,
+  traceServiceBinding,
   type WorkerMessageBatch,
   type WorkerScheduledController,
 } from "./adapters.ts";
@@ -64,7 +68,12 @@ export {
   type WorkersFetch,
 } from "./exporters.ts";
 export { scheduleFlush, type WaitUntil, type WorkersFlushOptions } from "./flush.ts";
-export { type InstrumentOptions, instrument, type WorkerHandler } from "./instrument.ts";
+export {
+  type InstrumentOptions,
+  instrument,
+  type WorkerHandler,
+  type WorkersTrustBoundary,
+} from "./instrument.ts";
 export {
   DEFAULT_INSTRUMENT_METRICS_FLUSH_INTERVAL_MILLIS,
   DEFAULT_METRICS_FLUSH_INTERVAL_MILLIS,

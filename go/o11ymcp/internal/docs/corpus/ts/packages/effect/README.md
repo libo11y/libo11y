@@ -245,13 +245,19 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   `undefined` or `""` clears the active tenant within the scope.
 - `withLinkedContext(carrier, name, options?)` and `linkCarriers(carriers)`:
   start a linked root span with merged carrier baggage, or attach deduplicated
-  carrier links onto the active span.
+  carrier links onto the active span. When multiple `Carrier`s disagree on the
+  configured `tenantAttribute`, `withLinkedContext` drops the tenant entry
+  rather than letting the last carrier win; multi-tenant batch consumers
+  should wrap per-message work with `withTenant`.
 - `traceDurableObjectMethods(className, methods)`,
   `traceDurableObjectCall(className, method)`,
   `traceDurableObjectStub(className, stub)` (preserving dual Effect/Stream
   return values) and `enrichDurableObjectRpc(className, handlers)`: emit or
   enrich semconv 1.41.0 Durable Object spans (`<Class>/<method>`,
   `rpc.system.name: "cloudflare_durable_object"`, `o11y.durable_object.class`).
+  `traceDurableObjectStub` and `traceDurableObjectMethods` automatically carry
+  and strip a structured-cloneable RPC carrier envelope so trace context and
+  tenant baggage survive Durable Object RPC calls.
 - `withAlarmSpan(className, callback, links?)`: root `SERVER` alarm span
   with `faas.trigger: "timer"` and optional carrier links.
 - `withCronSpan(cron, jobOrOptions?)`: root `SERVER` scheduled span with
@@ -282,6 +288,10 @@ await rec.shutdown();
   `Metric.registerUnsafe` are not bridged because OpenTelemetry JS has no
   observable histogram or summary instrument (`Counter`, `Frequency` and
   `Gauge` registrations are bridged via `Observable*` instruments).
+- Push `Metric.gauge` series bridge to synchronous OpenTelemetry `Gauge`
+  instruments so updates carry active context attributes (`tenantAttribute`)
+  and exemplars; under `delta` temporality, a synchronous gauge that is not
+  updated during an export interval is not exported for that interval.
 - Effect metrics have no unit, so the instruments have none.
 - Without a global OpenTelemetry context manager, as with a telemetry from
   `createTelemetry` and no recorder, log records are not correlated. The

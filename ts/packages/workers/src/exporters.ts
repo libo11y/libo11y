@@ -347,6 +347,7 @@ export class FetchOtlpExporter<Internal> {
   private readonly serializer: ISerializer<Internal, unknown>;
   private readonly timers: RetryTimers;
   private readonly onFinalFailure: ((err: unknown) => void) | undefined;
+  private readonly isAdditional: boolean;
   private readonly inFlight = new Set<AbortController>();
   private stopped = false;
 
@@ -357,6 +358,7 @@ export class FetchOtlpExporter<Internal> {
     signal: OtlpSignal = "traces",
     timers?: RetryTimers,
     onFinalFailure?: (err: unknown) => void,
+    isAdditional = false,
   ) {
     this.signal = signal;
     this.settings = settings;
@@ -364,6 +366,7 @@ export class FetchOtlpExporter<Internal> {
     this.serializer = serializer;
     this.timers = timers ?? DEFAULT_RETRY_TIMERS;
     this.onFinalFailure = onFinalFailure;
+    this.isAdditional = isAdditional;
   }
 
   private recordFailure(err: unknown): void {
@@ -410,7 +413,16 @@ export class FetchOtlpExporter<Internal> {
     const flushCtx = activeFlushContext();
     const remainingFlush =
       flushCtx !== undefined ? Math.max(0, flushCtx.deadlineAt - startedAt) : Number.POSITIVE_INFINITY;
-    const initialBudget = Math.min(timeoutMillis, remainingFlush);
+    // Additional exporters get their own bounded share slightly inside the flush deadline so a
+    // hanging additional exporter aborts and records its failure metric cleanly before the outer
+    // flush deadline fires, without ever consuming the primary exporter's concurrent share.
+    const flushShare =
+      this.isAdditional && Number.isFinite(remainingFlush) && remainingFlush > 0
+        ? remainingFlush > 80
+          ? remainingFlush - 40
+          : Math.max(1, Math.floor(remainingFlush * 0.8))
+        : remainingFlush;
+    const initialBudget = Math.min(timeoutMillis, flushShare);
     if (initialBudget <= 0) {
       throw new OtlpTimeoutError("o11y: the export did not finish before its deadline");
     }
@@ -604,8 +616,9 @@ class FetchOtlpMetricExporter extends FetchOtlpExporter<ResourceMetrics> impleme
     serializer: ISerializer<ResourceMetrics, unknown>,
     preference: OtlpTemporalityPreference,
     onFinalFailure?: (err: unknown) => void,
+    isAdditional = false,
   ) {
-    super(settings, contentType, serializer, "metrics", undefined, onFinalFailure);
+    super(settings, contentType, serializer, "metrics", undefined, onFinalFailure, isAdditional);
     this.preference = preference;
   }
 
@@ -615,14 +628,17 @@ class FetchOtlpMetricExporter extends FetchOtlpExporter<ResourceMetrics> impleme
 
   selectAggregationTemporality(instrumentType: InstrumentType): AggregationTemporality {
     if (this.preference === "cumulative") return AggregationTemporality.CUMULATIVE;
+    // In delta mode, every instrument (including UpDownCounter / ObservableUpDownCounter) exports
+    // DELTA temporality so stripping per-isolate service.instance.id can never cause cumulative
+    // series from different isolates to collide.
+    if (this.preference === "delta") return AggregationTemporality.DELTA;
+    // lowmemory: DELTA for monotonic counters and histograms; CUMULATIVE for up-down counters and
+    // gauges (lowmemory keeps service.instance.id on metric resources).
     switch (instrumentType) {
       case InstrumentType.COUNTER:
       case InstrumentType.OBSERVABLE_COUNTER:
       case InstrumentType.HISTOGRAM:
         return AggregationTemporality.DELTA;
-      case InstrumentType.OBSERVABLE_GAUGE:
-      case InstrumentType.GAUGE:
-        return this.preference === "delta" ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
       default:
         return AggregationTemporality.CUMULATIVE;
     }
@@ -680,6 +696,7 @@ function buildOtlpSpanExporter(
       "traces",
       undefined,
       (err) => recordFailure("traces", name, err),
+      !inheritEnv,
     );
   });
 }
@@ -702,6 +719,7 @@ function buildOtlpLogExporter(
       "logs",
       undefined,
       (err) => recordFailure("logs", name, err),
+      !inheritEnv,
     );
   });
 }
@@ -725,6 +743,7 @@ function buildOtlpMetricReader(
       json ? OtlpJsonMetricsSerializer : OtlpProtobufMetricsSerializer,
       resolved.temporalityPreference ?? "cumulative",
       (err) => recordFailure("metrics", name, err),
+      !inheritEnv,
     );
     return new FlushMetricReader({
       exporter: exemplarMetricExporter(inner, req.exemplars),

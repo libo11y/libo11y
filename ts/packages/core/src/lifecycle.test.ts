@@ -453,13 +453,9 @@ test("a caller whose deadline passes while it waits for the running flush says s
     t.logger.info("b");
     const impatient = t.forceFlush({ timeoutMillis: 40 });
     const patient = t.forceFlush({ timeoutMillis: 5000 });
-    // Its record has not left, and the report does not say it has. The one deadline covers every
-    // signal, so the signals whose turn never came say the same.
-    assert.deepEqual(failures(await impatient), [
-      ["logs", "o11y: flush logs: deadline exceeded"],
-      ["metrics", "o11y: flush metrics: deadline exceeded"],
-      ["traces", "o11y: flush traces: deadline exceeded"],
-    ]);
+    // Its record has not left, and the report does not say it has. Signals flush concurrently, so
+    // only the blocked logs signal exceeds the deadline while idle metrics and traces still finish.
+    assert.deepEqual(failures(await impatient), [["logs", "o11y: flush logs: deadline exceeded"]]);
     assert.equal(logs.held.length, 1);
 
     logs.batch("a").finish();

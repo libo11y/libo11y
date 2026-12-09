@@ -6,10 +6,11 @@
  * isolated: a flush waits only for what it exports itself, never for another invocation's exports.
  */
 import type { Platform } from "@libo11y/core";
-import { setLogProcessorFactory } from "@libo11y/core/internal";
+import { setFlushScope, setLogProcessorFactory } from "@libo11y/core/internal";
 import { createContextManager } from "./context.ts";
 import { otelEnv } from "./env.ts";
 import { buildExporters, type WorkersExporterOptions } from "./exporters.ts";
+import { activeFlushContext, withFlushContext } from "./flush.ts";
 import { IsolatedBatchLogRecordProcessor } from "./log-processor.ts";
 import { detectWorkersResource } from "./resource.ts";
 
@@ -88,5 +89,12 @@ export function workersPlatform(opts: WorkersPlatformOptions = {}): Platform {
     platform,
     (exporter, batch) => new IsolatedBatchLogRecordProcessor({ exporter, ...batch }),
   );
+  setFlushScope(platform, (timeoutMillis, fn) => {
+    const existing = activeFlushContext();
+    const candidateDeadline = Date.now() + timeoutMillis;
+    const deadlineAt =
+      existing !== undefined ? Math.min(existing.deadlineAt, candidateDeadline) : candidateDeadline;
+    return withFlushContext({ forceMetrics: existing?.forceMetrics ?? false, deadlineAt }, fn);
+  });
   return platform;
 }
