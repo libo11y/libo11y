@@ -236,19 +236,23 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
 
 - `captureContext`: captures the active fiber's propagated span context and
   egress-filtered baggage into a detached `Carrier`.
-- `withTenant(tenant)` (pipeable, `withTenant(effect, tenant)`, or
-  `withTenant(tenant, effect)`) and `currentTenant`: run an Effect inside a
-  tenant routing context across async boundaries and forked child fibers so
-  every Effect span, log record, and metric data point carries the configured
-  `tenantAttribute`, and outgoing HTTP calls (`httpClientLayer`) and detached
-  `Carrier`s (`captureContext`) propagate it as W3C baggage. Passing
-  `undefined` or `""` clears the active tenant within the scope.
+- `withBaggage(entries)` (pipeable, or `withBaggage(effect, entries)`) and
+  `getBaggageValue(key)`: the Effect-native forms of the core helpers
+  (experimental). They run an Effect with `entries` set in the baggage of its
+  OpenTelemetry context across async boundaries and forked child fibers, so
+  every Effect span, log record, and metric data point recorded inside
+  carries each key listed in `baggageAttributes`, and outgoing HTTP calls
+  (`httpClientLayer`) and detached `Carrier`s (`captureContext`) propagate
+  it. An `undefined` or `""` value removes that key within the scope.
+  `withTenant(key, tenant)` (or `withTenant(effect, key, tenant)`) and
+  `currentTenant(key)` are thin one-key helpers over them. Keep listed values
+  bounded, since each is a metric attribute.
 - `withLinkedContext(carrier, name, options?)` and `linkCarriers(carriers)`:
   start a linked root span with merged carrier baggage, or attach deduplicated
-  carrier links onto the active span. When multiple `Carrier`s disagree on the
-  configured `tenantAttribute`, `withLinkedContext` drops the tenant entry
-  rather than letting the last carrier win; multi-tenant batch consumers
-  should wrap per-message work with `withTenant`.
+  carrier links onto the active span. When multiple `Carrier`s disagree on a
+  key listed in `baggageAttributes`, `withLinkedContext` drops that entry
+  rather than letting the last carrier win; batch consumers whose messages
+  carry different values should wrap per-message work with `withBaggage`.
 - `traceDurableObjectMethods(className, methods, options?)`,
   `traceDurableObjectCall(className, method)`,
   `traceDurableObjectStub(className, stub, options?)` (preserving dual
@@ -257,13 +261,14 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   `rpc.system.name: "cloudflare_durable_object"`, `o11y.durable_object.class`).
   Arguments pass through unchanged by default. To propagate trace context
   (parenting the DO `SERVER` span directly to the stub `CLIENT` span) and
-  tenant baggage over DO RPC, deploy callees first with
-  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at
-  least 32 UTF-8 bytes), then enable
-  `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
-  on callers. Envelopes are bound to `(className, method)`; unsigned,
-  cross-method replayed, or forged envelopes are ignored and left untouched.
-  When `propagateRpcContext: true` is enabled, the Effect stub returns an
+  baggage over DO RPC, deploy callees first with `{ acceptRpcCarrier: true }`,
+  then enable `{ propagateRpcContext: true }` on callers. The caller's
+  configured propagator injects `traceparent`, `tracestate` and `baggage`
+  into a plain object appended as one trailing argument, captured inside the
+  `CLIENT` span; the callee removes it and extracts it. No signature is used,
+  because JS RPC is reachable only through bindings inside the account.
+  Non-RPC members (`fetch`, `connect`, `alarm` and the others listed in the
+  `@libo11y/workers` README) never receive it. When `propagateRpcContext: true` is enabled, the Effect stub returns an
   Effect (and dual Stream) for every RPC call, awaiting Effect, Stream, or
   Promise/thenable results; callers invoking raw Promise-based stubs directly
   with `await stub.method()` should use `@libo11y/workers`'s
@@ -299,7 +304,7 @@ await rec.shutdown();
   observable histogram or summary instrument (`Counter`, `Frequency` and
   `Gauge` registrations are bridged via `Observable*` instruments).
 - Push `Metric.gauge` series bridge to synchronous OpenTelemetry `Gauge`
-  instruments so updates carry active context attributes (`tenantAttribute`)
+  instruments so updates carry active context attributes (`baggageAttributes`)
   and exemplars; under `delta` temporality, a synchronous gauge that is not
   updated during an export interval is not exported for that interval.
 - Effect metrics have no unit, so the instruments have none.

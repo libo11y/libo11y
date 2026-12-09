@@ -44,12 +44,12 @@ import {
   ValueType,
 } from "@opentelemetry/api";
 import { globalErrorHandler } from "@opentelemetry/core";
+import { baggageAttributesOf } from "./baggage-attributes.ts";
 import { type ExemplarKind, type ExemplarStore, scopeKey } from "./exemplars.ts";
 import { gateOpen } from "./gate.ts";
 import { type AttributeNoun, failure, type Report, unreadable } from "./internal/report.ts";
 import type { RecordingGate } from "./platform.ts";
 import type { SensitivityPolicy } from "./policy.ts";
-import { resolveTenant } from "./tenant.ts";
 
 const METRIC: AttributeNoun = { one: "metric attribute", all: "metric attributes" };
 
@@ -80,7 +80,7 @@ class PolicyMeter implements Meter {
   private readonly observables: ObservableMap;
   private readonly report: Report;
   private readonly gate: RecordingGate | undefined;
-  private readonly tenantAttribute: string | undefined;
+  private readonly baggageAttributes: readonly string[];
   private readonly batchCallbacks = new WeakMap<BatchObservableCallback, BatchObservableCallback>();
 
   constructor(
@@ -91,7 +91,7 @@ class PolicyMeter implements Meter {
     observables: ObservableMap,
     report: Report,
     gate?: RecordingGate,
-    tenantAttribute?: string,
+    baggageAttributes: readonly string[] = [],
   ) {
     this.sdk = sdk;
     this.scope = scope;
@@ -100,7 +100,7 @@ class PolicyMeter implements Meter {
     this.observables = observables;
     this.report = report;
     this.gate = gate;
-    this.tenantAttribute = tenantAttribute;
+    this.baggageAttributes = baggageAttributes;
   }
 
   // classify reads a measurement's attributes once, into an object this meter owns, and keeps the
@@ -135,10 +135,12 @@ class PolicyMeter implements Meter {
         }
       }
     }
-    if (this.tenantAttribute !== undefined && activeCtx !== undefined) {
-      const tenant = resolveTenant(activeCtx, this.tenantAttribute);
-      if (tenant !== undefined && this.policy.keepsMetricKey(this.tenantAttribute)) {
-        out[this.tenantAttribute] = tenant;
+    if (activeCtx !== undefined) {
+      const fromBaggage = baggageAttributesOf(activeCtx, this.baggageAttributes);
+      if (fromBaggage !== undefined) {
+        for (const [k, v] of Object.entries(fromBaggage)) {
+          if (this.policy.keepsMetricKey(k)) out[k] = v;
+        }
       }
     }
     return out as Attributes;
@@ -290,7 +292,7 @@ export class PolicyMeterProvider implements MeterProvider {
   private readonly observables: ObservableMap = new WeakMap();
   private readonly report: Report;
   private readonly gate: RecordingGate | undefined;
-  private readonly tenantAttribute: string | undefined;
+  private readonly baggageAttributes: readonly string[];
 
   /**
    * Wraps the SDK provider sdk. Classifies with policy and offers measurements to exemplars. What a
@@ -304,13 +306,13 @@ export class PolicyMeterProvider implements MeterProvider {
     exemplars: ExemplarStore,
     report?: (err: unknown) => void,
     gate?: RecordingGate,
-    tenantAttribute?: string,
+    baggageAttributes: readonly string[] = [],
   ) {
     this.sdk = sdk;
     this.policy = policy;
     this.store = exemplars;
     this.gate = gate;
-    this.tenantAttribute = tenantAttribute;
+    this.baggageAttributes = baggageAttributes;
     const to = report ?? globalErrorHandler;
     this.report = (err) => {
       try {
@@ -330,7 +332,7 @@ export class PolicyMeterProvider implements MeterProvider {
       this.observables,
       this.report,
       this.gate,
-      this.tenantAttribute,
+      this.baggageAttributes,
     );
   }
 }

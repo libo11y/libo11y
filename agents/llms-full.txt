@@ -1201,6 +1201,17 @@ libo11y provides one opinionated setup call per language built purely on OpenTel
 | RUM Ops Pack (Grafana and Prometheus) (`ops`) | ops, rum | `libo11y-ops` | `0.2.0` |
 <!-- generated:end platforms:table -->
 
+## Baggage attributes and edge trust (TypeScript, experimental)
+
+`@libo11y/core`, `@libo11y/server`, `@libo11y/workers` and `@libo11y/effect` (`0.10.0`) follow the OpenTelemetry baggage-to-attribute pattern (contrib `BaggageSpanProcessor`) with an allowlist. Other languages do not implement it yet; `docs/SPEC.md` section 6 and `docs/PARITY.md` are authoritative.
+
+- **Allowlist.** `baggageAttributes: ["app.tenant"]` copies that W3C Baggage entry, when present in the active context, onto every span when it starts, every log record, and every synchronous metric data point. Unlisted keys are never copied. Stamping log records and metric points goes beyond contrib.
+- **Setting values.** `withBaggage({ "app.tenant": "org_123" }, fn)` and `getBaggageValue(key)` in core; `withBaggage(entries)` and `getBaggageValue(key)` as Effects in `@libo11y/effect`. `withTenant(key, tenant, fn)` and `currentTenant(key)` are one-key helpers with the key passed explicitly.
+- **Cardinality.** Each listed key is a metric attribute. List only keys with bounded values, never user IDs, request IDs, or free text.
+- **Public edges.** Any client can send a `baggage` header, and the W3C Baggage security considerations treat it as untrusted. `instrumentServe` and `@libo11y/workers` `instrument()` default to `trustBoundary: "public"`, which strips the listed keys (`stripBaggageKeys`, default `baggageAttributes`) from inbound requests and keeps other entries. Set values with `withBaggage` after authentication. Use `trustBoundary: "internal"` only on hops nothing public can reach.
+- **JS RPC.** Durable Object and service-binding RPC carry `traceparent`, `tracestate` and `baggage` from the configured propagator in a plain trailing argument when callers opt in with `propagateRpcContext: true` and callees with `acceptRpcCarrier: true`. No signature: JS RPC is reachable only through bindings inside the account.
+- **Temporality.** `temporalityPreference` follows the OpenTelemetry table (`delta` keeps UpDownCounters CUMULATIVE) and `service.instance.id` stays on every signal. Collapse per-instance series in a collector, not the SDK.
+
 ## RUM data model
 
 RUM organizes client telemetry into six categories:
@@ -4922,7 +4933,7 @@ current releases" lists those.
 | Middleware: Connect RPC | full | `o11yconnect` (nested module, otelconnect, connect-go v1): server and client interceptors, adopt by default, `WithPublicEndpoint`, `WithIgnoreHealthChecks`, `WithCanonicalLine` (needs `WithSDK`); a panicking handler marks the server span Error; `rpc.system.name` reports the wire protocol (`connectrpc` or `grpc`) | planned | not implemented yet | excluded | no Connect RPC implementation exists for Zig | full | `libo11y.connect` (`libo11y[connect]`, `connectrpc` 0.13): async and sync server and client unary and streaming interceptors implementing direct `connectrpc` protocols with per-step context isolation and abandoned-stream cleanup, reports `connectrpc` or `grpc` from the wire protocol, `public_endpoint`, `ignore_health_checks`, canonical log line with `telemetry=`, and unhandled handler exceptions mark the server span Error | excluded | no Connect RPC implementation exists for C | full | `libo11y-connect` server and client instrumentation (`connectrpc` / `grpc`), `with_router`, `with_registered_methods`, `wrap_service`, `with_public_endpoint`, `with_ignore_health_checks`, and `with_canonical_line` |
 | Database client instrumentation | full | `o11ysql` (nested module, libo11y's own connector wrapper): semconv client spans only under a parent, `db.client.operation.duration` with exemplars, pool metrics from `sql.DB.Stats`; sanitized `db.query.text` only for `postgresql`, `sqlite`, `mysql`, and `mariadb` | planned | not implemented yet | full | `o11ypg` (lazy, `-Dpg=true`, `pg.zig`) and `o11ysqlite` (lazy, `-Dsqlite=true`, `zig-sqlite`): parent-gated client spans, `db.client.operation.duration` with exemplars, PostgreSQL and SQLite SQL sanitizers that omit `db.query.text` when a statement's literal boundaries depend on server settings, as Go's do, error codes, and observable pool metrics in `o11ypg` | full | `libo11y.dbapi` (DB-API 2.0 `wrap`, `sqlite3` built in, `psycopg` 3 via `libo11y[psycopg]`): parent-gated client spans, `db.client.operation.duration` with exemplars, SQL literal sanitization for `postgresql`, `sqlite`, `mysql`, and `mariadb`, and `register_pool_metrics` for `psycopg_pool` | planned | no C database client wrapper yet | full | `libo11y-sqlx` (`O11yPool`, `O11yConnection`, `O11yTransaction` over `sqlx` 0.9, MSRV 1.94): parent-gated client spans, sanitized `db.query.text` (with `IN (?, ?, ...)` list collapsing) for `postgresql`, `sqlite`, `mysql`, and `mariadb`, `db.client.operation.duration` with exemplars, and pool gauges |
 | Detached work (jobs, queues) | full | `Capture` -> `Carrier` (text and SQL serializable, at most 32 KiB, egress-filtered baggage), `StartLinked` starts a linked root span and merges the carrier's baggage; `SDK.Capture`, `SDK.StartLinked` for `New` | full | `@libo11y/core` `Carrier` (`captureContext`, `serializeCarrier`, `parseCarrier`, `parseCarrierStrict`, `startLinkedSpan`, `linksFromCarriers`, `MAX_CARRIER_BYTES` 32 KiB bound, Go-compatible text encoding verified against `conformance/vectors/detached-carrier.json`, egress-filtered baggage, caller baggage merge) plus `@libo11y/core/edge` queue carrier codec (`attachQueueCarrier`, `extractQueueCarrier`, `batchQueueMessages`) | full | `o11y.detached` (`Carrier` up to 32 KiB with `marshalText`/`unmarshalText`, egress-filtered baggage, `captureFrom`/`startLinked` and `Telemetry.captureDetached`/`startLinked`) | full | `libo11y.detached`: `copy_context` (sync and `async def`), `Carrier` (32 KiB bound enforced on construction and serialization, Go-compatible text encoding, egress-filtered baggage), `capture`, `restore_baggage`, and `start_linked` | full | `o11y_detached_capture`, `o11y_detached_marshal`, `o11y_detached_unmarshal`, and `o11y_detached_start_linked` (up to 32 KiB, egress-filtered baggage) | full | `libo11y::detached` (`Carrier` with text and serde forms, 32 KiB bound, Go's encoding byte for byte, egress-filtered baggage, `capture`, `start_linked`, and `Sdk::capture`/`start_linked`) |
-| Tenant routing, edge stripping, and Workers dual export | planned | not implemented yet (TS only) | full | `tenantAttribute` option, `withTenant`/`currentTenant` (Promise and Effect), automatic span/log/metric stamping and W3C baggage propagation, `stripTenantBaggage` and `trustBoundary` (`"public"` default on `@libo11y/workers` `instrument().fetch`, `"internal"` for trusted hops), delta metric isolate-identity stripping, `additionalExporters` dual export with independent temporality and failure isolation, and `o11y.export.failures` self-metric | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) |
+| Baggage attributes, public edge stripping, JS RPC context, and Workers multiple exporters (experimental) | planned | not implemented yet (TS only) | full | experimental, spec section 6 ("Baggage attributes, edge stripping, RPC context, and Workers dual export"), not in `spec/registry`: `baggageAttributes` allowlist copying W3C Baggage entries onto spans, log records and synchronous metric points (contrib `BaggageSpanProcessor` pattern, extended to logs and metrics), `withBaggage`/`getBaggageValue` and the one-key helpers `withTenant(key, tenant, fn)`/`currentTenant(key)` (Promise and Effect), `trustBoundary` (`"public"` default on `instrumentServe` and `@libo11y/workers` `instrument().fetch`) stripping `stripBaggageKeys` (default `baggageAttributes`) from inbound requests while keeping other entries, opt-in plain W3C context propagation over Durable Object and service-binding JS RPC (`propagateRpcContext`/`acceptRpcCarrier`, configured TextMapPropagator, no signature), spec-compliant `temporalityPreference` (`cumulative`, `delta`, `lowmemory`) with `service.instance.id` kept on every signal, `additionalExporters` (several processors and metric readers, each reader with its own temporality, with flush-deadline sharing under `ctx.waitUntil`), and the `o11y.export.failures` self-metric | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) | planned | not implemented yet (TS only) |
 | Child-process and framed-socket propagation | full | `o11yproc`: `TRACEPARENT`/`TRACESTATE` environment carriers, `Inject`/`Extract` over `map[string]string` | planned | not implemented yet | full | `o11y.proc`: `envEntries`/`injectEnvMap`/`clearEnvMap`/`extractEnv` for `TRACEPARENT`/`TRACESTATE`, plus SDK-scoped `inject`/`extract` over string maps | full | `libo11y.proc`: `env_carrier`, `child_env`, `extract_env` (`TRACEPARENT`/`TRACESTATE`, never baggage), and `inject_frame`/`extract_frame` over string maps | full | `o11y_proc_env_entries` and `o11y_proc_extract_env` for `TRACEPARENT`/`TRACESTATE`, plus `o11y_inject`/`o11y_extract` over `o11y_carrier_t` for framed sockets and string-pair carriers | full | `libo11y::proc`: `TRACEPARENT`/`TRACESTATE` carriers for `std::process::Command` and maps, taking `&Sdk` or `&Propagator` explicitly (no global-only dependency) |
 | Application attribute registry at runtime | full | `WithAppRegistry(fs.FS, path)`: validated at init, keys classified like spec keys on every signal; sensitivity only, not cardinality | full | the `registry` option (raw or compiled) and `loadAppRegistry(path)`, validated at init with Go's messages. Sensitivity only, not cardinality | full | `Options.app_registries` (`.file`, `.bytes`, or a parsed `.registry`): strict YAML parser and Go-compatible validator, keys classified like spec keys on every signal; sensitivity only, not cardinality | full | `Options.app_registry` (file path or sequence of paths): strict YAML parser and Go-compatible validator passing all 46 conformance cases; keys classified on every signal (sensitivity only, not cardinality) | full | `o11y_options_t.app_registries` (`o11y_app_registry_source_t` file path or YAML bytes): strict YAML parser and Go-compatible validator, keys classified like spec keys on every signal; sensitivity only, not cardinality | full | `Builder::app_registry` and `Builder::app_registry_file` (`AppRegistry::from_path` / `from_bytes`), strict YAML parser and Go-compatible validator, keys classified like spec keys on every signal; sensitivity only, not cardinality |
 | Ignore lists for noise endpoints | full | `WithIgnorePaths` globs (HTTP, Gin); `WithIgnoreHealthChecks` (gRPC, Connect) | full | `ignorePaths` globs on `instrumentServe`, matched like Go `path.Match` against the decoded path. No health-check option, as there is no gRPC | full | `ignore_paths` globs on `o11yhttp.Server` and `o11yhttpz.Middleware`, matched like Go `path.Match` against the decoded path | full | `ignore_paths` globs on `asgi`/`wsgi` matched like Go `path.Match` against decoded path; `ignore_health_checks` on `grpc` and `connect` | excluded | no HTTP or gRPC server middleware in C | full | `with_ignore_paths` globs (`libo11y-http`, `libo11y-reqwest`, matched like Go `path.Match`); `with_ignore_health_checks` (`libo11y-tonic`, `libo11y-connect`) |
@@ -6776,63 +6787,100 @@ or invoked by an operation so RPC, method, and alarm spans can be filtered
 uniformly by class name alongside semconv 1.41.0 RPC attributes
 (`rpc.system.name`, `rpc.method`).
 
-### Tenant routing, edge stripping, and Workers dual export
+### Baggage attributes, edge stripping, RPC context, and Workers dual export
 
-Implemented in TypeScript only (`ts/v0.10.0`). Other languages do not implement
-these behaviours yet.
+Status: experimental. Implemented in TypeScript only (`ts/v0.10.0`); other
+languages do not implement these behaviours yet (see `docs/PARITY.md`). They
+are SDK behaviours, not telemetry names: nothing here adds a key, metric or
+span shape to `spec/registry`, and the copied baggage keys are chosen by the
+application. Names and shapes may change before another language implements
+them.
 
-- **Tenant routing attribute:** an application configures a generic
-  baggage-safe `tenantAttribute` key (for example `"acme.tenant"`). Inside a
-  tenant scope (`withTenant`), the SDK stamps that attribute onto every span,
-  log record, and synchronous metric data point recorded in that context, and
-  propagates it as W3C baggage across outgoing calls (HTTP fetch, service
-  bindings, Durable Object fetch, opt-in HMAC-authenticated JS RPC calls bound
-  to `(target, method)` with `propagateRpcContext: true` / `acceptRpcCarrier:
-  true` and a shared `rpcCarrierSecret` of at least 32 UTF-8 bytes, and
-  detached `Carrier`s). Work started with no active
-  tenant carries no tenant attribute. When merging multiple detached `Carrier`s
-  that disagree on `tenantAttribute` (such as a multi-tenant queue batch), the
-  tenant entry is dropped and batch consumers set the tenant per message with
-  `withTenant`.
-- **Public edge stripping:** at a public HTTP entry point (`trustBoundary:
-  "public"`, the default for both `@libo11y/workers` `instrument()` `fetch`
-  handlers and `instrumentServe` whenever `tenantAttribute` is configured),
-  any inbound W3C baggage entry for the configured `tenantAttribute` is
-  stripped from both the incoming request headers and the extracted context
-  before anything reads it, while preserving unrelated baggage entries. On
-  public Workers, `http.server.request.duration` carries no tenant attribute
-  because `withTenant` runs inside the handler after authentication. Internal
-  hops opt in explicitly (`trustBoundary: "internal"`, only safe when the
-  Worker has no `workers.dev` URL, preview URL, or public route, or a
-  `(request, env, ctx)` classifier checking a non-spoofable internal signal),
-  and authenticated Durable Object RPC, service-binding RPC, and detached queue
-  carriers preserve it.
-- **Delta metrics without isolate identity:** when a Workers OTLP metric
-  exporter sets `exporter.temporalityPreference: "delta"` explicitly (or sets
-  `stripIsolateIdentity: true` with delta temporality), every instrument
-  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
-  temporality and metric resources omit per-isolate identity
-  (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
-  to prevent isolate-churn cardinality explosion and cross-isolate collisions;
-  spans and logs keep `service.instance.id`. Setting only
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
-  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
-  exported as `CUMULATIVE`). In isolate-stripped delta mode, `UpDownCounter` is
-  suitable for running totals but drifts for level-style values (a dead
-  isolate's last level remains in the sum) and a lost delta batch permanently
-  skews totals; use `Gauge` for level-style values.
-- **Dual export and retry failure counting:** `@libo11y/workers` supports
-  `additionalExporters` alongside the primary `exporter`, each with its own
-  endpoint, `fetch` binding, headers, protocol, and metric temporality (for
-  example cumulative to a legacy path and delta to a tenanted gateway). Spans,
-  logs, and metrics flush concurrently with isolated per-exporter deadline
-  shares so a hanging or retrying additional exporter never blocks, starves,
-  or drops the primary exporter. Transient export failures (network errors,
-  `429`, `502`, `503`, `504`) retry with identical serialized payload bytes and
-  bounded backoff within the invocation's `waitUntil` flush deadline; final
-  failures after retries are exhausted increment the `o11y.export.failures`
-  counter (`{failure}`, labels `o11y.signal`, `o11y.exporter`, `error.type`)
-  recorded in `ROOT_CONTEXT` with no tenant attribute.
+- **Baggage attributes.** `baggageAttributes` lists W3C Baggage keys, each an
+  RFC 7230 token (for example `["app.tenant"]`). When a listed key is present
+  in the baggage of the active OpenTelemetry context, its value is copied as an
+  attribute of the same name onto every span when it starts, every log record,
+  and every synchronous metric data point recorded in that context. Keys not
+  listed are never copied. Work with no matching entry carries no attribute.
+  This is the OpenTelemetry contrib `BaggageSpanProcessor` pattern with a key
+  allowlist. Copying onto log records and metric data points goes beyond
+  contrib, which covers spans only (and logs in some languages).
+- **Cardinality.** Every listed key becomes a metric attribute, and each
+  distinct value starts a new time series on every instrument recorded in
+  its context. List only keys with bounded values, such as an organization
+  ID from a bounded set, never a user ID, request ID or free text. A metric
+  attribute the sensitivity policy drops is not copied onto metrics.
+- **Setting baggage.** `withBaggage(entries, fn)` runs `fn` with the entries
+  set in the context's baggage; an `undefined` or empty value removes that
+  key. `getBaggageValue(key)` reads one entry. `withTenant(key, tenant, fn)`
+  and `currentTenant(key)` are thin helpers over these for one tenant key;
+  the key is explicit so they do not depend on configuration or setup order.
+  The configured propagator carries baggage on every outbound hop (HTTP fetch,
+  service-binding and Durable Object fetch, detached `Carrier`s, and opt-in JS
+  RPC context). When several detached `Carrier`s disagree on a listed key
+  (such as a queue batch mixing values), merging them drops that key, and
+  consumers set it per message.
+- **Public edge stripping.** The security considerations of the W3C Baggage
+  specification treat a received `baggage` header as untrusted input: any
+  client can send one, so baggage must not cross a trust boundary unchecked.
+  A value copied onto telemetry from an inbound header would let any caller
+  choose it. At a public HTTP entry point (`trustBoundary:
+  "public"`, the default for `instrumentServe` and `@libo11y/workers`
+  `instrument()` `fetch` handlers), the listed keys are removed from the
+  request's `baggage` header and from the extracted context before anything
+  reads them; unrelated baggage entries are kept. `stripBaggageKeys` overrides
+  the list and defaults to `baggageAttributes`. The application sets trusted
+  values after authentication with `withBaggage`. An internal hop opts in
+  explicitly with `trustBoundary: "internal"`, which is safe only when the
+  Worker has no `workers.dev` URL, preview URL or public route, or with a
+  `(request, env, ctx)` classifier that checks a signal callers cannot forge.
+  On a public Worker, `http.server.request.duration` carries no listed key,
+  because the application sets it inside the handler.
+- **JS RPC context.** Cloudflare Durable Object RPC and service-binding RPC
+  have no headers. With `propagateRpcContext: true` on the caller's stub, the
+  configured TextMapPropagator injects the active context (`traceparent`,
+  `tracestate` and `baggage` by default) into a plain string map appended as
+  one trailing argument, `{ "__libo11y_rpc_context_v1": { ... } }`. With
+  `acceptRpcCarrier: true` on the callee, that argument is removed and the
+  context is extracted with the same propagator, so the SERVER span parents
+  to the caller's CLIENT span. Both options default to `false`, so default
+  RPC arguments are byte-identical; deploy callees before callers. Non-RPC
+  members (`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`,
+  `alarm`, `dup`, `dispose`, and the WebSocket handlers) never receive the
+  argument. No signature is used: JS RPC is reachable only through bindings
+  inside the account, so the carrier is an internal hop like a
+  service-binding fetch.
+- **Metrics temporality.** `temporalityPreference` on a Workers exporter, and
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`, follow the
+  OpenTelemetry specification table. `cumulative` (the default) exports every
+  instrument `CUMULATIVE`. `delta` exports Counter, ObservableCounter and
+  Histogram `DELTA`, and UpDownCounter and ObservableUpDownCounter
+  `CUMULATIVE`. `lowmemory` exports Counter and Histogram `DELTA`, and
+  ObservableCounter, UpDownCounter and ObservableUpDownCounter `CUMULATIVE`.
+  The resource, `service.instance.id` included, is the same on every signal
+  whatever the preference. OpenTelemetry's metric data model assumes one
+  writer per stream, which `service.instance.id` provides: delta streams from
+  many isolates with that identity removed collide, and a backend sees
+  overlapping writes, unless something downstream aggregates them. Collapsing
+  per-instance series belongs in a collector, for example an `attributes` or
+  `transform` processor that drops `service.instance.id` followed by an
+  aggregating processor or consumer, not in the SDK.
+- **Multiple exporters.** `@libo11y/workers` `additionalExporters` adds
+  exporters beside the primary `exporter`, each with its own endpoint,
+  `fetch` binding, headers, protocol and metric temporality. This is
+  OpenTelemetry's standard model of several span and log record processors
+  and several metric readers on one provider, each reader with its own
+  temporality. The Workers-specific part is the flush deadline under
+  `ctx.waitUntil`: signals flush concurrently, and each additional exporter
+  gets a bounded share of the remaining deadline, so a hanging or retrying
+  additional exporter never blocks, starves or drops the primary exporter.
+- **Export failure counting.** Transient export failures (network errors,
+  `429`, `502`, `503`, `504`) retry with identical serialized payload bytes
+  and bounded backoff within the flush deadline. A final failure after
+  retries increments the `o11y.export.failures` counter (`{failure}`,
+  attributes `o11y.signal`, `o11y.exporter` and `error.type`), recorded in
+  `ROOT_CONTEXT` on the SDK meter provider, so it carries no baggage
+  attribute. The metric is experimental and not yet in `spec/registry`.
 
 ## 7. Versioning
 
@@ -10967,31 +11015,31 @@ allowed values. An option that is `undefined` or `null` is not given and
 takes its default. The `OTEL_*` variables are not checked this way. Each
 keeps its own rule.
 
-| Option                                              | Effect                                                                                                                                                                                     |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                                                                                  |
-| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                                                                                        |
-| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                                                                                    |
-| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                                                                            |
-| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it                                                               |
-| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string                                                               |
-| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                                                                                |
-| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                                                                               |
-| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                                                                                         |
-| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                                                                                        |
-| `logExport`                                         | export logs over OTLP. Default `true`                                                                                                                                                      |
-| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                                                                                |
-| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it                                                                 |
-| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                                                                                         |
-| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                                                                             |
-| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                                                                                |
-| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                                                                                     |
-| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                                                                                |
-| `tenantAttribute`                                   | optional baggage-safe attribute key (for example `"acme.tenant"`). Inside `withTenant`, stamped on every span, log record and synchronous metric data point and propagated via W3C baggage |
-| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span                                                             |
-| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                                                                           |
-| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                                                                                  |
-| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`)                                                           |
+| Option                                              | Effect                                                                                                                                                                      |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                                                                   |
+| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                                                                         |
+| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                                                                     |
+| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                                                             |
+| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it                                                |
+| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string                                                |
+| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                                                                 |
+| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                                                                |
+| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                                                                          |
+| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                                                                         |
+| `logExport`                                         | export logs over OTLP. Default `true`                                                                                                                                       |
+| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                                                                 |
+| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it                                                  |
+| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                                                                          |
+| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                                                              |
+| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                                                                 |
+| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                                                                      |
+| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                                                                 |
+| `baggageAttributes`                                 | W3C Baggage keys copied from the active context onto every span, log record and synchronous metric data point (see [Baggage attributes](#baggage-attributes)). Experimental |
+| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span                                              |
+| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                                                            |
+| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                                                                   |
+| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`)                                            |
 
 An injected `logProcessor` is a leg beside the log exporter. It does not
 change where records are exported, and it runs with `logExport: false` and
@@ -11034,6 +11082,58 @@ Integer `OTEL_*` variables (`OTEL_BSP_*`, `OTEL_BLRP_*` and
 `OTEL_METRIC_EXPORT_*`) accept only an untrimmed base-10 integer with an
 optional sign, matching Go's `strconv.Atoi`. Negative or malformed values
 keep the default.
+
+## Baggage attributes
+
+Experimental and TypeScript-only in `0.10.0` (see `docs/SPEC.md` and
+`docs/PARITY.md`).
+
+`baggageAttributes` lists W3C Baggage keys, each an RFC 7230 token. When a
+listed key is present in the active context's baggage, its value is copied as
+an attribute of the same name onto every span when it starts, every log
+record, and every synchronous metric data point recorded in that context.
+Keys not listed are never copied, and work with no matching entry carries no
+attribute. This follows the OpenTelemetry contrib `BaggageSpanProcessor`,
+with a key allowlist, and goes beyond it by also stamping log records and
+metric data points. A metric attribute the sensitivity policy drops is not
+copied.
+
+```ts
+import { getBaggageValue, withBaggage } from "@libo11y/core";
+
+// setupWith({ ..., baggageAttributes: ["app.tenant"] }, platform)
+await withBaggage({ "app.tenant": "org_123" }, async () => {
+  getBaggageValue("app.tenant"); // "org_123"
+  await handle(); // spans, logs and metric points here carry app.tenant
+});
+```
+
+| Function                             | Effect                                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `withBaggage(entries, fn)`           | runs `fn` with `entries` set in the context's baggage. An `undefined` or `""` value removes that key |
+| `getBaggageValue(key, ctx?)`         | one baggage entry of `ctx` (default: the active context), or `undefined`                             |
+| `withTenant(key, tenant, fn)`        | `withBaggage({ [key]: tenant }, fn)`, a helper for the common one-key case                           |
+| `currentTenant(key)`                 | `getBaggageValue(key)`                                                                               |
+| `stripBaggageHeader(header, keys)`   | removes the listed keys from a raw `baggage` header value, keeping other members                     |
+| `stripBaggageFromContext(ctx, keys)` | removes the listed keys from a context's baggage, keeping other entries                              |
+
+`withTenant` and `currentTenant` take the key explicitly rather than reading
+it from configuration, so they behave the same before `setupWith`, with
+several telemetry handles, and with several listed keys.
+
+Baggage is ordinary OpenTelemetry baggage: the configured propagator sends it
+on outbound calls, and detached `Carrier`s capture it. Every listed key is a
+metric attribute, so each distinct value starts new time series. List only
+keys with bounded values, never a user ID, request ID, or free text.
+
+Any client can send a `baggage` header, and the security considerations of
+the W3C Baggage specification treat a received header as untrusted input. So
+`instrumentServe` from `@libo11y/core/edge` defaults `trustBoundary` to
+`"public"`, which removes the keys in `stripBaggageKeys` (default:
+`baggageAttributes`) from the request and the extracted context before the
+handler runs, keeping unrelated entries. Set `trustBoundary: "internal"`, or
+a per-request classifier, only on hops callers cannot reach from outside.
+`stripBaggageFromRequest(request, keys)` does the same for a manual handler.
 
 ## Identity
 
@@ -11567,19 +11667,23 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
 
 - `captureContext`: captures the active fiber's propagated span context and
   egress-filtered baggage into a detached `Carrier`.
-- `withTenant(tenant)` (pipeable, `withTenant(effect, tenant)`, or
-  `withTenant(tenant, effect)`) and `currentTenant`: run an Effect inside a
-  tenant routing context across async boundaries and forked child fibers so
-  every Effect span, log record, and metric data point carries the configured
-  `tenantAttribute`, and outgoing HTTP calls (`httpClientLayer`) and detached
-  `Carrier`s (`captureContext`) propagate it as W3C baggage. Passing
-  `undefined` or `""` clears the active tenant within the scope.
+- `withBaggage(entries)` (pipeable, or `withBaggage(effect, entries)`) and
+  `getBaggageValue(key)`: the Effect-native forms of the core helpers
+  (experimental). They run an Effect with `entries` set in the baggage of its
+  OpenTelemetry context across async boundaries and forked child fibers, so
+  every Effect span, log record, and metric data point recorded inside
+  carries each key listed in `baggageAttributes`, and outgoing HTTP calls
+  (`httpClientLayer`) and detached `Carrier`s (`captureContext`) propagate
+  it. An `undefined` or `""` value removes that key within the scope.
+  `withTenant(key, tenant)` (or `withTenant(effect, key, tenant)`) and
+  `currentTenant(key)` are thin one-key helpers over them. Keep listed values
+  bounded, since each is a metric attribute.
 - `withLinkedContext(carrier, name, options?)` and `linkCarriers(carriers)`:
   start a linked root span with merged carrier baggage, or attach deduplicated
-  carrier links onto the active span. When multiple `Carrier`s disagree on the
-  configured `tenantAttribute`, `withLinkedContext` drops the tenant entry
-  rather than letting the last carrier win; multi-tenant batch consumers
-  should wrap per-message work with `withTenant`.
+  carrier links onto the active span. When multiple `Carrier`s disagree on a
+  key listed in `baggageAttributes`, `withLinkedContext` drops that entry
+  rather than letting the last carrier win; batch consumers whose messages
+  carry different values should wrap per-message work with `withBaggage`.
 - `traceDurableObjectMethods(className, methods, options?)`,
   `traceDurableObjectCall(className, method)`,
   `traceDurableObjectStub(className, stub, options?)` (preserving dual
@@ -11588,13 +11692,14 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   `rpc.system.name: "cloudflare_durable_object"`, `o11y.durable_object.class`).
   Arguments pass through unchanged by default. To propagate trace context
   (parenting the DO `SERVER` span directly to the stub `CLIENT` span) and
-  tenant baggage over DO RPC, deploy callees first with
-  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at
-  least 32 UTF-8 bytes), then enable
-  `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
-  on callers. Envelopes are bound to `(className, method)`; unsigned,
-  cross-method replayed, or forged envelopes are ignored and left untouched.
-  When `propagateRpcContext: true` is enabled, the Effect stub returns an
+  baggage over DO RPC, deploy callees first with `{ acceptRpcCarrier: true }`,
+  then enable `{ propagateRpcContext: true }` on callers. The caller's
+  configured propagator injects `traceparent`, `tracestate` and `baggage`
+  into a plain object appended as one trailing argument, captured inside the
+  `CLIENT` span; the callee removes it and extracts it. No signature is used,
+  because JS RPC is reachable only through bindings inside the account.
+  Non-RPC members (`fetch`, `connect`, `alarm` and the others listed in the
+  `@libo11y/workers` README) never receive it. When `propagateRpcContext: true` is enabled, the Effect stub returns an
   Effect (and dual Stream) for every RPC call, awaiting Effect, Stream, or
   Promise/thenable results; callers invoking raw Promise-based stubs directly
   with `await stub.method()` should use `@libo11y/workers`'s
@@ -11630,7 +11735,7 @@ await rec.shutdown();
   observable histogram or summary instrument (`Counter`, `Frequency` and
   `Gauge` registrations are bridged via `Observable*` instruments).
 - Push `Metric.gauge` series bridge to synchronous OpenTelemetry `Gauge`
-  instruments so updates carry active context attributes (`tenantAttribute`)
+  instruments so updates carry active context attributes (`baggageAttributes`)
   and exemplars; under `delta` temporality, a synchronous gauge that is not
   updated during an export interval is not exported for that interval.
 - Effect metrics have no unit, so the instruments have none.
@@ -13452,19 +13557,34 @@ which `setup` makes libo11y's. A report names the step that failed and
 the class of the error, and never the error's message, because a
 propagator is handed the request's headers and its error can quote them.
 
-| Option           | Effect                                                                                                                                                                                                                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `telemetry`      | the telemetry whose providers and propagator to use. Default: the globals `setup` installs                                                                                                                                                                                              |
-| `route`          | resolves the route template of a request, such as `/projects/:id`, for the span name, `http.route` and the metric. A leading method prefix such as `GET /x` is stripped, and the span is named `<METHOD> <route>` using the normalized request method (`HTTP` for non-standard methods) |
-| `publicEndpoint` | an internet-facing server. Inbound trace context starts a new root span linked to it, instead of becoming its parent. Baggage is still extracted                                                                                                                                        |
-| `ignorePaths`    | URL paths to leave uninstrumented, as Go `path.Match` patterns such as `/healthz` or `/debug/*`, matched against the decoded path as Go matches them                                                                                                                                    |
-| `serverTiming`   | adds `Server-Timing: traceparent;desc="00-<trace>-<span>-<flags>"` to `text/html` responses, so the page can join the server's trace. A span without a valid span context, as with no tracer provider set up, adds no entry                                                             |
-| `canonicalLine`  | emits one `o11y.request.summary` event per request with the request's wide record. It needs `telemetry`                                                                                                                                                                                 |
-| `watchBody`      | `watchBody(res)` decides which responses end the span when the body finishes. Default: `text/html` and `text/event-stream` bodies. Other responses end the span when the handler returns, and keep their `Content-Length` and sendfile                                                  |
+| Option             | Effect                                                                                                                                                                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `telemetry`        | the telemetry whose providers and propagator to use. Default: the globals `setup` installs                                                                                                                                                                                              |
+| `route`            | resolves the route template of a request, such as `/projects/:id`, for the span name, `http.route` and the metric. A leading method prefix such as `GET /x` is stripped, and the span is named `<METHOD> <route>` using the normalized request method (`HTTP` for non-standard methods) |
+| `publicEndpoint`   | an internet-facing server. Inbound trace context starts a new root span linked to it, instead of becoming its parent. Baggage is still extracted                                                                                                                                        |
+| `ignorePaths`      | URL paths to leave uninstrumented, as Go `path.Match` patterns such as `/healthz` or `/debug/*`, matched against the decoded path as Go matches them                                                                                                                                    |
+| `serverTiming`     | adds `Server-Timing: traceparent;desc="00-<trace>-<span>-<flags>"` to `text/html` responses, so the page can join the server's trace. A span without a valid span context, as with no tracer provider set up, adds no entry                                                             |
+| `canonicalLine`    | emits one `o11y.request.summary` event per request with the request's wide record. It needs `telemetry`                                                                                                                                                                                 |
+| `watchBody`        | `watchBody(res)` decides which responses end the span when the body finishes. Default: `text/html` and `text/event-stream` bodies. Other responses end the span when the handler returns, and keep their `Content-Length` and sendfile                                                  |
+| `trustBoundary`    | `"public"` (default), `"internal"`, or a per-request classifier. A public boundary removes the keys in `stripBaggageKeys` from the request's `baggage` header and the extracted context before the handler runs, keeping other entries. A classifier that throws counts as public       |
+| `stripBaggageKeys` | the W3C Baggage keys a public boundary removes. Default: the telemetry's `baggageAttributes`. An empty list removes nothing                                                                                                                                                             |
 
 A framework that routes inside its own handler, such as TanStack Start,
 calls `setRoute(route)` from inside the handler. It sets `http.route` and
 the span name for the current request.
+
+### Baggage attributes
+
+Experimental in `0.10.0`. `baggageAttributes: ["app.tenant"]` in `setup`
+copies that W3C Baggage entry, when present, onto every span, log record and
+synchronous metric data point recorded in its context, as the OpenTelemetry
+contrib `BaggageSpanProcessor` does for spans. Set it after authentication
+with `withBaggage({ "app.tenant": orgId }, fn)` (or `withTenant("app.tenant",
+orgId, fn)`), read it with `getBaggageValue("app.tenant")`, and keep its
+values bounded: each value is a metric attribute. Because any client can send
+a `baggage` header, `instrumentServe` strips the listed keys from inbound
+requests unless `trustBoundary` is `"internal"`. See the core package README
+for the full rules.
 
 ## HTTP clients
 
@@ -14985,7 +15105,7 @@ read, and a signal with nothing injected exports nothing, as in core.
 | ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `env`                        | none                                         | the Worker's env bindings, for their `OTEL_*` variables                                                   |
 | `exporter`                   | from `OTEL_EXPORTER_OTLP_*`                  | where and how to export, as below                                                                         |
-| `additionalExporters`        | none                                         | extra OTLP exporters for dual-export rollouts, each with its own endpoint, `fetch`, and temporality       |
+| `additionalExporters`        | none                                         | extra OTLP exporters, each with its own endpoint, `fetch`, and temporality (experimental)                 |
 | `metricsFlushIntervalMillis` | `0` (`15000` in `instrument()` with `serve`) | minimum time between metric collections in one isolate; `0` collects on every flush and exports on change |
 
 `exporter` (and each entry in `additionalExporters`) takes:
@@ -15016,120 +15136,160 @@ within `Math.min(timeoutMillis, remainingFlushDeadlineMillis)` and failing
 fast whenever the next wait would exceed the remaining deadline. Final export
 failures after retries are exhausted increment the `o11y.export.failures`
 self-metric counter (`METRIC_EXPORT_FAILURES`, labels `o11y.signal`,
-`o11y.exporter`, `error.type`), recorded on `ROOT_CONTEXT` without a tenant
-attribute. On `2xx` responses, a bounded response body is inspected for OTLP
+`o11y.exporter`, `error.type`), recorded on `ROOT_CONTEXT`, so it carries no
+baggage attribute. On `2xx` responses, a bounded response body is inspected for OTLP
 `partialSuccess` rejections without failing the export.
 
-## Tenant routing, edge stripping, and dual export
+## Baggage attributes, edge stripping, RPC context, and multiple exporters
 
-Configure `tenantAttribute` (for example `"acme.tenant"`) on `WorkersOptions`
-to stamp every span, log record, and synchronous metric data point recorded
-inside `withTenant(tenant, fn)` with that attribute and propagate it as W3C
-baggage across `instrumentFetch`, `traceServiceBinding` (both `fetch` and
-`WorkerEntrypoint` RPC via `traceRpcMethod`/`traceRpcMethods`),
-`traceDurableObjectStub` (both `stub.fetch` and Durable Object RPC via
-`traceDurableObjectMethod`/`traceDurableObjectMethods`), and detached queue
-`Carrier`s:
+These features are experimental and TypeScript-only in `0.10.0`
+(`docs/SPEC.md` describes them, `docs/PARITY.md` tracks other languages).
+
+### Baggage attributes
+
+`baggageAttributes` lists W3C Baggage keys, each an RFC 7230 token. When a
+listed key is in the active context's baggage, its value is copied as an
+attribute of the same name onto every span when it starts, every log record,
+and every synchronous metric data point recorded in that context. Unlisted
+keys are never copied. This is the OpenTelemetry contrib
+`BaggageSpanProcessor` pattern with an allowlist, extended to log records and
+metric data points, which contrib does not stamp.
+
+Set baggage after authentication with `withBaggage(entries, fn)` (or the thin
+helper `withTenant(key, tenant, fn)`), and read it with
+`getBaggageValue(key)` (or `currentTenant(key)`). The configured propagator
+carries it across `instrumentFetch`, `traceServiceBinding` and
+`traceDurableObjectStub` `fetch` calls, opt-in JS RPC context (below), and
+detached queue `Carrier`s.
 
 ```ts
-import { instrument, withTenant } from "@libo11y/workers";
+import { instrument, withBaggage } from "@libo11y/workers";
 
 export default instrument(
   {
     async fetch(request: Request, env: Env): Promise<Response> {
-      const orgId = await authenticateOrg(request);
-      return withTenant(orgId, async () => handleAuthenticatedRequest(request, env));
+      const orgId = await authenticateOrg(request); // for example "org_123"
+      return withBaggage({ "app.tenant": orgId }, () => handleRequest(request, env));
     },
   },
   {
-    // Public fetch handlers strip any inbound tenant baggage by default.
-    // Use trustBoundary: "internal" ONLY on Workers with no workers.dev URL,
-    // preview URL, or public route.
     options: (env) => ({
       serviceName: "api",
       environment: env.ENVIRONMENT,
-      tenantAttribute: "acme.tenant",
+      baggageAttributes: ["app.tenant"],
       env,
-      exporter: {
-        name: "legacy",
-        endpoint: "http://legacy-otlp:4318",
-        fetch: (req) => env.LEGACY_OTLP.fetch(req),
-        temporalityPreference: "cumulative",
-      },
-      additionalExporters: [
-        {
-          name: "gateway",
-          endpoint: "http://tenanted-gateway:4318",
-          fetch: (req) => env.GATEWAY_OTLP.fetch(req),
-          temporalityPreference: "delta",
-        },
-      ],
     }),
   },
 );
 ```
 
-- **Edge stripping and `trustBoundary` safety:** `instrument()` defaults
-  `trustBoundary` to `"public"` for `fetch` handlers (including when
-  `serve: false`), and direct `instrumentServe` calls also default to
-  `"public"` whenever `tenantAttribute` is configured. Inbound W3C baggage
-  matching `tenantAttribute` is stripped from both `Request.headers` and the
-  extracted context before anything reads it, while unrelated baggage entries
-  are preserved.
-  - **`trustBoundary: "internal"` is only safe when the Worker is unreachable
-    from the public internet**: disable `workers.dev` (`workers_dev = false`),
-    disable preview URLs (`preview_urls = false`), and attach no public routes
-    so the Worker can only be reached via trusted Service Bindings or Durable
-    Objects.
-  - **Mixed Workers (public + internal hops):** pass a classifier function
-    `(request, env, ctx) => "public" | "internal"` to `instrument()` (invoked
-    once per request with the full handler arguments). Classify using a
-    non-spoofable signal such as a shared internal secret header checked
-    against `env.INTERNAL_HOP_SECRET`, never a client-controlled `Host` or
-    path header alone.
-  - **Outer HTTP metrics on public Workers:** on public Workers,
-    `http.server.request.duration` (and the outer `instrumentServe` `SERVER`
-    span) carries no tenant attribute because `withTenant` runs inside the
-    handler after authentication. Downstream internal hops (`trustBoundary:
-    "internal"`, Durable Object RPC, service bindings, and queue consumers)
-    and metrics recorded inside `withTenant` carry the tenant attribute.
-  - For manual HTTP handlers, call `stripTenantBaggage(request, tenantAttribute)`.
-- **Opt-in authenticated RPC propagation:** `traceDurableObjectStub` and
-  `traceServiceBinding` leave RPC method arguments untouched by default
-  (`propagateRpcContext: false`), and `traceDurableObjectMethod(s)` /
-  `traceRpcMethod(s)` leave inbound arguments untouched by default
-  (`acceptRpcCarrier: false`). To propagate trace context and tenant baggage
-  across Durable Object or `WorkerEntrypoint` RPC calls without HTTP headers:
-  1. **Deploy callees first** with `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at least 32 UTF-8 bytes).
-  2. **Enable callers second** with `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
-     Envelopes are authenticated with HMAC-SHA256 bound to `(target, method)`
-     using `rpcCarrierSecret` shared via `env`; unsigned, wrong-secret,
-     cross-method replayed, or forged envelopes from client data are ignored
-     and left untouched in the argument list. Non-RPC methods (`fetch`,
-     `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
-     `dispose`) never receive an RPC carrier envelope.
-- **Delta without isolate identity:** setting `exporter.temporalityPreference:
-  "delta"` explicitly in code defaults `stripIsolateIdentity` to `true`:
-  metric resources omit per-isolate identity (`service.instance.id`,
-  `faas.instance`, `isolate.id`, and `*.isolate.id`) and every instrument
-  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
-  temporality so series from different isolates cannot collide; spans and logs
-  keep `service.instance.id`. Setting only
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
-  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
-  exported as `CUMULATIVE`) unless `stripIsolateIdentity: true` is also set.
-  - **UpDownCounter vs Gauge in delta mode:** in isolate-stripped delta mode,
-    `UpDownCounter` is right for running totals (additive/subtractive sums),
-    but drifts for level-style values (a dead isolate's last level remains in
-    the aggregated sum) and a lost delta batch skews totals permanently. Use
-    `Gauge` for level-style values (such as current queue depth or active
-    connections per shard).
-- **Dual export isolation:** traces, logs, and metrics flush concurrently
-  across all signals and fan out concurrently to the primary exporter and
-  every entry in `additionalExporters`. Each exporter runs with its own
-  bounded share of the flush deadline and independent `FlushMetricReader`
-  temporality, so a hanging or 503-retrying additional exporter never blocks,
-  starves, or drops the primary exporter.
+Every listed key is a metric attribute, and each distinct value starts new
+time series on every instrument recorded in its context. List only keys with
+bounded values. Never list a user ID, request ID, or free text.
+
+### Public edge stripping and `trustBoundary`
+
+Any client can send a `baggage` header, and the W3C Baggage specification's
+security considerations treat a received header as untrusted input. So
+`instrument()` defaults `trustBoundary` to `"public"` for `fetch` handlers
+(including with `serve: false`), and `instrumentServe` defaults to
+`"public"` too. At a public boundary the keys in `stripBaggageKeys` (default:
+`baggageAttributes`) are removed from `Request.headers` and from the
+extracted context before anything reads them. Unrelated baggage entries are
+kept.
+
+- **`trustBoundary: "internal"` is only safe when the Worker is unreachable
+  from the public internet**: set `workers_dev = false` and
+  `preview_urls = false`, and attach no public routes, so only Service
+  Bindings and Durable Objects reach it.
+- **Mixed Workers:** pass a classifier `(request, env, ctx) => "public" |
+  "internal"`, called once per request. Classify with a signal callers
+  cannot forge, such as a shared secret header checked against `env`, never
+  `Host` or the path alone. A classifier that throws counts as `"public"`.
+- **Outer HTTP metrics on public Workers:** `http.server.request.duration`
+  and the outer `SERVER` span carry no listed key, because the application
+  sets it inside the handler. Internal hops and everything recorded inside
+  `withBaggage` carry it.
+- For a manual HTTP handler, call `stripBaggageFromRequest(request, keys)`
+  and `stripBaggageFromContext(ctx, keys)`.
+
+### JS RPC context
+
+Durable Object RPC and `WorkerEntrypoint` RPC have no headers. The opt-in
+flags carry the W3C context in a plain trailing argument instead:
+
+1. **Deploy callees first** with `{ acceptRpcCarrier: true }` on
+   `traceDurableObjectMethod(s)` or `traceRpcMethod(s)`.
+2. **Enable callers second** with `{ propagateRpcContext: true }` on
+   `traceDurableObjectStub` or `traceServiceBinding`.
+
+The caller's configured TextMapPropagator injects `traceparent`,
+`tracestate` and `baggage` into a plain object, appended as one argument
+`{ __libo11y_rpc_context_v1: { traceparent, tracestate?, baggage? } }`. The
+callee removes it and extracts it with its propagator, so the callee's
+`SERVER` span is a child of the caller's `CLIENT` span. Both flags default to
+`false`, which leaves RPC arguments byte-identical. Non-RPC methods
+(`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
+`dispose`, and the WebSocket handlers) never receive the argument. No
+signature is used: JS RPC is reachable only through bindings inside the
+account, so the callee treats the carrier like headers on an internal
+service-binding fetch.
+
+### Metrics temporality
+
+`temporalityPreference` and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`
+follow the OpenTelemetry specification:
+
+| Preference             | Counter, Histogram | ObservableCounter | UpDownCounter, ObservableUpDownCounter |
+| ---------------------- | ------------------ | ----------------- | -------------------------------------- |
+| `cumulative` (default) | CUMULATIVE         | CUMULATIVE        | CUMULATIVE                             |
+| `delta`                | DELTA              | DELTA             | CUMULATIVE                             |
+| `lowmemory`            | DELTA              | CUMULATIVE        | CUMULATIVE                             |
+
+`service.instance.id` stays on the resource of every signal whatever the
+preference. OpenTelemetry assumes one writer per metric stream, and
+`service.instance.id` is what keeps isolates apart: delta streams from many
+isolates with that identity removed would collide unless something
+downstream aggregates them. To collapse per-isolate series, do it in a
+collector, for example drop `service.instance.id` with an `attributes` or
+`transform` processor and aggregate the result, or use a consumer that
+aggregates deltas across instances.
+
+### Multiple exporters
+
+`additionalExporters` adds exporters beside `exporter`, each with its own
+endpoint, `fetch` binding, headers, protocol and temporality, and none
+inheriting the primary's `OTEL_EXPORTER_OTLP_*` variables. This is
+OpenTelemetry's standard model of several span and log record processors and
+several metric readers on one provider, each reader with its own
+temporality:
+
+```ts
+options: (env) => ({
+  serviceName: "api",
+  environment: env.ENVIRONMENT,
+  env,
+  exporter: {
+    name: "primary",
+    endpoint: "http://otlp-a:4318",
+    fetch: (req) => env.OTLP_A.fetch(req),
+    temporalityPreference: "cumulative",
+  },
+  additionalExporters: [
+    {
+      name: "secondary",
+      endpoint: "http://otlp-b:4318",
+      fetch: (req) => env.OTLP_B.fetch(req),
+      temporalityPreference: "delta",
+    },
+  ],
+}),
+```
+
+The Workers-specific part is the flush deadline under `ctx.waitUntil`: all
+signals flush concurrently, and each additional exporter gets a bounded share
+of the remaining deadline, so a hanging or retrying additional exporter never
+blocks, starves, or drops the primary exporter.
 
 ## Metrics
 

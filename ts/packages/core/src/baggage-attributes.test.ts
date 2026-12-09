@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import {
   type Context,
@@ -9,6 +8,7 @@ import {
   propagation,
   ROOT_CONTEXT,
   type TextMapGetter,
+  trace,
 } from "@opentelemetry/api";
 import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
 import {
@@ -23,19 +23,24 @@ import {
   type ResourceMetrics,
 } from "@opentelemetry/sdk-metrics";
 import { InMemorySpanExporter, type ReadableSpan, type SpanExporter } from "@opentelemetry/sdk-trace";
-import { captureContext, parseCarrier, serializeCarrier, startLinkedSpan } from "./detached.ts";
-import { instrumentFetch } from "./edge/fetch.ts";
 import {
-  makeRpcCarrierEnvelope,
-  RPC_CARRIER_ENVELOPE_KEY,
-  stripRpcCarrierFromArgs,
-} from "./edge/rpc-carrier.ts";
+  currentTenant,
+  getBaggageValue,
+  stripBaggageFromContext,
+  stripBaggageHeader,
+  withBaggage,
+  withTenant,
+} from "./baggage-attributes.ts";
+import { captureContext, parseCarrier, serializeCarrier, startLinkedSpan } from "./detached.ts";
+import { stripBaggageFromRequest } from "./edge/baggage-edge.ts";
+import { instrumentFetch } from "./edge/fetch.ts";
 import { instrumentServe } from "./edge/serve.ts";
-import { stripTenantBaggage } from "./edge/tenant-edge.ts";
 import { O11yError } from "./errors.ts";
+import { extractRpcContext, injectRpcContext, RPC_CONTEXT_KEY, takeRpcContext } from "./rpc-context.ts";
 import { createTelemetryWith, setupWith } from "./telemetry.ts";
-import { currentTenant, stripBaggageHeader, withTenant } from "./tenant.ts";
 import { createTestPlatform, exemplarStoreOf } from "./testing.ts";
+
+const TENANT = "app.tenant";
 
 class AlsContextManager implements ContextManager {
   private readonly als = new AsyncLocalStorage<Context>();
@@ -93,22 +98,67 @@ const HEADERS_GETTER: TextMapGetter<Headers> = {
   get: (carrier, key) => carrier.get(key) ?? undefined,
 };
 
-test("tenantAttribute validates non-empty baggage-safe strings", async () => {
+test("baggageAttributes accepts only arrays of RFC 7230 tokens", async () => {
   const platform = createTestPlatform({ contextManager: () => new AlsContextManager() });
-  for (const bad of ["", "   ", "has space", "bad=key", "bad,key", 42 as unknown as string]) {
+  const bad: unknown[] = ["app.tenant", [""], ["has space"], ["bad=key"], ["bad,key"], [42], ["ok", "é"]];
+  for (const value of bad) {
     await assert.rejects(
       () =>
         createTelemetryWith(
-          { serviceName: "svc", environment: "test", hermetic: true, console: false, tenantAttribute: bad },
+          {
+            serviceName: "svc",
+            environment: "test",
+            hermetic: true,
+            console: false,
+            baggageAttributes: value as readonly string[],
+          },
           platform,
         ),
       (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
-      `expected INVALID_OPTION for ${JSON.stringify(bad)}`,
+      `expected INVALID_OPTION for ${JSON.stringify(value)}`,
     );
+  }
+  const ok = await createTelemetryWith(
+    {
+      serviceName: "svc",
+      environment: "test",
+      hermetic: true,
+      console: false,
+      baggageAttributes: ["app.tenant", "app.plan", "x-y_z!#$%&'*+^`|~"],
+    },
+    platform,
+  );
+  await ok.shutdown();
+});
+
+test("withBaggage and getBaggageValue set, read, override and remove entries", () => {
+  context.setGlobalContextManager(new AlsContextManager());
+  try {
+    assert.equal(getBaggageValue(TENANT), undefined);
+    withBaggage({ [TENANT]: "org_123", "app.plan": "pro" }, () => {
+      assert.equal(getBaggageValue(TENANT), "org_123");
+      assert.equal(getBaggageValue("app.plan"), "pro");
+      assert.equal(currentTenant(TENANT), "org_123");
+      withBaggage({ [TENANT]: undefined }, () => {
+        assert.equal(getBaggageValue(TENANT), undefined);
+        assert.equal(getBaggageValue("app.plan"), "pro", "removing one key keeps the others");
+      });
+      withTenant(TENANT, "org_456", () => {
+        assert.equal(currentTenant(TENANT), "org_456");
+        assert.equal(getBaggageValue("app.plan"), "pro");
+      });
+      withTenant(TENANT, "", () => assert.equal(currentTenant(TENANT), undefined));
+      assert.equal(getBaggageValue(TENANT), "org_123");
+    });
+    assert.equal(getBaggageValue(TENANT), undefined);
+    const explicit = propagation.setBaggage(ROOT_CONTEXT, propagation.createBaggage({ k: { value: "v" } }));
+    assert.equal(getBaggageValue("k", explicit), "v");
+  } finally {
+    context.disable();
   }
 });
 
-test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves untagged work bare", async () => {
+test("allowlisted baggage keys are stamped on spans, logs (logger + bridge) and metric points, other keys are not", async () => {
   const spans = new InMemorySpanExporter();
   const logs = new InMemoryLogRecordExporter();
   const metrics = new CollectingMetricReader();
@@ -120,7 +170,7 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "app.tenant",
+      baggageAttributes: [TENANT],
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -137,7 +187,7 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
     const bridgeLogger = telemetry.loggerProvider.getLogger("bridge");
 
     // Work outside withTenant has no tenant attribute.
-    assert.equal(currentTenant(), undefined);
+    assert.equal(currentTenant(TENANT), undefined);
     tracer.startActiveSpan("untenanted", (s) => {
       telemetry.logger.info("no tenant log");
       counter.add(1, { route: "/health" });
@@ -145,8 +195,8 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
     });
 
     // Work inside withTenant stamps every signal across async boundaries.
-    const result = await withTenant("org_alpha", async () => {
-      assert.equal(currentTenant(), "org_alpha");
+    const result = await withBaggage({ [TENANT]: "org_alpha", "app.secret": "not_listed" }, async () => {
+      assert.equal(currentTenant(TENANT), "org_alpha");
       return await tracer.startActiveSpan("tenanted.root", async (root) => {
         await new Promise((r) => setTimeout(r, 5));
         telemetry.logger.info("inside alpha");
@@ -157,8 +207,8 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
         gauge.record(9, { route: "/items" });
 
         // Nested tenant switches and restores on exit.
-        await withTenant("org_beta", async () => {
-          assert.equal(currentTenant(), "org_beta");
+        await withTenant(TENANT, "org_beta", async () => {
+          assert.equal(currentTenant(TENANT), "org_beta");
           tracer.startActiveSpan("tenanted.beta", (beta) => {
             telemetry.logger.info("inside beta");
             counter.add(3, { route: "/items" });
@@ -166,25 +216,25 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
           });
         });
 
-        assert.equal(currentTenant(), "org_alpha");
+        assert.equal(currentTenant(TENANT), "org_alpha");
 
         // Clearing tenant removes it inside the nested block only.
-        withTenant(undefined, () => {
-          assert.equal(currentTenant(), undefined);
+        withTenant(TENANT, undefined, () => {
+          assert.equal(currentTenant(TENANT), undefined);
           tracer.startActiveSpan("tenanted.cleared", (cleared) => {
             telemetry.logger.info("cleared log");
             cleared.end();
           });
         });
 
-        assert.equal(currentTenant(), "org_alpha");
+        assert.equal(currentTenant(TENANT), "org_alpha");
         root.end();
         return "done";
       });
     });
 
     assert.equal(result, "done");
-    assert.equal(currentTenant(), undefined);
+    assert.equal(currentTenant(TENANT), undefined);
     await telemetry.forceFlush();
 
     const byName = (name: string): ReadableSpan | undefined =>
@@ -193,6 +243,9 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
     assert.equal(byName("tenanted.root")?.attributes["app.tenant"], "org_alpha");
     assert.equal(byName("tenanted.beta")?.attributes["app.tenant"], "org_beta");
     assert.equal(byName("tenanted.cleared")?.attributes["app.tenant"], undefined);
+    // A baggage key not listed in baggageAttributes is never copied onto any signal.
+    for (const span of spans.getFinishedSpans()) assert.equal(span.attributes["app.secret"], undefined);
+    for (const log of logs.getFinishedLogRecords()) assert.equal(log.attributes["app.secret"], undefined);
 
     const logByBody = (body: string): ReadableLogRecord | undefined =>
       logs.getFinishedLogRecords().find((l) => l.body === body);
@@ -223,12 +276,15 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
     assert.equal(findMetric("app.inflight")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
     assert.equal(findMetric("app.latency")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
     assert.equal(findMetric("app.depth")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
+    for (const metric of withExemplars.scopeMetrics.flatMap((sm) => sm.metrics)) {
+      for (const point of metric.dataPoints) assert.equal(point.attributes["app.secret"], undefined);
+    }
   } finally {
     await telemetry.shutdown();
   }
 });
 
-test("withTenant propagates as W3C baggage on instrumentFetch and detached Carriers, and stamps HTTP duration metrics", async () => {
+test("baggage propagates through the configured propagator on instrumentFetch and detached Carriers, and stamps HTTP duration metrics", async () => {
   const spans = new InMemorySpanExporter();
   const logs = new InMemoryLogRecordExporter();
   const metrics = new CollectingMetricReader();
@@ -240,7 +296,7 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "app.tenant",
+      baggageAttributes: [TENANT],
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -267,7 +323,7 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
     );
 
     let serializedCarrier = "";
-    await withTenant("org_prop", async () => {
+    await withTenant(TENANT, "org_prop", async () => {
       await telemetry.tracerProvider.getTracer("app").startActiveSpan("caller", async (span) => {
         await tracedFetch("http://internal.svc/internal/work");
         serializedCarrier = serializeCarrier(captureContext(telemetry));
@@ -320,32 +376,44 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
   }
 });
 
-test("stripBaggageHeader and stripTenantBaggage remove only the tenant key", () => {
-  assert.equal(stripBaggageHeader("app.tenant=org_evil", "app.tenant"), undefined);
-  assert.equal(stripBaggageHeader("app.tenant=org_evil, foo=bar", "app.tenant"), "foo=bar");
+test("stripBaggageHeader, stripBaggageFromRequest and stripBaggageFromContext remove only the listed keys", () => {
+  const keys = [TENANT, "app.plan"];
+  assert.equal(stripBaggageHeader("app.tenant=org_evil", keys), undefined);
+  assert.equal(stripBaggageHeader("app.tenant=org_evil, foo=bar", keys), "foo=bar");
   assert.equal(
-    stripBaggageHeader("foo=1, app.tenant=org_evil;meta=x, bar=2, app.tenant=org_evil2", "app.tenant"),
+    stripBaggageHeader("foo=1, app.tenant=org_evil;meta=x, bar=2, app.plan=gold, app.tenant=org_evil2", keys),
     "foo=1, bar=2",
   );
-  assert.equal(stripBaggageHeader("app%2Etenant=org_evil, keep=yes", "app.tenant"), "keep=yes");
-  assert.equal(stripBaggageHeader("foo=1, bar=2", "app.tenant"), "foo=1, bar=2");
+  assert.equal(stripBaggageHeader("app%2Etenant=org_evil, keep=yes", keys), "keep=yes");
+  assert.equal(stripBaggageHeader("foo=1, bar=2", keys), "foo=1, bar=2");
+  assert.equal(stripBaggageHeader("app.tenant=org_evil", []), "app.tenant=org_evil");
 
   const req = new Request("https://public.example/items", {
     method: "POST",
-    headers: { baggage: "app.tenant=org_spoof, trace.keep=1", "x-custom": "ok" },
+    headers: { baggage: "app.tenant=org_spoof, trace.keep=1, app.plan=gold", "x-custom": "ok" },
     body: "payload",
   });
-  const stripped = stripTenantBaggage(req, "app.tenant");
+  const stripped = stripBaggageFromRequest(req, keys);
   assert.notEqual(stripped, req);
   assert.equal(stripped.headers.get("baggage"), "trace.keep=1");
   assert.equal(stripped.headers.get("x-custom"), "ok");
 
-  // No-op when baggage does not carry the tenant attribute.
+  // No-op when baggage carries none of the keys, or no keys are listed.
   const clean = new Request("https://public.example/items", { headers: { baggage: "other=1" } });
-  assert.equal(stripTenantBaggage(clean, "app.tenant"), clean);
+  assert.equal(stripBaggageFromRequest(clean, keys), clean);
+  assert.equal(stripBaggageFromRequest(req, []), req);
+
+  const ctx = propagation.setBaggage(
+    ROOT_CONTEXT,
+    propagation.createBaggage({ [TENANT]: { value: "org_spoof" }, other: { value: "kept" } }),
+  );
+  const cleaned = stripBaggageFromContext(ctx, keys);
+  assert.equal(propagation.getBaggage(cleaned)?.getEntry(TENANT), undefined);
+  assert.equal(propagation.getBaggage(cleaned)?.getEntry("other")?.value, "kept");
+  assert.equal(stripBaggageFromContext(cleaned, keys), cleaned);
 });
 
-test("instrumentServe strips inbound tenant baggage on public trust boundary and keeps it on internal", async () => {
+test("instrumentServe strips allowlisted inbound baggage on a public trust boundary, keeps unrelated entries, and keeps it on internal", async () => {
   const spans = new InMemorySpanExporter();
   const logs = new InMemoryLogRecordExporter();
   const metrics = new CollectingMetricReader();
@@ -357,7 +425,7 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "app.tenant",
+      baggageAttributes: [TENANT],
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -375,7 +443,7 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
         if (url.pathname === "/public") {
           publicSawBaggageHeader = req.headers.get("baggage");
           publicSawOtherBaggage = propagation.getBaggage(context.active())?.getEntry("other.key")?.value;
-          publicSawTenant = currentTenant();
+          publicSawTenant = currentTenant(TENANT);
           telemetry.logger.info("public log");
         } else {
           telemetry.logger.info("internal log");
@@ -419,14 +487,14 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
     );
     assert.equal(propagation.getBaggage(extracted)?.getEntry("other.key")?.value, "kept");
 
-    // H1: direct instrumentServe with tenantAttribute configured must default to "public" even
+    // Direct instrumentServe with baggageAttributes configured defaults to "public" even
     // when neither publicEndpoint nor trustBoundary is specified.
     let defaultSawBaggage: string | null = null;
     let defaultSawTenant: string | undefined;
     const defaultHandler = instrumentServe(
       async (req) => {
         defaultSawBaggage = req.headers.get("baggage");
-        defaultSawTenant = currentTenant();
+        defaultSawTenant = currentTenant(TENANT);
         telemetry.logger.info("default public log");
         return new Response("ok");
       },
@@ -443,6 +511,18 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
       logs.getFinishedLogRecords().find((l) => l.body === "default public log")?.attributes["app.tenant"],
       undefined,
     );
+
+    // stripBaggageKeys overrides the keys a public boundary strips.
+    let overrideSaw: string | null = null;
+    const overrideHandler = instrumentServe(
+      async (req) => {
+        overrideSaw = req.headers.get("baggage");
+        return new Response("ok");
+      },
+      { telemetry, route: () => "/override", stripBaggageKeys: ["other.key"] },
+    );
+    await overrideHandler(new Request("https://edge.test/override", { headers }));
+    assert.equal(overrideSaw, "app.tenant=org_spoof");
   } finally {
     await telemetry.shutdown();
   }
@@ -532,71 +612,67 @@ test("additional exporters fan out spans, logs, and metrics independently withou
   }
 });
 
-test("M-a/L2/L3: RPC carrier HMAC-SHA256 matches node:crypto, enforces 32-byte secret, binds target+method, and rejects forged or replayed envelopes leaving args untouched", () => {
-  const carrier = {
-    traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-    tracestate: "vendor=1",
-    baggage: "app.tenant=org_real",
-  };
-  const binding = { target: "ChannelObject", method: "postMessage" };
-
-  // L2: secrets shorter than 32 UTF-8 bytes reject with INVALID_OPTION.
-  assert.throws(
-    () => makeRpcCarrierEnvelope(carrier, "too-short-secret", binding),
-    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+test("RPC context round trip injects W3C trace context and baggage through the configured propagator", async () => {
+  const platform = createTestPlatform({ contextManager: () => new AlsContextManager() });
+  const telemetry = await createTelemetryWith(
+    {
+      serviceName: "rpc",
+      environment: "test",
+      hermetic: true,
+      console: false,
+      startupSummary: false,
+      baggageAttributes: [TENANT],
+      spanExporter: new InMemorySpanExporter(),
+    },
+    platform,
   );
-  assert.throws(
-    () => makeRpcCarrierEnvelope(carrier, new Uint8Array(31), binding),
-    (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
-  );
+  try {
+    const tracer = telemetry.tracerProvider.getTracer("app");
+    const span = tracer.startSpan("caller");
+    const callerCtx = propagation.setBaggage(
+      trace.setSpan(ROOT_CONTEXT, span),
+      propagation.createBaggage({ [TENANT]: { value: "org_123" } }),
+    );
+    const arg = injectRpcContext(telemetry, callerCtx);
+    assert.ok(arg);
+    const carrier = arg[RPC_CONTEXT_KEY];
+    assert.deepEqual(Object.keys(carrier).sort(), ["baggage", "traceparent"]);
+    assert.match(
+      carrier.traceparent ?? "",
+      new RegExp(`^00-${span.spanContext().traceId}-${span.spanContext().spanId}-01$`),
+    );
+    assert.equal(carrier.baggage, "app.tenant=org_123");
+    // The argument is a plain, structured-cloneable object.
+    assert.deepEqual(structuredClone(arg), arg);
 
-  for (const secret of ["0123456789abcdef0123456789abcdef", "k".repeat(96)]) {
-    const env = makeRpcCarrierEnvelope(carrier, secret, binding);
-    const canonical = `v1:${binding.target.length}:${binding.target}:${binding.method.length}:${binding.method}:${carrier.traceparent.length}:${carrier.traceparent}:${carrier.tracestate.length}:${carrier.tracestate}:${carrier.baggage.length}:${carrier.baggage}`;
-    const expectedMac = createHmac("sha256", secret).update(canonical).digest("hex");
-    assert.equal(env.mac, expectedMac, `HMAC-SHA256 mismatch for secret length ${secret.length}`);
+    const { args, carrier: received } = takeRpcContext(["hello", 42, arg]);
+    assert.deepEqual(args, ["hello", 42]);
+    assert.ok(received);
+    const extracted = extractRpcContext(received, telemetry, ROOT_CONTEXT);
+    assert.equal(trace.getSpanContext(extracted)?.traceId, span.spanContext().traceId);
+    assert.equal(trace.getSpanContext(extracted)?.spanId, span.spanContext().spanId);
+    assert.equal(propagation.getBaggage(extracted)?.getEntry(TENANT)?.value, "org_123");
+    span.end();
 
-    const ok = stripRpcCarrierFromArgs(["hello", env], secret, binding);
-    assert.deepEqual(ok.args, ["hello"]);
-    assert.deepEqual(ok.carrier, carrier);
+    // Nothing to inject: no argument.
+    assert.equal(injectRpcContext(telemetry, ROOT_CONTEXT), undefined);
 
-    // Wrong secret leaves args untouched.
-    const wrong = stripRpcCarrierFromArgs(["hello", env], "fedcba9876543210fedcba9876543210", binding);
-    assert.deepEqual(wrong.args, ["hello", env]);
-    assert.equal(wrong.carrier, undefined);
-
-    // L3: cross-method replay leaves args untouched and ignores envelope.
-    const wrongMethod = stripRpcCarrierFromArgs(["hello", env], secret, {
-      target: "ChannelObject",
-      method: "deleteRoom",
-    });
-    assert.deepEqual(wrongMethod.args, ["hello", env]);
-    assert.equal(wrongMethod.carrier, undefined);
-
-    // L3: cross-target replay leaves args untouched and ignores envelope.
-    const wrongTarget = stripRpcCarrierFromArgs(["hello", env], secret, {
-      target: "OtherObject",
-      method: "postMessage",
-    });
-    assert.deepEqual(wrongTarget.args, ["hello", env]);
-    assert.equal(wrongTarget.carrier, undefined);
-
-    // Tampered carrier payload leaves args untouched.
-    const tampered = {
-      ...env,
-      carrier: { ...carrier, baggage: "app.tenant=org_victim" },
-    };
-    const tamperedRes = stripRpcCarrierFromArgs(["hello", tampered], secret, binding);
-    assert.deepEqual(tamperedRes.args, ["hello", tampered]);
-    assert.equal(tamperedRes.carrier, undefined);
+    // Arguments that are not a context argument pass through untouched.
+    const lookalikes: unknown[] = [
+      { traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" },
+      { [RPC_CONTEXT_KEY]: { traceparent: 1 } },
+      { [RPC_CONTEXT_KEY]: {}, extra: true },
+      { [RPC_CONTEXT_KEY]: "traceparent" },
+      null,
+      [RPC_CONTEXT_KEY],
+    ];
+    for (const last of lookalikes) {
+      const res = takeRpcContext(["payload", last]);
+      assert.deepEqual(res.args, ["payload", last]);
+      assert.equal(res.carrier, undefined);
+    }
+    assert.deepEqual(takeRpcContext([]), { args: [], carrier: undefined });
+  } finally {
+    await telemetry.shutdown();
   }
-
-  // Unsigned forged object from client data leaves args completely untouched.
-  const forged = {
-    [RPC_CARRIER_ENVELOPE_KEY]: true,
-    carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
-  };
-  const forgedRes = stripRpcCarrierFromArgs(["payload", forged], "0123456789abcdef0123456789abcdef", binding);
-  assert.deepEqual(forgedRes.args, ["payload", forged]);
-  assert.equal(forgedRes.carrier, undefined);
 });

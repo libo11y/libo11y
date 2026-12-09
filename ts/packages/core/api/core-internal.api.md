@@ -14,7 +14,7 @@ import { LoggerProvider } from '@opentelemetry/api';
 import type { LogRecordExporter } from '@opentelemetry/sdk-logs';
 import type { LogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { MeterProvider } from '@opentelemetry/api';
-import { Resource } from '@opentelemetry/resources';
+import type { Resource } from '@opentelemetry/resources';
 import { ResourceMetrics } from '@opentelemetry/sdk-metrics';
 import { Sampler } from '@opentelemetry/sdk-trace';
 import type { SpanExporter } from '@opentelemetry/sdk-trace';
@@ -30,9 +30,6 @@ export interface AbortHandle {
 }
 
 // @public
-export function applyTenantToContext(ctx: Context, tenant: string | undefined, attribute: string | undefined): Context;
-
-// @public
 export interface BackoffPolicy {
     // (undocumented)
     readonly backoffMultiplier: number;
@@ -46,6 +43,9 @@ export interface BackoffPolicy {
     readonly maxRetryAfterMillis?: number | undefined;
     readonly retryAfterMode: "override" | "floor";
 }
+
+// @public
+export function baggageAttributesOf(ctx: Context, keys: readonly string[]): Record<string, string> | undefined;
 
 // @public
 export interface BatchOptions {
@@ -135,25 +135,25 @@ export interface ExporterSet {
 }
 
 // @public
+export function extractRpcContext(carrier: Readonly<Record<string, string>>, telemetry?: Telemetry, base?: Context): Context;
+
+// @public
 export const FLUSH_SCOPE_SYMBOL: unique symbol;
 
 // @public
 export type FlushScopeRunner = <T>(timeoutMillis: number, fn: () => Promise<T>) => Promise<T>;
 
 // @public
-export function getFlushScope(platform: Platform): FlushScopeRunner | undefined;
+export function getBaggageAttributes(telemetry?: Telemetry): readonly string[];
 
 // @public
-export function getGlobalTenantAttribute(): string | undefined;
+export function getFlushScope(platform: Platform): FlushScopeRunner | undefined;
 
 // @public
 export function getLogProcessorFactory(platform: Platform): LogProcessorFactory | undefined;
 
 // @public
 export function getPropagationConfig(telemetry: Telemetry | undefined): PropagationConfig | undefined;
-
-// @public
-export function getTenantAttribute(telemetry?: Telemetry): string | undefined;
 
 // @public
 export function gzipBytes(body: Uint8Array): Promise<Uint8Array | undefined>;
@@ -183,10 +183,16 @@ export interface HttpStatusPolicy {
 }
 
 // @public
+export function injectRpcContext(telemetry?: Telemetry, ctx?: Context): RpcContextArgument | undefined;
+
+// @public
 export function inspectPartialSuccess<Response>(signal: OtlpSignal, status: number, data: Uint8Array | undefined, serializer: Pick<ISerializer<never, Response>, "deserializeResponse">, maxBytes?: number): PartialSuccessInfo | undefined;
 
 // @public
-export function isValidTenantAttribute(value: unknown): value is string;
+export function isRpcContextArgument(value: unknown): value is RpcContextArgument;
+
+// @public
+export function isValidBaggageKey(value: unknown): value is string;
 
 // @public
 export function joinOtlpSignalPath(base: string, signal: OtlpSignal): string;
@@ -240,6 +246,9 @@ export const MAX_TIMER_MILLIS: number;
 
 // @public
 export function nextRetryDelay(attempt: number, retryAfterMillis: number | undefined, policy: BackoffPolicy, random?: () => number): number;
+
+// @public
+export const NON_RPC_METHODS: ReadonlySet<string>;
 
 // @public
 export type OtlpAttemptResult<T = void> = {
@@ -440,6 +449,7 @@ export function registerSelfMeterProvider(store: ExemplarStore, provider: MeterP
 
 // @public
 export interface ResolvedConfig {
+    readonly baggageAttributes?: readonly string[];
     // (undocumented)
     readonly batch: {
         readonly spans: BatchOptions;
@@ -477,7 +487,6 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
-    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }
@@ -500,12 +509,6 @@ export interface ResolvedOtlpSignalConfig {
 
 // @public
 export function resolveOtlpSignalConfig(signal: OtlpSignal, options: OtlpSignalOptions, env: OtlpEnv, profile: OtlpEnvProfile): ResolvedOtlpSignalConfig;
-
-// @public
-export function resolveTenant(ctx: Context, tenantAttribute: string): string | undefined;
-
-// @public
-export function resolveTenantAttribute(options?: WithTenantOptions): string | undefined;
 
 // @public
 export interface ResourceLayers {
@@ -535,6 +538,15 @@ export interface RetryTimers {
 }
 
 // @public
+export const RPC_CONTEXT_KEY = "__libo11y_rpc_context_v1";
+
+// @public
+export interface RpcContextArgument {
+    // (undocumented)
+    readonly [RPC_CONTEXT_KEY]: Readonly<Record<string, string>>;
+}
+
+// @public
 export interface RuntimeMetrics {
     // (undocumented)
     stop(): void;
@@ -542,6 +554,9 @@ export interface RuntimeMetrics {
 
 // @public
 export function selfMeterProviderFor(store: ExemplarStore): MeterProvider | undefined;
+
+// @public
+export function setBaggageEntries(ctx: Context, entries: Readonly<Record<string, string | undefined>>): Context;
 
 // @public
 export function setFlushScope(platform: Platform, runner: FlushScopeRunner): void;
@@ -570,10 +585,13 @@ export interface SignalReport {
 export type SignalRoute = "otlp" | "console" | "none" | "injected";
 
 // @public
-export function stripResourceAttributes(resource: Resource, dropKey: (key: string) => boolean): Resource;
+export function stripBaggageFromContext(ctx: Context, keys: readonly string[]): Context;
 
 // @public
-export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+export function takeRpcContext(args: readonly unknown[]): {
+    readonly args: unknown[];
+    readonly carrier: Readonly<Record<string, string>> | undefined;
+};
 
 // @public
 export interface Telemetry {
@@ -595,12 +613,6 @@ export interface Telemetry {
 
 // @public
 export function timeoutSignal(ms: number): AbortHandle;
-
-// @public
-export interface WithTenantOptions {
-    readonly attribute?: string;
-    readonly telemetry?: Telemetry;
-}
 
 // (No @packageDocumentation comment for this package)
 

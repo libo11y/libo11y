@@ -9,6 +9,7 @@ import {
   type Sampler,
   TraceIdRatioBasedSampler,
 } from "@opentelemetry/sdk-trace";
+import { isValidBaggageKey } from "./baggage-attributes.ts";
 import {
   type ExporterKind,
   exporterError,
@@ -20,7 +21,6 @@ import { isBytes } from "./internal/bytes.ts";
 import type { LogLevel } from "./log-values.ts";
 import type { TelemetryOptions } from "./options.ts";
 import { sanitizeEndpoint } from "./sanitize-endpoint.ts";
-import { isValidTenantAttribute } from "./tenant.ts";
 
 /** Where a signal's records go. "injected" means the caller supplied the exporter or reader. */
 export type SignalRoute = "otlp" | "console" | "none" | "injected";
@@ -56,8 +56,8 @@ export interface ResolvedConfig {
   readonly metricExport: { readonly intervalMillis: number; readonly timeoutMillis: number };
   readonly runtimeMetrics: boolean;
   readonly startupSummary: boolean;
-  /** Configured tenant routing attribute key, or undefined when tenant routing is disabled. */
-  readonly tenantAttribute?: string;
+  /** W3C Baggage keys copied onto spans, log records, and metric data points. Absent when none. */
+  readonly baggageAttributes?: readonly string[];
 }
 
 /** The trace samplers OTEL_TRACES_SAMPLER may name, as Go's SDK accepts them. */
@@ -266,9 +266,9 @@ export function resolveConfig(options: TelemetryOptions, ambient: Env): Resolved
     },
     runtimeMetrics,
     startupSummary: options.startupSummary ?? true,
-    ...(options.tenantAttribute !== undefined && options.tenantAttribute.trim() !== ""
-      ? { tenantAttribute: options.tenantAttribute.trim() }
-      : {}),
+    ...(options.baggageAttributes === undefined || options.baggageAttributes.length === 0
+      ? {}
+      : { baggageAttributes: [...new Set(options.baggageAttributes)] }),
   };
 }
 
@@ -311,9 +311,19 @@ export function validateOptions(options: TelemetryOptions): void {
     if (!allowed.includes(value as string | boolean)) throw invalidOptionError(option, value, allowed);
   }
   validatePropagators(options.propagators);
-  const tenantAttr: unknown = options.tenantAttribute;
-  if (tenantAttr !== undefined && tenantAttr !== null && !isValidTenantAttribute(tenantAttr)) {
-    throw invalidOptionError("tenantAttribute", tenantAttr, ["a non-empty baggage-safe attribute name"]);
+  validateBaggageAttributes(options.baggageAttributes);
+}
+
+// The baggageAttributes option, when given, must be an array of RFC 7230 tokens.
+function validateBaggageAttributes(value: unknown): void {
+  if (value === undefined || value === null) return;
+  if (!Array.isArray(value)) {
+    throw invalidOptionError("baggageAttributes", value, ["an array of W3C Baggage keys"]);
+  }
+  for (const key of value as unknown[]) {
+    if (!isValidBaggageKey(key)) {
+      throw invalidOptionError("baggageAttributes", key, ["a W3C Baggage key (an RFC 7230 token)"]);
+    }
   }
 }
 

@@ -4,6 +4,14 @@
  * Platform.
  */
 
+export {
+  currentTenant,
+  getBaggageValue,
+  stripBaggageFromContext,
+  stripBaggageHeader,
+  withBaggage,
+  withTenant,
+} from "./baggage-attributes.ts";
 export type { BatchOptions, ResolvedConfig, SignalRoute } from "./config.ts";
 export {
   type Carrier,
@@ -69,10 +77,3 @@ export {
   setupWith,
   type Telemetry,
 } from "./telemetry.ts";
-export {
-  currentTenant,
-  stripBaggageHeader,
-  stripTenantFromContext,
-  type WithTenantOptions,
-  withTenant,
-} from "./tenant.ts";

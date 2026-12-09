@@ -4,6 +4,13 @@
  * @libo11y/workers, @libo11y/effect). Internal entry point with no public SemVer promise.
  */
 
+export {
+  baggageAttributesOf,
+  getBaggageAttributes,
+  isValidBaggageKey,
+  setBaggageEntries,
+  stripBaggageFromContext,
+} from "./baggage-attributes.ts";
 export type { BatchOptions, ResolvedConfig, SignalRoute } from "./config.ts";
 export {
   type ExemplarFilter,
@@ -14,7 +21,6 @@ export {
   hasPendingExemplars,
   type ResourceMetricsWithExemplars,
 } from "./exemplars.ts";
-export { stripResourceAttributes } from "./identity.ts";
 export { type AbortHandle, combineAbortSignals, timeoutSignal } from "./internal/abort.ts";
 export {
   FLUSH_SCOPE_SYMBOL,
@@ -86,14 +92,13 @@ export type {
   ResourceLayers,
   RuntimeMetrics,
 } from "./platform.ts";
-export type { LifecycleOptions, Signal, SignalReport, Telemetry } from "./telemetry.ts";
 export {
-  applyTenantToContext,
-  getGlobalTenantAttribute,
-  getTenantAttribute,
-  isValidTenantAttribute,
-  resolveTenant,
-  resolveTenantAttribute,
-  stripTenantFromContext,
-  type WithTenantOptions,
-} from "./tenant.ts";
+  extractRpcContext,
+  injectRpcContext,
+  isRpcContextArgument,
+  NON_RPC_METHODS,
+  RPC_CONTEXT_KEY,
+  type RpcContextArgument,
+  takeRpcContext,
+} from "./rpc-context.ts";
+export type { LifecycleOptions, Signal, SignalReport, Telemetry } from "./telemetry.ts";

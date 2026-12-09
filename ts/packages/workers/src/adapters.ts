@@ -8,19 +8,15 @@
 import { type Carrier, linksFromCarriers, type Telemetry } from "@libo11y/core";
 import {
   alarmSpanSpec,
-  captureRpcCarrier,
   durableObjectEnrichAttributes,
   durableObjectSpanSpec,
   extractQueueCarrier,
-  extractRpcCarrierContext,
-  makeRpcCarrierEnvelope,
   queueBatchSpanSpec,
   type SpanSpec,
   scheduledSpanSpec,
   serviceBindingRpcSpanSpec,
-  stripRpcCarrierFromArgs,
-  validateRpcCarrierSecret,
 } from "@libo11y/core/edge";
+import { extractRpcContext, injectRpcContext, NON_RPC_METHODS, takeRpcContext } from "@libo11y/core/internal";
 import {
   type Attributes,
   context,
@@ -59,24 +55,6 @@ const STUB_PASSTHROUGH_KEYS = new Set([
   "__proto__",
 ]);
 
-// Cloudflare Fetcher / WorkerEntrypoint / DurableObjectStub methods that are not user JS RPC
-// methods and must never receive an appended RPC carrier envelope even when propagateRpcContext
-// is enabled.
-const NON_RPC_STUB_METHODS = new Set([
-  "fetch",
-  "connect",
-  "queue",
-  "scheduled",
-  "tail",
-  "email",
-  "alarm",
-  "webSocketMessage",
-  "webSocketClose",
-  "webSocketError",
-  "dup",
-  "dispose",
-]);
-
 /** The fields of a queue MessageBatch the span reads. */
 export interface WorkerMessageBatch {
   /** The queue's name: messaging.destination.name. */
@@ -106,34 +84,25 @@ export interface TraceSpanOptions {
 /** Options for {@link traceDurableObjectMethod}, {@link traceDurableObjectMethods}, {@link traceRpcMethod}, and {@link traceRpcMethods}. */
 export interface TraceRpcMethodOptions extends TraceSpanOptions {
   /**
-   * Accept and strip a trailing HMAC-authenticated RPC carrier envelope appended by callers with
-   * `propagateRpcContext: true`. Defaults to `false` (arguments pass through untouched). Rollout
-   * order: deploy callees with `acceptRpcCarrier: true` first, then enable
+   * Accept a trailing W3C context argument appended by callers with `propagateRpcContext: true`:
+   * remove it from the arguments and extract its trace context and baggage with the configured
+   * propagator before the SERVER span starts. Defaults to `false` (arguments pass through
+   * untouched). Rollout order: deploy callees with `acceptRpcCarrier: true` first, then enable
    * `propagateRpcContext: true` on callers.
    */
   readonly acceptRpcCarrier?: boolean;
-  /**
-   * Shared HMAC-SHA256 secret (for example from `env`) used to authenticate inbound RPC carrier
-   * envelopes. Required when `acceptRpcCarrier` is `true`. Unsigned or invalid envelopes are
-   * ignored and left untouched in the argument list.
-   */
-  readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 /** Options for {@link traceDurableObjectStub} and {@link traceServiceBinding}. */
 export interface TraceStubOptions extends TraceSpanOptions {
   /**
-   * Opt in to appending an HMAC-authenticated structured-cloneable trace + W3C baggage carrier
-   * envelope to user RPC method calls so callees wrapped with `acceptRpcCarrier: true` inherit
-   * the caller's trace and tenant context. Defaults to `false` (arguments pass through unchanged).
-   * Never appended to `fetch`, `connect`, `queue`, `scheduled`, or other non-RPC methods.
+   * Opt in to appending the active context to user RPC method calls: the configured propagator
+   * injects `traceparent`, `tracestate`, and `baggage` into a plain object passed as one trailing
+   * argument, so callees wrapped with `acceptRpcCarrier: true` join the caller's trace and baggage.
+   * Defaults to `false` (arguments pass through unchanged). Never appended to `fetch`, `connect`,
+   * `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`, `dispose`, or the WebSocket handlers.
    */
   readonly propagateRpcContext?: boolean;
-  /**
-   * Shared HMAC-SHA256 secret (for example from `env`) used to sign outbound RPC carrier
-   * envelopes. Required when `propagateRpcContext` is `true`.
-   */
-  readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 /** Options for {@link traceAlarm}. */
@@ -291,15 +260,35 @@ export function enrichDurableObjectSpan(span: Span | undefined, className: strin
   }
 }
 
+// wrapRpcServerMethod runs fn in a SERVER span from spec. With acceptRpcCarrier, a trailing W3C
+// context argument is removed from the arguments and extracted as the span's parent context.
+function wrapRpcServerMethod<This, Args extends unknown[], R>(
+  spec: SpanSpec,
+  fn: (this: This, ...args: Args) => R,
+  options?: TraceRpcMethodOptions,
+): (this: This, ...args: Args) => R {
+  const links = mergeLinks(undefined, options?.links);
+  if (options?.acceptRpcCarrier !== true) {
+    return function (this: This, ...args: Args): R {
+      return runWithSpec(spec, () => fn.apply(this, args), options, { links });
+    };
+  }
+  return function (this: This, ...args: Args): R {
+    const { args: cleanArgs, carrier } = takeRpcContext(args);
+    const run = (): R => runWithSpec(spec, () => fn.apply(this, cleanArgs as Args), options, { links });
+    if (carrier === undefined) return run();
+    return context.with(extractRpcContext(carrier, options?.telemetry), run);
+  };
+}
+
 /**
  * Wraps a Durable Object server-side method in a semconv 1.41.0 SERVER span named
  * `"<className>/<method>"` with `rpc.system.name = "cloudflare_durable_object"`,
  * `rpc.method = "<className>/<method>"`, and `o11y.durable_object.class = className`.
  *
- * When `options.acceptRpcCarrier` is `true` (with a shared `options.rpcCarrierSecret`), any
- * trailing HMAC-verified RPC carrier envelope is stripped from `args` and its trace context and
- * W3C baggage (including `tenantAttribute`) are restored before starting the SERVER span.
- * Unsigned or invalid envelopes are ignored and left untouched in `args`.
+ * When `options.acceptRpcCarrier` is `true`, a trailing W3C context argument appended by a caller
+ * with `propagateRpcContext: true` is removed from `args`, and its trace context and baggage are
+ * extracted with the configured propagator before the SERVER span starts.
  */
 export function traceDurableObjectMethod<This, Args extends unknown[], R>(
   className: string,
@@ -307,26 +296,7 @@ export function traceDurableObjectMethod<This, Args extends unknown[], R>(
   fn: (this: This, ...args: Args) => R,
   options?: TraceRpcMethodOptions,
 ): (this: This, ...args: Args) => R {
-  const spec = durableObjectSpanSpec(className, method, SpanKind.SERVER);
-  const links = mergeLinks(undefined, options?.links);
-  const secret =
-    options?.acceptRpcCarrier === true
-      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret")
-      : undefined;
-  const binding = { target: className, method };
-  return function (this: This, ...args: Args): R {
-    if (secret !== undefined) {
-      const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args, secret, binding);
-      if (carrier !== undefined) {
-        const parentCtx = extractRpcCarrierContext(carrier, options?.telemetry);
-        return context.with(parentCtx, () =>
-          runWithSpec(spec, () => fn.apply(this, cleanArgs as Args), options, { links }),
-        );
-      }
-      return runWithSpec(spec, () => fn.apply(this, cleanArgs as Args), options, { links });
-    }
-    return runWithSpec(spec, () => fn.apply(this, args), options, { links });
-  };
+  return wrapRpcServerMethod(durableObjectSpanSpec(className, method, SpanKind.SERVER), fn, options);
 }
 
 /**
@@ -338,9 +308,6 @@ export function traceDurableObjectMethods<T extends object>(
   methods: T,
   options?: TraceRpcMethodOptions,
 ): T {
-  if (options?.acceptRpcCarrier === true) {
-    validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret");
-  }
   const wrapped: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(methods)) {
     wrapped[key] =
@@ -368,15 +335,11 @@ export function traceDurableObjectCall<R>(
 }
 
 function wrapRpcStubProxy<T extends object>(
-  targetName: string,
   stub: T,
   specFor: (method: string) => SpanSpec,
   options?: TraceStubOptions,
 ): T {
-  const secret =
-    options?.propagateRpcContext === true
-      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "propagateRpcContext requires rpcCarrierSecret")
-      : undefined;
+  const propagate = options?.propagateRpcContext === true;
   const cache = new Map<
     string,
     { readonly raw: (...args: unknown[]) => unknown; readonly wrapped: (...args: unknown[]) => unknown }
@@ -393,8 +356,7 @@ function wrapRpcStubProxy<T extends object>(
 
       const spec = specFor(prop);
       const links = mergeLinks(undefined, options?.links);
-      const allowRpcEnvelope = secret !== undefined && !NON_RPC_STUB_METHODS.has(prop);
-      const binding = { target: targetName, method: prop };
+      const appendContext = propagate && !NON_RPC_METHODS.has(prop);
       const wrapped =
         prop === "fetch"
           ? (...args: unknown[]): unknown =>
@@ -424,14 +386,9 @@ function wrapRpcStubProxy<T extends object>(
               runWithSpec(
                 spec,
                 () => {
-                  if (allowRpcEnvelope) {
-                    const carrier = captureRpcCarrier(options?.telemetry);
-                    if (carrier !== undefined) {
-                      return Reflect.apply(raw, target, [
-                        ...args,
-                        makeRpcCarrierEnvelope(carrier, secret, binding),
-                      ]);
-                    }
+                  if (appendContext) {
+                    const carrier = injectRpcContext(options?.telemetry);
+                    if (carrier !== undefined) return Reflect.apply(raw, target, [...args, carrier]);
                   }
                   return Reflect.apply(raw, target, args);
                 },
@@ -449,9 +406,8 @@ function wrapRpcStubProxy<T extends object>(
  * Wraps a Cloudflare Durable Object stub in a Proxy that traces every method invocation with a
  * semconv 1.41.0 CLIENT span. Calls to `stub.fetch(...)` inject the active trace context and W3C
  * baggage into the forwarded Request headers. RPC method calls leave arguments untouched by
- * default; set `propagateRpcContext: true` with a shared `rpcCarrierSecret` (at least 32 UTF-8
- * bytes, after deploying callees with `acceptRpcCarrier: true`) to append an HMAC-authenticated
- * carrier envelope bound to `(className, method)`.
+ * default; set `propagateRpcContext: true` (after deploying callees with `acceptRpcCarrier: true`)
+ * to append the active trace context and baggage as one trailing plain-object argument.
  *
  * Note: Promise-based RPC pipelining (such as `stub.getService().doWork()`) is not preserved
  * through this Proxy wrapper because awaited calls are wrapped in standard Promises. For
@@ -463,7 +419,6 @@ export function traceDurableObjectStub<T extends object>(
   options?: TraceStubOptions,
 ): T {
   return wrapRpcStubProxy(
-    className,
     stub,
     (method) => durableObjectSpanSpec(className, method, SpanKind.CLIENT),
     options,
@@ -474,10 +429,9 @@ export function traceDurableObjectStub<T extends object>(
  * Wraps a Cloudflare Workers Service Binding (`Fetcher` or `WorkerEntrypoint` RPC stub) in a Proxy
  * that traces every invocation with a semconv 1.41.0 CLIENT span (`"<serviceName>/<method>"`).
  * Calls to `binding.fetch(...)` inject trace context and W3C baggage into Request headers. User
- * RPC methods leave arguments untouched by default; opt in with `propagateRpcContext: true` and
- * `rpcCarrierSecret` (at least 32 UTF-8 bytes, after callees deploy `acceptRpcCarrier: true`).
- * Non-RPC methods (`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
- * `dispose`) never receive an RPC carrier envelope.
+ * RPC methods leave arguments untouched by default; opt in with `propagateRpcContext: true` (after
+ * callees deploy `acceptRpcCarrier: true`). Non-RPC methods (`fetch`, `connect`, `queue`,
+ * `scheduled`, `tail`, `email`, `alarm`, `dup`, `dispose`) never receive the context argument.
  */
 export function traceServiceBinding<T extends object>(
   serviceName: string,
@@ -485,7 +439,6 @@ export function traceServiceBinding<T extends object>(
   options?: TraceStubOptions,
 ): T {
   return wrapRpcStubProxy(
-    serviceName,
     binding,
     (method) => serviceBindingRpcSpanSpec(serviceName, method, SpanKind.CLIENT),
     options,
@@ -495,9 +448,9 @@ export function traceServiceBinding<T extends object>(
 /**
  * Wraps a Cloudflare Workers `WorkerEntrypoint` server-side RPC method in a semconv 1.41.0 SERVER
  * span named `"<serviceName>/<method>"` with `rpc.system.name = "cloudflare_workers_rpc"`.
- * When `options.acceptRpcCarrier` is `true` (with `options.rpcCarrierSecret`, at least 32 UTF-8
- * bytes), strips and restores HMAC-verified RPC carrier envelopes bound to `(serviceName, method)`.
- * Unsigned, cross-method replayed, or invalid envelopes are ignored and left untouched in `args`.
+ * When `options.acceptRpcCarrier` is `true`, a trailing W3C context argument appended by a caller
+ * with `propagateRpcContext: true` is removed from `args`, and its trace context and baggage are
+ * extracted with the configured propagator before the SERVER span starts.
  */
 export function traceRpcMethod<This, Args extends unknown[], R>(
   serviceName: string,
@@ -505,26 +458,7 @@ export function traceRpcMethod<This, Args extends unknown[], R>(
   fn: (this: This, ...args: Args) => R,
   options?: TraceRpcMethodOptions,
 ): (this: This, ...args: Args) => R {
-  const spec = serviceBindingRpcSpanSpec(serviceName, method, SpanKind.SERVER);
-  const links = mergeLinks(undefined, options?.links);
-  const secret =
-    options?.acceptRpcCarrier === true
-      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret")
-      : undefined;
-  const binding = { target: serviceName, method };
-  return function (this: This, ...args: Args): R {
-    if (secret !== undefined) {
-      const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args, secret, binding);
-      if (carrier !== undefined) {
-        const parentCtx = extractRpcCarrierContext(carrier, options?.telemetry);
-        return context.with(parentCtx, () =>
-          runWithSpec(spec, () => fn.apply(this, cleanArgs as Args), options, { links }),
-        );
-      }
-      return runWithSpec(spec, () => fn.apply(this, cleanArgs as Args), options, { links });
-    }
-    return runWithSpec(spec, () => fn.apply(this, args), options, { links });
-  };
+  return wrapRpcServerMethod(serviceBindingRpcSpanSpec(serviceName, method, SpanKind.SERVER), fn, options);
 }
 
 /**
@@ -536,9 +470,6 @@ export function traceRpcMethods<T extends object>(
   methods: T,
   options?: TraceRpcMethodOptions,
 ): T {
-  if (options?.acceptRpcCarrier === true) {
-    validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret");
-  }
   const wrapped: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(methods)) {
     wrapped[key] =

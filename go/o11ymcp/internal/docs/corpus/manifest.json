@@ -60,8 +60,8 @@
       "path": "agents/skills/libo11y/references/concepts.md",
       "title": "libo11y Concepts and Data Model",
       "category": "skill",
-      "sha256": "0b4261b67dce8a8c3d481838f64f90d3a6d13f90a6a1f0d84d572162367ce9ce",
-      "bytes": 11364
+      "sha256": "a93e258f5ccc03587bdfc1108b84acb18395bfedf7c56bab3bad3b8173d233eb",
+      "bytes": 13493
     },
     {
       "path": "agents/skills/libo11y/references/conventions.md",
@@ -284,8 +284,8 @@
       "path": "docs/PARITY.md",
       "title": "Cross-language feature parity",
       "category": "docs",
-      "sha256": "9dd8292f7ea80cc297f8ac9c28554fef4814707127acb9926b3d419aa6a8e84f",
-      "bytes": 141695
+      "sha256": "2406daa5bee76c2c86c1cc845aedf9d41c11eb6ba407e5c620f88fabf03dd656",
+      "bytes": 142448
     },
     {
       "path": "docs/RUM.md",
@@ -298,8 +298,8 @@
       "path": "docs/SPEC.md",
       "title": "The libo11y telemetry specification",
       "category": "docs",
-      "sha256": "940813e956b85514a373899733929ee9a85a55437debfe30b7ae4aaae24509b4",
-      "bytes": 41796
+      "sha256": "89980891d6ca4ab12caf536bc41bf105b25e776c996abad2fe4963fa082e4c82",
+      "bytes": 44521
     },
     {
       "path": "docs/taxonomy/resource.md",
@@ -438,15 +438,15 @@
       "path": "ts/packages/core/README.md",
       "title": "@libo11y/core",
       "category": "readme",
-      "sha256": "cd84a8b534444c2ac8ffccdd2c60b912278d4db5cdf425c177f140f3b600be3f",
-      "bytes": 30962
+      "sha256": "2ea7c119ad4d114e631f4efbb23eafb93be2704cf751a51013992ec7b8a66aab",
+      "bytes": 33887
     },
     {
       "path": "ts/packages/effect/README.md",
       "title": "@libo11y/effect",
       "category": "readme",
-      "sha256": "2a7958de0c3dd3cf5c57e917d1f1d694c594363ee2c5a6c1c5beab2e3f07e83e",
-      "bytes": 14880
+      "sha256": "95daa7b39e9d733c36a61526eb0c928a71d028ceb66ae9a6444915033f204793",
+      "bytes": 15358
     },
     {
       "path": "ts/packages/mcp/README.md",
@@ -515,8 +515,8 @@
       "path": "ts/packages/server/README.md",
       "title": "@libo11y/server",
       "category": "readme",
-      "sha256": "7152459b1b5d918cd2dee3d6de0b09cb8351884ad346b4aeef2ebd614a129590",
-      "bytes": 21484
+      "sha256": "a751198bfb29d65388255b773438dadb0aeb7eff5a3def28c29e1f4aa53d8155",
+      "bytes": 22838
     },
     {
       "path": "ts/packages/sourcemaps/README.md",
@@ -557,8 +557,8 @@
       "path": "ts/packages/workers/README.md",
       "title": "@libo11y/workers",
       "category": "readme",
-      "sha256": "90c3ad8f4732fbb487c30394a51b331130384946711d30c60dbd2f9131c8ac58",
-      "bytes": 22943
+      "sha256": "0fbf06b5c3e203dd073a6e0120488579b4bf3d0c28eaa0e0f94f071396852c56",
+      "bytes": 23711
     },
     {
       "path": "zig/README.md",

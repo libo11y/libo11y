@@ -556,63 +556,100 @@ or invoked by an operation so RPC, method, and alarm spans can be filtered
 uniformly by class name alongside semconv 1.41.0 RPC attributes
 (`rpc.system.name`, `rpc.method`).
 
-### Tenant routing, edge stripping, and Workers dual export
+### Baggage attributes, edge stripping, RPC context, and Workers dual export
 
-Implemented in TypeScript only (`ts/v0.10.0`). Other languages do not implement
-these behaviours yet.
+Status: experimental. Implemented in TypeScript only (`ts/v0.10.0`); other
+languages do not implement these behaviours yet (see `docs/PARITY.md`). They
+are SDK behaviours, not telemetry names: nothing here adds a key, metric or
+span shape to `spec/registry`, and the copied baggage keys are chosen by the
+application. Names and shapes may change before another language implements
+them.
 
-- **Tenant routing attribute:** an application configures a generic
-  baggage-safe `tenantAttribute` key (for example `"acme.tenant"`). Inside a
-  tenant scope (`withTenant`), the SDK stamps that attribute onto every span,
-  log record, and synchronous metric data point recorded in that context, and
-  propagates it as W3C baggage across outgoing calls (HTTP fetch, service
-  bindings, Durable Object fetch, opt-in HMAC-authenticated JS RPC calls bound
-  to `(target, method)` with `propagateRpcContext: true` / `acceptRpcCarrier:
-  true` and a shared `rpcCarrierSecret` of at least 32 UTF-8 bytes, and
-  detached `Carrier`s). Work started with no active
-  tenant carries no tenant attribute. When merging multiple detached `Carrier`s
-  that disagree on `tenantAttribute` (such as a multi-tenant queue batch), the
-  tenant entry is dropped and batch consumers set the tenant per message with
-  `withTenant`.
-- **Public edge stripping:** at a public HTTP entry point (`trustBoundary:
-  "public"`, the default for both `@libo11y/workers` `instrument()` `fetch`
-  handlers and `instrumentServe` whenever `tenantAttribute` is configured),
-  any inbound W3C baggage entry for the configured `tenantAttribute` is
-  stripped from both the incoming request headers and the extracted context
-  before anything reads it, while preserving unrelated baggage entries. On
-  public Workers, `http.server.request.duration` carries no tenant attribute
-  because `withTenant` runs inside the handler after authentication. Internal
-  hops opt in explicitly (`trustBoundary: "internal"`, only safe when the
-  Worker has no `workers.dev` URL, preview URL, or public route, or a
-  `(request, env, ctx)` classifier checking a non-spoofable internal signal),
-  and authenticated Durable Object RPC, service-binding RPC, and detached queue
-  carriers preserve it.
-- **Delta metrics without isolate identity:** when a Workers OTLP metric
-  exporter sets `exporter.temporalityPreference: "delta"` explicitly (or sets
-  `stripIsolateIdentity: true` with delta temporality), every instrument
-  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
-  temporality and metric resources omit per-isolate identity
-  (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
-  to prevent isolate-churn cardinality explosion and cross-isolate collisions;
-  spans and logs keep `service.instance.id`. Setting only
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
-  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
-  exported as `CUMULATIVE`). In isolate-stripped delta mode, `UpDownCounter` is
-  suitable for running totals but drifts for level-style values (a dead
-  isolate's last level remains in the sum) and a lost delta batch permanently
-  skews totals; use `Gauge` for level-style values.
-- **Dual export and retry failure counting:** `@libo11y/workers` supports
-  `additionalExporters` alongside the primary `exporter`, each with its own
-  endpoint, `fetch` binding, headers, protocol, and metric temporality (for
-  example cumulative to a legacy path and delta to a tenanted gateway). Spans,
-  logs, and metrics flush concurrently with isolated per-exporter deadline
-  shares so a hanging or retrying additional exporter never blocks, starves,
-  or drops the primary exporter. Transient export failures (network errors,
-  `429`, `502`, `503`, `504`) retry with identical serialized payload bytes and
-  bounded backoff within the invocation's `waitUntil` flush deadline; final
-  failures after retries are exhausted increment the `o11y.export.failures`
-  counter (`{failure}`, labels `o11y.signal`, `o11y.exporter`, `error.type`)
-  recorded in `ROOT_CONTEXT` with no tenant attribute.
+- **Baggage attributes.** `baggageAttributes` lists W3C Baggage keys, each an
+  RFC 7230 token (for example `["app.tenant"]`). When a listed key is present
+  in the baggage of the active OpenTelemetry context, its value is copied as an
+  attribute of the same name onto every span when it starts, every log record,
+  and every synchronous metric data point recorded in that context. Keys not
+  listed are never copied. Work with no matching entry carries no attribute.
+  This is the OpenTelemetry contrib `BaggageSpanProcessor` pattern with a key
+  allowlist. Copying onto log records and metric data points goes beyond
+  contrib, which covers spans only (and logs in some languages).
+- **Cardinality.** Every listed key becomes a metric attribute, and each
+  distinct value starts a new time series on every instrument recorded in
+  its context. List only keys with bounded values, such as an organization
+  ID from a bounded set, never a user ID, request ID or free text. A metric
+  attribute the sensitivity policy drops is not copied onto metrics.
+- **Setting baggage.** `withBaggage(entries, fn)` runs `fn` with the entries
+  set in the context's baggage; an `undefined` or empty value removes that
+  key. `getBaggageValue(key)` reads one entry. `withTenant(key, tenant, fn)`
+  and `currentTenant(key)` are thin helpers over these for one tenant key;
+  the key is explicit so they do not depend on configuration or setup order.
+  The configured propagator carries baggage on every outbound hop (HTTP fetch,
+  service-binding and Durable Object fetch, detached `Carrier`s, and opt-in JS
+  RPC context). When several detached `Carrier`s disagree on a listed key
+  (such as a queue batch mixing values), merging them drops that key, and
+  consumers set it per message.
+- **Public edge stripping.** The security considerations of the W3C Baggage
+  specification treat a received `baggage` header as untrusted input: any
+  client can send one, so baggage must not cross a trust boundary unchecked.
+  A value copied onto telemetry from an inbound header would let any caller
+  choose it. At a public HTTP entry point (`trustBoundary:
+  "public"`, the default for `instrumentServe` and `@libo11y/workers`
+  `instrument()` `fetch` handlers), the listed keys are removed from the
+  request's `baggage` header and from the extracted context before anything
+  reads them; unrelated baggage entries are kept. `stripBaggageKeys` overrides
+  the list and defaults to `baggageAttributes`. The application sets trusted
+  values after authentication with `withBaggage`. An internal hop opts in
+  explicitly with `trustBoundary: "internal"`, which is safe only when the
+  Worker has no `workers.dev` URL, preview URL or public route, or with a
+  `(request, env, ctx)` classifier that checks a signal callers cannot forge.
+  On a public Worker, `http.server.request.duration` carries no listed key,
+  because the application sets it inside the handler.
+- **JS RPC context.** Cloudflare Durable Object RPC and service-binding RPC
+  have no headers. With `propagateRpcContext: true` on the caller's stub, the
+  configured TextMapPropagator injects the active context (`traceparent`,
+  `tracestate` and `baggage` by default) into a plain string map appended as
+  one trailing argument, `{ "__libo11y_rpc_context_v1": { ... } }`. With
+  `acceptRpcCarrier: true` on the callee, that argument is removed and the
+  context is extracted with the same propagator, so the SERVER span parents
+  to the caller's CLIENT span. Both options default to `false`, so default
+  RPC arguments are byte-identical; deploy callees before callers. Non-RPC
+  members (`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`,
+  `alarm`, `dup`, `dispose`, and the WebSocket handlers) never receive the
+  argument. No signature is used: JS RPC is reachable only through bindings
+  inside the account, so the carrier is an internal hop like a
+  service-binding fetch.
+- **Metrics temporality.** `temporalityPreference` on a Workers exporter, and
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`, follow the
+  OpenTelemetry specification table. `cumulative` (the default) exports every
+  instrument `CUMULATIVE`. `delta` exports Counter, ObservableCounter and
+  Histogram `DELTA`, and UpDownCounter and ObservableUpDownCounter
+  `CUMULATIVE`. `lowmemory` exports Counter and Histogram `DELTA`, and
+  ObservableCounter, UpDownCounter and ObservableUpDownCounter `CUMULATIVE`.
+  The resource, `service.instance.id` included, is the same on every signal
+  whatever the preference. OpenTelemetry's metric data model assumes one
+  writer per stream, which `service.instance.id` provides: delta streams from
+  many isolates with that identity removed collide, and a backend sees
+  overlapping writes, unless something downstream aggregates them. Collapsing
+  per-instance series belongs in a collector, for example an `attributes` or
+  `transform` processor that drops `service.instance.id` followed by an
+  aggregating processor or consumer, not in the SDK.
+- **Multiple exporters.** `@libo11y/workers` `additionalExporters` adds
+  exporters beside the primary `exporter`, each with its own endpoint,
+  `fetch` binding, headers, protocol and metric temporality. This is
+  OpenTelemetry's standard model of several span and log record processors
+  and several metric readers on one provider, each reader with its own
+  temporality. The Workers-specific part is the flush deadline under
+  `ctx.waitUntil`: signals flush concurrently, and each additional exporter
+  gets a bounded share of the remaining deadline, so a hanging or retrying
+  additional exporter never blocks, starves or drops the primary exporter.
+- **Export failure counting.** Transient export failures (network errors,
+  `429`, `502`, `503`, `504`) retry with identical serialized payload bytes
+  and bounded backoff within the flush deadline. A final failure after
+  retries increments the `o11y.export.failures` counter (`{failure}`,
+  attributes `o11y.signal`, `o11y.exporter` and `error.type`), recorded in
+  `ROOT_CONTEXT` on the SDK meter provider, so it carries no baggage
+  attribute. The metric is experimental and not yet in `spec/registry`.
 
 ## 7. Versioning
 

@@ -36,6 +36,7 @@ import {
   type SeverityNumber,
   trace,
 } from "@opentelemetry/api";
+import { baggageAttributesOf } from "./baggage-attributes.ts";
 import { MAX_DEPTH } from "./canonical.ts";
 import { type ConsoleSink, LEVEL_TEXT } from "./console-sink.ts";
 import { gateOpen } from "./gate.ts";
@@ -52,7 +53,6 @@ import { markClassified } from "./logs-processor.ts";
 import type { AttrReplacer } from "./options.ts";
 import type { RecordingGate } from "./platform.ts";
 import type { SensitivityPolicy } from "./policy.ts";
-import { resolveTenant } from "./tenant.ts";
 
 /** The libo11y logger. fatal logs at FATAL and returns; it never exits. No method throws. */
 export interface Logger {
@@ -352,8 +352,8 @@ export interface LogPipelineOptions {
    * whose replacer failed, a sink that failed. It must not log through this pipeline. Default: none.
    */
   readonly onError?: (err: unknown) => void;
-  /** Optional tenant routing attribute key stamped from context onto every emitted log record. */
-  readonly tenantAttribute?: string;
+  /** W3C Baggage keys copied from the record's context onto every emitted log record. */
+  readonly baggageAttributes?: readonly string[];
 }
 
 /** How one record is emitted. */
@@ -399,7 +399,7 @@ export class LogPipeline {
   private readonly gate: RecordingGate | undefined;
   private readonly now: () => Date;
   private readonly onError: ((err: unknown) => void) | undefined;
-  private readonly tenantAttribute: string | undefined;
+  private readonly baggageAttributes: readonly string[];
   private readonly report: Report;
 
   constructor(opts: LogPipelineOptions) {
@@ -411,7 +411,7 @@ export class LogPipeline {
     this.gate = opts.gate;
     this.now = opts.now ?? (() => new Date());
     this.onError = opts.onError;
-    this.tenantAttribute = opts.tenantAttribute;
+    this.baggageAttributes = opts.baggageAttributes ?? [];
     this.report = (err) => {
       try {
         this.onError?.(err);
@@ -501,10 +501,8 @@ export class LogPipeline {
     if (this.replacer !== undefined || captured || opts.eventName !== undefined) {
       built = seal(built, captured, opts.eventName);
     }
-    if (this.tenantAttribute !== undefined) {
-      const tenant = resolveTenant(ctx, this.tenantAttribute);
-      if (tenant !== undefined) built[this.tenantAttribute] = tenant;
-    }
+    const fromBaggage = baggageAttributesOf(ctx, this.baggageAttributes);
+    if (fromBaggage !== undefined) Object.assign(built, fromBaggage);
     const time = opts.time ?? this.now();
     const failures: SinkFailure[] = [];
 

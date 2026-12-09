@@ -31,7 +31,6 @@ import {
   resolveOtlpSignalConfig,
   retryOtlpSend,
   selfMeterProviderFor,
-  stripResourceAttributes,
 } from "@libo11y/core/internal";
 import { type Counter, ROOT_CONTEXT, ValueType } from "@opentelemetry/api";
 import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
@@ -104,25 +103,15 @@ export interface WorkersExporterOptions {
    */
   readonly protocol?: "http/protobuf" | "http/json";
   /**
-   * Metrics aggregation temporality preference (`"cumulative"`, `"delta"`, or `"lowmemory"`).
-   * Beats OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE. Setting
-   * `temporalityPreference: "delta"` explicitly defaults `stripIsolateIdentity` to `true`
-   * (omitting `service.instance.id`, `faas.instance`, and `*.isolate.id` from metric resources and
-   * exporting all instruments, including UpDownCounters, with DELTA temporality). Setting only
-   * `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OTel spec-compliant behavior
-   * (CUMULATIVE UpDownCounters and `service.instance.id` preserved) unless
-   * `stripIsolateIdentity: true` is also set. Default `"cumulative"`.
+   * Metrics aggregation temporality preference, as OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+   * defines it, and beating that variable on the primary exporter. `"cumulative"` exports every
+   * instrument CUMULATIVE. `"delta"` exports Counter, ObservableCounter and Histogram DELTA, and
+   * UpDownCounter and ObservableUpDownCounter CUMULATIVE. `"lowmemory"` exports Counter and
+   * Histogram DELTA, and ObservableCounter, UpDownCounter and ObservableUpDownCounter CUMULATIVE.
+   * The resource, `service.instance.id` included, is the same whatever the preference. Default
+   * `"cumulative"`.
    */
   readonly temporalityPreference?: MetricsTemporalityPreference;
-  /**
-   * Omit per-isolate identity (`service.instance.id`, `faas.instance`, `isolate.id`, `*.isolate.id`)
-   * from metric resources and export every instrument (including UpDownCounters) with DELTA
-   * temporality so series from different isolates cannot collide. Defaults to `true` when
-   * `temporalityPreference: "delta"` is set explicitly in code, and `false` otherwise (keeping
-   * env-only `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` spec-compliant). Only valid
-   * with delta temporality.
-   */
-  readonly stripIsolateIdentity?: boolean;
 }
 
 /** The options buildExporters takes beside core's request. */
@@ -151,28 +140,6 @@ const JSON_TYPE = "application/json";
 const WORKERS_SCOPE = "@libo11y/workers";
 const VALID_TEMPORALITIES: readonly string[] = ["cumulative", "delta", "lowmemory"];
 const VALID_PROTOCOLS: readonly string[] = ["http/protobuf", "http/json"];
-const ISOLATE_IDENTITY_KEYS: ReadonlySet<string> = new Set([
-  "service.instance.id",
-  "faas.instance",
-  "isolate.id",
-]);
-
-function isIsolateIdentityKey(key: string): boolean {
-  return ISOLATE_IDENTITY_KEYS.has(key) || key.endsWith(".isolate.id");
-}
-
-const strippedMetricResources = new WeakMap<ResourceMetrics["resource"], ResourceMetrics["resource"]>();
-
-function stripIsolateIdentity(metrics: ResourceMetrics): ResourceMetrics {
-  const original = metrics.resource;
-  let stripped = strippedMetricResources.get(original);
-  if (stripped === undefined) {
-    stripped = stripResourceAttributes(original, isIsolateIdentityKey);
-    strippedMetricResources.set(original, stripped);
-  }
-  return stripped === original ? metrics : { ...metrics, resource: stripped };
-}
-
 function validateExporterOptions(options: WorkersExporterOptions | undefined, label: string): void {
   if (options === undefined) return;
   const pref: unknown = options.temporalityPreference;
@@ -187,13 +154,6 @@ function validateExporterOptions(options: WorkersExporterOptions | undefined, la
     throw new O11yError(
       "UNSUPPORTED_PROTOCOL",
       `o11y: unsupported OTLP protocol ${JSON.stringify(proto)} on ${label}; must be http/protobuf or http/json`,
-    );
-  }
-  const strip: unknown = options.stripIsolateIdentity;
-  if (strip !== undefined && typeof strip !== "boolean") {
-    throw new O11yError(
-      "INVALID_OPTION",
-      `o11y: invalid ${label}.stripIsolateIdentity ${JSON.stringify(strip)}; must be a boolean`,
     );
   }
 }
@@ -624,50 +584,57 @@ export class FetchOtlpExporter<Internal> {
 /**
  * The OTLP metric exporter: CUMULATIVE temporality, which Prometheus' OTLP receiver requires,
  * unless temporalityPreference or OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE says delta
- * or lowmemory. In delta mode, metric resources omit per-isolate identity (service.instance.id,
- * faas.instance, *.isolate.id) while spans and logs keep it.
+ * or lowmemory, which select per instrument as the OpenTelemetry specification's table does.
  */
 class FetchOtlpMetricExporter extends FetchOtlpExporter<ResourceMetrics> implements PushMetricExporter {
   private readonly preference: OtlpTemporalityPreference;
-  private readonly stripIdentity: boolean;
 
   constructor(
     settings: SignalExport,
     contentType: string,
     serializer: ISerializer<ResourceMetrics, unknown>,
     preference: OtlpTemporalityPreference,
-    stripIdentity: boolean,
     onFinalFailure?: (err: unknown) => void,
     isAdditional = false,
   ) {
     super(settings, contentType, serializer, "metrics", undefined, onFinalFailure, isAdditional);
     this.preference = preference;
-    this.stripIdentity = stripIdentity;
-  }
-
-  override export(items: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
-    super.export(this.stripIdentity ? stripIsolateIdentity(items) : items, resultCallback);
   }
 
   selectAggregationTemporality(instrumentType: InstrumentType): AggregationTemporality {
-    if (this.preference === "cumulative") return AggregationTemporality.CUMULATIVE;
-    // When isolate identity is stripped in delta mode, every instrument (including UpDownCounter /
-    // ObservableUpDownCounter) exports DELTA temporality so series from different isolates can
-    // never collide without service.instance.id.
-    if (this.preference === "delta" && this.stripIdentity) return AggregationTemporality.DELTA;
-    // OTel spec table for OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta / lowmemory:
-    // UpDownCounters stay CUMULATIVE (and service.instance.id is preserved on metric resources).
-    switch (instrumentType) {
-      case InstrumentType.COUNTER:
-      case InstrumentType.OBSERVABLE_COUNTER:
-      case InstrumentType.HISTOGRAM:
-        return AggregationTemporality.DELTA;
-      case InstrumentType.OBSERVABLE_GAUGE:
-      case InstrumentType.GAUGE:
-        return this.preference === "delta" ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
-      default:
-        return AggregationTemporality.CUMULATIVE;
-    }
+    return selectTemporality(this.preference, instrumentType);
+  }
+}
+
+/**
+ * The aggregation temporality the OpenTelemetry specification assigns an instrument under a
+ * temporality preference (OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE), matching the
+ * upstream JS SDK's selectors. Gauges carry no temporality on the wire; they take the value the
+ * upstream selectors give them.
+ */
+export function selectTemporality(
+  preference: OtlpTemporalityPreference,
+  instrumentType: InstrumentType,
+): AggregationTemporality {
+  switch (preference) {
+    case "delta":
+      switch (instrumentType) {
+        case InstrumentType.UP_DOWN_COUNTER:
+        case InstrumentType.OBSERVABLE_UP_DOWN_COUNTER:
+          return AggregationTemporality.CUMULATIVE;
+        default:
+          return AggregationTemporality.DELTA;
+      }
+    case "lowmemory":
+      switch (instrumentType) {
+        case InstrumentType.COUNTER:
+        case InstrumentType.HISTOGRAM:
+          return AggregationTemporality.DELTA;
+        default:
+          return AggregationTemporality.CUMULATIVE;
+      }
+    default:
+      return AggregationTemporality.CUMULATIVE;
   }
 }
 
@@ -764,22 +731,11 @@ function buildOtlpMetricReader(
     const json = protocol === "http/json";
     const resolved = resolveExporterSettings("metrics", options, env, inheritEnv);
     const preference = resolved.temporalityPreference ?? "cumulative";
-    const stripIdentity =
-      options?.stripIsolateIdentity !== undefined
-        ? options.stripIsolateIdentity
-        : options?.temporalityPreference === "delta";
-    if (stripIdentity && preference !== "delta") {
-      throw new O11yError(
-        "INVALID_OPTION",
-        `o11y: stripIsolateIdentity requires delta temporality (got ${JSON.stringify(preference)})`,
-      );
-    }
     const inner = new FetchOtlpMetricExporter(
       resolved,
       json ? JSON_TYPE : PROTOBUF,
       json ? OtlpJsonMetricsSerializer : OtlpProtobufMetricsSerializer,
       preference,
-      stripIdentity,
       (err) => recordFailure("metrics", name, err),
       !inheritEnv,
     );

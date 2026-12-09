@@ -18,6 +18,7 @@ import { DEFAULT_QUEUE_MESSAGE_MAX_BYTES } from '@libo11y/core/edge';
 import { extractQueueCarrier } from '@libo11y/core/edge';
 import { ExtractQueueCarrierOptions } from '@libo11y/core/edge';
 import { FetchOptions } from '@libo11y/core/edge';
+import { getBaggageValue } from '@libo11y/core';
 import { instrumentFetch } from '@libo11y/core/edge';
 import { instrumentServe } from '@libo11y/core/edge';
 import { LifecycleOptions } from '@libo11y/core';
@@ -30,14 +31,14 @@ import { ServeOptions } from '@libo11y/core/edge';
 import { setRoute } from '@libo11y/core/edge';
 import { SignalReport } from '@libo11y/core';
 import { Span } from '@opentelemetry/api';
+import { stripBaggageFromContext } from '@libo11y/core';
+import { stripBaggageFromRequest } from '@libo11y/core/edge';
 import { stripBaggageHeader } from '@libo11y/core';
-import { stripTenantBaggage } from '@libo11y/core/edge';
-import { stripTenantFromContext } from '@libo11y/core';
 import { Telemetry } from '@libo11y/core';
 import { TelemetryOptions } from '@libo11y/core';
 import { TrustBoundary } from '@libo11y/core/edge';
+import { withBaggage } from '@libo11y/core';
 import { withTenant } from '@libo11y/core';
-import { WithTenantOptions } from '@libo11y/core';
 
 export { attachQueueCarrier }
 
@@ -90,6 +91,8 @@ export { ExtractQueueCarrierOptions }
 
 export { FetchOptions }
 
+export { getBaggageValue }
+
 // @public
 export function instrument<Env, H extends WorkerHandler<Env>>(handler: H, opts: InstrumentOptions<Env>): H & WorkerHandler<Env>;
 
@@ -100,6 +103,7 @@ export interface InstrumentOptions<Env> {
     readonly flush?: WorkersFlushOptions;
     readonly options?: (env: Env) => WorkersOptions;
     readonly serve?: Omit<ServeOptions, "telemetry"> | false;
+    readonly stripBaggageKeys?: readonly string[];
     readonly telemetry?: (env: Env) => Telemetry | Promise<Telemetry>;
     readonly trustBoundary?: WorkersTrustBoundary<Env>;
 }
@@ -153,11 +157,11 @@ export function setup(options?: WorkersOptions): Promise<Telemetry>;
 
 export { SignalReport }
 
+export { stripBaggageFromContext }
+
+export { stripBaggageFromRequest }
+
 export { stripBaggageHeader }
-
-export { stripTenantBaggage }
-
-export { stripTenantFromContext }
 
 export { Telemetry }
 
@@ -199,7 +203,6 @@ export function traceRpcMethod<This, Args extends unknown[], R>(serviceName: str
 // @public
 export interface TraceRpcMethodOptions extends TraceSpanOptions {
     readonly acceptRpcCarrier?: boolean;
-    readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 // @public
@@ -227,7 +230,6 @@ export interface TraceSpanOptions {
 // @public
 export interface TraceStubOptions extends TraceSpanOptions {
     readonly propagateRpcContext?: boolean;
-    readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 export { TrustBoundary }
@@ -240,9 +242,9 @@ export interface WaitUntil {
     waitUntil(promise: Promise<unknown>): void;
 }
 
-export { withTenant }
+export { withBaggage }
 
-export { WithTenantOptions }
+export { withTenant }
 
 // @public
 export interface WorkerHandler<Env> {
@@ -273,7 +275,6 @@ export interface WorkersExporterOptions {
     readonly metricsEndpoint?: string;
     readonly name?: string;
     readonly protocol?: "http/protobuf" | "http/json";
-    readonly stripIsolateIdentity?: boolean;
     readonly temporalityPreference?: MetricsTemporalityPreference;
     readonly timeoutMillis?: number;
     readonly tracesEndpoint?: string;

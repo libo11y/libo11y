@@ -12,16 +12,20 @@ import * as Stream from "effect/Stream";
 import {
   captureContext,
   currentTenant,
+  getBaggageValue,
   httpClientLayer,
   layer,
   traceDurableObjectMethods,
   traceDurableObjectStub,
+  withBaggage,
   withLinkedContext,
   withTenant,
 } from "./index.ts";
 
-test("withTenant supports pipeable, data-first, and tenant-first forms and stamps Effect spans, logs, and metrics across async and forked fibers", async () => {
-  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
+const TENANT = "app.tenant";
+
+test("withBaggage and withTenant support pipeable and data-first forms and stamp allowlisted keys on Effect spans, logs, and metrics across async and forked fibers", async () => {
+  const rec = await createRecorder({ baggageAttributes: [TENANT] });
   try {
     const requests = Metric.counter("effect.tenant.requests", { incremental: true });
     const latency = Metric.histogram("effect.tenant.latency", { boundaries: [10, 100] });
@@ -30,14 +34,14 @@ test("withTenant supports pipeable, data-first, and tenant-first forms and stamp
 
     const program = Effect.gen(function* () {
       // Untagged work has no tenant.
-      assert.equal(yield* currentTenant, undefined);
+      assert.equal(yield* currentTenant(TENANT), undefined);
       yield* Effect.log("untagged log").pipe(Effect.withSpan("untagged.span"));
       yield* Metric.update(requests, 1);
 
       // 1. Pipeable form with async sleep + forked child fiber.
       yield* Effect.gen(function* () {
         yield* Effect.sleep("5 millis");
-        assert.equal(yield* currentTenant, "org_pipe");
+        assert.equal(yield* currentTenant(TENANT), "org_pipe");
         yield* Effect.log("pipe log");
         yield* Metric.update(requests, 2);
         yield* Metric.update(latency, 25);
@@ -47,29 +51,34 @@ test("withTenant supports pipeable, data-first, and tenant-first forms and stamp
         const child = yield* Effect.forkChild(
           Effect.gen(function* () {
             yield* Effect.sleep("5 millis");
-            assert.equal(yield* currentTenant, "org_pipe");
+            assert.equal(yield* currentTenant(TENANT), "org_pipe");
             yield* Effect.log("forked log");
           }).pipe(Effect.withSpan("forked.span")),
         );
         yield* Fiber.join(child);
-      }).pipe(Effect.withSpan("pipe.span"), withTenant("org_pipe"));
+      }).pipe(
+        Effect.withSpan("pipe.span"),
+        withBaggage({ [TENANT]: "org_pipe", "app.secret": "not_listed" }),
+      );
 
-      // 2. Data-first form: withTenant(effect, tenant).
+      // 2. Data-first form: withTenant(effect, key, tenant).
       yield* withTenant(
         Effect.gen(function* () {
-          assert.equal(yield* currentTenant, "org_first");
+          assert.equal(yield* currentTenant(TENANT), "org_first");
           yield* Effect.log("first log");
         }).pipe(Effect.withSpan("first.span")),
+        TENANT,
         "org_first",
       );
 
-      // 3. Tenant-first form: withTenant(tenant, effect).
-      yield* withTenant(
-        "org_second",
+      // 3. Data-first withBaggage, read back with getBaggageValue.
+      yield* withBaggage(
         Effect.gen(function* () {
-          assert.equal(yield* currentTenant, "org_second");
+          assert.equal(yield* getBaggageValue(TENANT), "org_second");
+          assert.equal(yield* getBaggageValue("app.plan"), "pro");
           yield* Effect.log("second log");
         }).pipe(Effect.withSpan("second.span")),
+        { [TENANT]: "org_second", "app.plan": "pro" },
       );
     });
 
@@ -81,6 +90,12 @@ test("withTenant supports pipeable, data-first, and tenant-first forms and stamp
     assert.equal(spanByName("forked.span")?.attributes["app.tenant"], "org_pipe");
     assert.equal(spanByName("first.span")?.attributes["app.tenant"], "org_first");
     assert.equal(spanByName("second.span")?.attributes["app.tenant"], "org_second");
+    // Keys not listed in baggageAttributes are never copied.
+    for (const span of rec.spans()) {
+      assert.equal(span.attributes["app.secret"], undefined);
+      assert.equal(span.attributes["app.plan"], undefined);
+    }
+    for (const log of rec.logs()) assert.equal(log.attributes["app.secret"], undefined);
 
     const logByBody = (body: string) => rec.logs().find((l) => l.body === body);
     assert.equal(logByBody("untagged log")?.attributes["app.tenant"], undefined);
@@ -100,13 +115,16 @@ test("withTenant supports pipeable, data-first, and tenant-first forms and stamp
     assert.equal(metric("effect.tenant.depth")?.dataPoints[0]?.attributes["app.tenant"], "org_pipe");
     assert.equal(metric("effect.tenant.depth")?.dataPoints[0]?.value, 11);
     assert.equal(metric("effect.tenant.outcomes")?.dataPoints[0]?.attributes["app.tenant"], "org_pipe");
+    for (const m of collected.scopeMetrics.flatMap((sm) => sm.metrics)) {
+      for (const p of m.dataPoints) assert.equal(p.attributes["app.secret"], undefined);
+    }
   } finally {
     await rec.shutdown();
   }
 });
 
 test("withTenant nests, clears, and composes with captureContext, withLinkedContext, and httpClientLayer", async () => {
-  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
+  const rec = await createRecorder({ baggageAttributes: [TENANT] });
   const seenHeaders: Headers[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
@@ -118,34 +136,34 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
     let serialized = "";
     const program = Effect.gen(function* () {
       yield* Effect.gen(function* () {
-        assert.equal(yield* currentTenant, "org_outer");
+        assert.equal(yield* currentTenant(TENANT), "org_outer");
         const client = yield* HttpClient.HttpClient;
         yield* client.get("https://internal.example/v1/work");
         serialized = serializeCarrier(yield* captureContext);
 
         // Nested override -> switches to org_inner, then restores org_outer.
         yield* Effect.gen(function* () {
-          assert.equal(yield* currentTenant, "org_inner");
+          assert.equal(yield* currentTenant(TENANT), "org_inner");
           yield* Effect.log("inner log");
-        }).pipe(Effect.withSpan("inner.span"), withTenant("org_inner"));
+        }).pipe(Effect.withSpan("inner.span"), withTenant(TENANT, "org_inner"));
 
-        assert.equal(yield* currentTenant, "org_outer");
+        assert.equal(yield* currentTenant(TENANT), "org_outer");
 
         // Clearing tenant inside nested block.
         yield* Effect.gen(function* () {
-          assert.equal(yield* currentTenant, undefined);
+          assert.equal(yield* currentTenant(TENANT), undefined);
           yield* Effect.log("cleared log");
-        }).pipe(Effect.withSpan("cleared.span"), withTenant(undefined));
+        }).pipe(Effect.withSpan("cleared.span"), withTenant(TENANT, undefined));
 
-        assert.equal(yield* currentTenant, "org_outer");
-      }).pipe(Effect.withSpan("outer.span"), withTenant("org_outer"));
+        assert.equal(yield* currentTenant(TENANT), "org_outer");
+      }).pipe(Effect.withSpan("outer.span"), withTenant(TENANT, "org_outer"));
 
       // Detached handoff via withLinkedContext restores tenant baggage onto linked span & logs.
       const parsed = parseCarrier(serialized);
       assert.ok(parsed?.baggage?.includes("app.tenant=org_outer"));
       yield* Effect.gen(function* () {
         yield* Effect.sleep("5 millis");
-        assert.equal(yield* currentTenant, "org_outer");
+        assert.equal(yield* currentTenant(TENANT), "org_outer");
         yield* Effect.log("linked log");
       }).pipe(withLinkedContext(parsed, "linked.job"));
     });
@@ -172,12 +190,10 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
   }
 });
 
-test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagation parents DO SERVER span to CLIENT span and preserves dual Effect/Stream", async () => {
-  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
+test("Effect traceDurableObjectStub/Methods opt-in W3C context propagation parents the DO SERVER span to the CLIENT span and preserves dual Effect/Stream", async () => {
+  const rec = await createRecorder({ baggageAttributes: [TENANT] });
   try {
-    const rpcCarrierSecret = "effect-shared-secret-32-bytes!!!";
-
-    // H-a: default traceDurableObjectStub never appends an envelope.
+    // By default traceDurableObjectStub never appends an argument.
     let defaultSeenArgs: unknown[] = [];
     const defaultStub = traceDurableObjectStub("ChannelObject", {
       send(...args: unknown[]) {
@@ -188,11 +204,15 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
     await Effect.runPromise(
       Effect.gen(function* () {
         return yield* defaultStub.send("plain");
-      }).pipe(Effect.withSpan("api.call"), withTenant("org_eff_do"), Effect.provide(layer(rec.telemetry))),
+      }).pipe(
+        Effect.withSpan("api.call"),
+        withTenant(TENANT, "org_eff_do"),
+        Effect.provide(layer(rec.telemetry)),
+      ),
     );
-    assert.deepEqual(defaultSeenArgs, ["plain"], "default Effect stub must not append RPC envelope");
+    assert.deepEqual(defaultSeenArgs, ["plain"], "default Effect stub must not append a context argument");
 
-    // Opt-in HMAC-authenticated propagation + dual Effect/Stream preservation.
+    // Opt-in W3C context propagation + dual Effect/Stream preservation.
     let seenArgs: unknown[] = [];
     const serverMethods = traceDurableObjectMethods(
       "ChannelObject",
@@ -200,7 +220,7 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
         send(...args: unknown[]) {
           seenArgs = args;
           return Effect.gen(function* () {
-            const t = yield* currentTenant;
+            const t = yield* currentTenant(TENANT);
             yield* Effect.log("effect do rpc");
             return `${String(args[0])}:${t ?? "none"}`;
           });
@@ -208,25 +228,22 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
         watch(...args: unknown[]) {
           return Stream.unwrap(
             Effect.gen(function* () {
-              const t = yield* currentTenant;
+              const t = yield* currentTenant(TENANT);
               return Stream.fromArray([`${String(args[0])}:${t ?? "none"}`]);
             }),
           );
         },
       },
-      { acceptRpcCarrier: true, rpcCarrierSecret },
+      { acceptRpcCarrier: true },
     );
 
-    // M-a: forged unsigned envelope is ignored and stays in args untouched.
-    const forged = {
-      __libo11y_rpc_carrier_v1: true,
-      carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
-    };
-    const forgedOut = await Effect.runPromise(
-      serverMethods.send("msg", forged).pipe(Effect.provide(layer(rec.telemetry))),
+    // An object that is not exactly a context argument is user data and stays in args.
+    const lookalike = { __libo11y_rpc_context_v1: { baggage: 7 } };
+    const lookalikeOut = await Effect.runPromise(
+      serverMethods.send("msg", lookalike).pipe(Effect.provide(layer(rec.telemetry))),
     );
-    assert.equal(forgedOut, "msg:none");
-    assert.deepEqual(seenArgs, ["msg", forged]);
+    assert.equal(lookalikeOut, "msg:none");
+    assert.deepEqual(seenArgs, ["msg", lookalike]);
 
     // Simulate separate RPC boundary with structured-cloned arguments and dual Effect/Stream return.
     const makeDual = <A>(effect: Effect.Effect<A>, stream: Stream.Stream<A>) =>
@@ -250,7 +267,7 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
           return makeDual(eff, str);
         },
       },
-      { propagateRpcContext: true, rpcCarrierSecret },
+      { propagateRpcContext: true },
     );
 
     const dualCall = rpcStub.send("hi");
@@ -260,23 +277,23 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
     const out = await Effect.runPromise(
       dualCall.pipe(
         Effect.withSpan("api.call"),
-        withTenant("org_eff_do"),
+        withTenant(TENANT, "org_eff_do"),
         Effect.provide(layer(rec.telemetry)),
       ),
     );
     assert.equal(out, "hi:org_eff_do");
-    assert.deepEqual(seenArgs, ["hi"], "DO Effect method must not see verified RPC envelope");
+    assert.deepEqual(seenArgs, ["hi"], "DO Effect method must not see the context argument");
 
     const streamOut = await Effect.runPromise(
       Stream.runCollect(rpcStub.send("sub")).pipe(
         Effect.withSpan("api.stream"),
-        withTenant("org_eff_stream"),
+        withTenant(TENANT, "org_eff_stream"),
         Effect.provide(layer(rec.telemetry)),
       ),
     );
     assert.deepEqual([...streamOut], ["sub:org_eff_stream"]);
 
-    // L-b: DO SERVER span must parent directly to the ChannelObject/send CLIENT span (NOT api.call).
+    // The DO SERVER span must parent directly to the ChannelObject/send CLIENT span (NOT api.call).
     const clientSpan = rec
       .spans()
       .find(
@@ -316,9 +333,8 @@ test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagat
 });
 
 test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-returning members once and propagates rejections", async () => {
-  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
+  const rec = await createRecorder({ baggageAttributes: [TENANT] });
   try {
-    const rpcCarrierSecret = "effect-promise-stub-secret-32b!!";
     let callCount = 0;
     let seenArgCount = 0;
     const rawPromiseStub = {
@@ -334,17 +350,20 @@ test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-retu
 
     const stub = traceDurableObjectStub("CounterObject", rawPromiseStub, {
       propagateRpcContext: true,
-      rpcCarrierSecret,
     });
 
     const eff = stub.getCount("k") as unknown as Effect.Effect<number, unknown>;
     assert.equal(callCount, 0, "lazy Effect must not invoke RPC before run");
     const value = await Effect.runPromise(
-      eff.pipe(Effect.withSpan("api.count"), withTenant("org_prom"), Effect.provide(layer(rec.telemetry))),
+      eff.pipe(
+        Effect.withSpan("api.count"),
+        withTenant(TENANT, "org_prom"),
+        Effect.provide(layer(rec.telemetry)),
+      ),
     );
     assert.equal(value, 42);
     assert.equal(callCount, 1, "Promise-returning member must be called exactly once");
-    assert.equal(seenArgCount, 2, "signed carrier envelope appended when running inside tenant/span");
+    assert.equal(seenArgCount, 2, "context argument appended when running inside a span with baggage");
 
     const failing = stub.fail() as unknown as Effect.Effect<number, unknown>;
     await assert.rejects(
@@ -356,31 +375,31 @@ test("Effect traceDurableObjectStub with propagateRpcContext awaits Promise-retu
   }
 });
 
-test("M1: withLinkedContext drops tenant baggage when multiple Carriers disagree, and keeps it when they agree", async () => {
-  const rec = await createRecorder({ tenantAttribute: "app.tenant" });
+test("withLinkedContext drops an allowlisted baggage key when multiple Carriers disagree on it, and keeps it when they agree", async () => {
+  const rec = await createRecorder({ baggageAttributes: [TENANT] });
   try {
     const program = Effect.gen(function* () {
-      const carrierA1 = yield* captureContext.pipe(Effect.withSpan("src.a1"), withTenant("org_a"));
-      const carrierA2 = yield* captureContext.pipe(Effect.withSpan("src.a2"), withTenant("org_a"));
-      const carrierB = yield* captureContext.pipe(Effect.withSpan("src.b"), withTenant("org_b"));
+      const carrierA1 = yield* captureContext.pipe(Effect.withSpan("src.a1"), withTenant(TENANT, "org_a"));
+      const carrierA2 = yield* captureContext.pipe(Effect.withSpan("src.a2"), withTenant(TENANT, "org_a"));
+      const carrierB = yield* captureContext.pipe(Effect.withSpan("src.b"), withTenant(TENANT, "org_b"));
       const carrierNone = yield* captureContext.pipe(Effect.withSpan("src.none"));
 
       // 1. Same tenant across all carriers -> keeps tenant.
-      const agreed = yield* currentTenant.pipe(
+      const agreed = yield* currentTenant(TENANT).pipe(
         Effect.tap(() => Effect.log("batch agreed")),
         withLinkedContext([carrierA1, carrierA2], "batch.agreed"),
       );
       assert.equal(agreed, "org_a");
 
       // 2. Conflicting tenants -> drops tenant (instead of last-carrier-wins).
-      const disagreed = yield* currentTenant.pipe(
+      const disagreed = yield* currentTenant(TENANT).pipe(
         Effect.tap(() => Effect.log("batch disagreed")),
         withLinkedContext([carrierA1, carrierB], "batch.disagreed"),
       );
       assert.equal(disagreed, undefined);
 
       // 3. Mix of tenanted and untagged carriers -> drops tenant too.
-      const mixed = yield* currentTenant.pipe(
+      const mixed = yield* currentTenant(TENANT).pipe(
         Effect.tap(() => Effect.log("batch mixed")),
         withLinkedContext([carrierA1, carrierNone], "batch.mixed"),
       );
