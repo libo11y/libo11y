@@ -8,6 +8,7 @@ import { CompiledAppRegistry } from '@libo11y/spec';
 import type { ContextManager } from '@opentelemetry/api';
 import { currentTenant } from '@libo11y/core';
 import { FetchOptions } from '@libo11y/core/edge';
+import { getBaggageValue } from '@libo11y/core';
 import { instrumentFetch } from '@libo11y/core/edge';
 import { instrumentServe } from '@libo11y/core/edge';
 import { LifecycleOptions } from '@libo11y/core';
@@ -19,14 +20,14 @@ import type { Platform } from '@libo11y/core';
 import { ServeOptions } from '@libo11y/core/edge';
 import { setRoute } from '@libo11y/core/edge';
 import { SignalReport } from '@libo11y/core';
+import { stripBaggageFromContext } from '@libo11y/core';
+import { stripBaggageFromRequest } from '@libo11y/core/edge';
 import { stripBaggageHeader } from '@libo11y/core';
-import { stripTenantBaggage } from '@libo11y/core/edge';
-import { stripTenantFromContext } from '@libo11y/core';
 import { Telemetry } from '@libo11y/core';
 import { TelemetryOptions } from '@libo11y/core';
 import { TrustBoundary } from '@libo11y/core/edge';
+import { withBaggage } from '@libo11y/core';
 import { withTenant } from '@libo11y/core';
-import { WithTenantOptions } from '@libo11y/core';
 
 // @public
 export function createContextManager(): ContextManager;
@@ -37,6 +38,8 @@ export function createTelemetry(options?: TelemetryOptions): Promise<Telemetry>;
 export { currentTenant }
 
 export { FetchOptions }
+
+export { getBaggageValue }
 
 export { instrumentFetch }
 
@@ -77,11 +80,11 @@ export interface ShutdownOnSignalsOptions {
 
 export { SignalReport }
 
+export { stripBaggageFromContext }
+
+export { stripBaggageFromRequest }
+
 export { stripBaggageHeader }
-
-export { stripTenantBaggage }
-
-export { stripTenantFromContext }
 
 export { Telemetry }
 
@@ -89,9 +92,9 @@ export { TelemetryOptions }
 
 export { TrustBoundary }
 
-export { withTenant }
+export { withBaggage }
 
-export { WithTenantOptions }
+export { withTenant }
 
 // (No @packageDocumentation comment for this package)
 

@@ -51,12 +51,7 @@ export type ClientRuntime = "browser" | "react-native" | "server";
 export function createTelemetryRef(initial?: Telemetry): TelemetryRef;
 
 // @public
-export const currentTenant: Effect.Effect<string | undefined>;
-
-// @public
-export interface EffectWithTenantOptions {
-    readonly attribute?: string;
-}
+export function currentTenant(key: string): Effect.Effect<string | undefined>;
 
 // @public
 export function enrichDurableObjectRpc<T extends Record<string, unknown>>(className: string, handlers: T): T;
@@ -72,6 +67,9 @@ export function gateSocketRpcProtocol<E, R>(protocolLayer: Layer.Layer<RpcClient
 
 // @public
 export function gateWebSocketConstructor(ctor: WebSocketConstructorFn, telemetryOrRef: TelemetrySource, options?: WebSocketGateOptions): WebSocketConstructorFn;
+
+// @public
+export function getBaggageValue(key: string): Effect.Effect<string | undefined>;
 
 // @public
 export function httpClientLayer(telemetryOrRef: TelemetrySource, options?: HttpClientLayerOptions): Layer.Layer<HttpClient.HttpClient>;
@@ -197,7 +195,6 @@ export function traceDurableObjectMethods<T extends Record<string, unknown>>(cla
 // @public
 export interface TraceDurableObjectMethodsOptions {
     readonly acceptRpcCarrier?: boolean;
-    readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 // @public
@@ -206,7 +203,6 @@ export function traceDurableObjectStub<T extends object>(className: string, stub
 // @public
 export interface TraceDurableObjectStubOptions {
     readonly propagateRpcContext?: boolean;
-    readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 // @public
@@ -244,6 +240,12 @@ export const withAlarmSpan: {
 };
 
 // @public
+export const withBaggage: {
+    (entries: Readonly<Record<string, string | undefined>>): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, entries: Readonly<Record<string, string | undefined>>): Effect.Effect<A, E, R>;
+};
+
+// @public
 export const withCronSpan: {
     (cron: string, jobOrOptions?: string | ScheduledSpanOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     <A, E, R>(effect: Effect.Effect<A, E, R>, cron: string, jobOrOptions?: string | ScheduledSpanOptions): Effect.Effect<A, E, R>;
@@ -259,13 +261,10 @@ export const withLinkedContext: {
 export function withQueueBatchSpan<M = unknown>(queue: string, options?: QueueBatchSpanOptions<M>): <SE, SR, A, E, R>(consume: (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>) => (messages: Stream.Stream<M, SE, SR>) => Effect.Effect<A, E, R>;
 
 // @public
-export function withTenant(tenant: string | undefined, options?: EffectWithTenantOptions): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-
-// @public (undocumented)
-export function withTenant<A, E, R>(effect: Effect.Effect<A, E, R>, tenant: string | undefined, options?: EffectWithTenantOptions): Effect.Effect<A, E, R>;
-
-// @public (undocumented)
-export function withTenant<A, E, R>(tenant: string | undefined, effect: Effect.Effect<A, E, R>, options?: EffectWithTenantOptions): Effect.Effect<A, E, R>;
+export const withTenant: {
+    (key: string, tenant: string | undefined): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    <A, E, R>(effect: Effect.Effect<A, E, R>, key: string, tenant: string | undefined): Effect.Effect<A, E, R>;
+};
 
 // (No @packageDocumentation comment for this package)
 

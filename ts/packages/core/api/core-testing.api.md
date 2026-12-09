@@ -171,6 +171,7 @@ export interface RecordingGate {
 
 // @public
 export interface ResolvedConfig {
+    readonly baggageAttributes?: readonly string[];
     // (undocumented)
     readonly batch: {
         readonly spans: BatchOptions;
@@ -208,7 +209,6 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
-    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }

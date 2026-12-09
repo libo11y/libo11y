@@ -25,6 +25,8 @@ import {
 
 type Json = Record<string, unknown>;
 
+const TENANT = "app.tenant";
+
 function flat(requests: readonly unknown[], resource: string, scope: string, items: string): Json[] {
   return (requests as Json[]).flatMap((req) =>
     ((req[resource] ?? []) as Json[]).flatMap((r) =>
@@ -49,7 +51,7 @@ function numberVal(dp: Json | undefined): number {
   return Number(raw);
 }
 
-test("delta temporality option strips service.instance.id and isolate IDs from metrics only, keeping them on spans and logs", async () => {
+test("temporalityPreference delta follows the OTel spec: Counter, ObservableCounter and Histogram DELTA, UpDownCounters CUMULATIVE, and service.instance.id kept on every signal", async () => {
   const sink = await startOtlpSink();
   const telemetry = await createTelemetry({
     serviceName: "delta-worker",
@@ -71,49 +73,84 @@ test("delta temporality option strips service.instance.id and isolate IDs from m
     },
   });
   try {
-    const counter = telemetry.meterProvider.getMeter("app").createCounter("app.events");
+    const meter = telemetry.meterProvider.getMeter("app");
+    const counter = meter.createCounter("app.events");
+    const udc = meter.createUpDownCounter("app.inflight");
+    const hist = meter.createHistogram("app.latency");
+    let observed = 0;
+    meter.createObservableCounter("app.observed").addCallback((r) => {
+      observed += 10;
+      r.observe(observed);
+    });
+    meter.createObservableUpDownCounter("app.observed_level").addCallback((r) => r.observe(7));
     telemetry.tracerProvider.getTracer("app").startSpan("delta.span").end();
     telemetry.logger.info("delta log");
     counter.add(2);
+    udc.add(5);
+    hist.record(1);
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     counter.add(3);
+    udc.add(-1);
+    hist.record(2);
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
-    const metricResources = resourcesOf(sink.metrics(), "resourceMetrics");
-    assert.ok(metricResources.length >= 2);
-    for (const r of metricResources) {
+    // The resource is the same on every signal: per-instance identity is never removed.
+    const resources = [
+      ...resourcesOf(sink.metrics(), "resourceMetrics"),
+      ...resourcesOf(sink.traces(), "resourceSpans"),
+      ...resourcesOf(sink.logs(), "resourceLogs"),
+    ];
+    assert.ok(resourcesOf(sink.metrics(), "resourceMetrics").length >= 2);
+    const instanceId = resources[0]?.["service.instance.id"];
+    assert.match(String(instanceId), /^[0-9a-f-]{36}$/);
+    for (const r of resources) {
       assert.equal(r["service.name"], "delta-worker");
-      assert.equal(r["service.instance.id"], undefined, "delta metrics must omit service.instance.id");
-      assert.equal(r["faas.instance"], undefined, "delta metrics must omit faas.instance");
-      assert.equal(r["cloudflare.isolate.id"], undefined, "delta metrics must omit *.isolate.id");
+      assert.equal(r["service.instance.id"], instanceId, "service.instance.id stays on every signal");
+      assert.equal(r["faas.instance"], "iso-123");
+      assert.equal(r["cloudflare.isolate.id"], "cf-iso-456");
     }
 
-    const spanResources = resourcesOf(sink.traces(), "resourceSpans");
-    const logResources = resourcesOf(sink.logs(), "resourceLogs");
-    assert.match(String(spanResources[0]?.["service.instance.id"]), /^[0-9a-f-]{36}$/);
-    assert.match(String(logResources[0]?.["service.instance.id"]), /^[0-9a-f-]{36}$/);
-
-    const eventMetrics = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
-      (m) => m.name === "app.events",
-    );
-    assert.equal(eventMetrics.length, 2);
+    const metrics = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
+    const series = (name: string) =>
+      metrics
+        .filter((m) => m.name === name)
+        .map((m) => {
+          const data = (m.sum ?? m.histogram) as Json;
+          const dp = (data.dataPoints as Json[])[0];
+          return {
+            temp: data.aggregationTemporality,
+            val: m.histogram === undefined ? numberVal(dp) : Number(dp?.count),
+          };
+        });
     // OTLP aggregationTemporality: 1 = DELTA, 2 = CUMULATIVE.
-    const firstSum = eventMetrics[0]?.sum as Json | undefined;
-    const secondSum = eventMetrics[1]?.sum as Json | undefined;
-    assert.equal(firstSum?.aggregationTemporality, 1);
-    assert.equal(secondSum?.aggregationTemporality, 1);
-    const firstVal = numberVal((firstSum?.dataPoints as Json[] | undefined)?.[0]);
-    const secondVal = numberVal((secondSum?.dataPoints as Json[] | undefined)?.[0]);
-    assert.equal(firstVal, 2);
-    assert.equal(secondVal, 3);
+    assert.deepEqual(series("app.events"), [
+      { temp: 1, val: 2 },
+      { temp: 1, val: 3 },
+    ]);
+    assert.deepEqual(series("app.latency"), [
+      { temp: 1, val: 1 },
+      { temp: 1, val: 1 },
+    ]);
+    assert.deepEqual(series("app.observed"), [
+      { temp: 1, val: 10 },
+      { temp: 1, val: 10 },
+    ]);
+    assert.deepEqual(series("app.inflight"), [
+      { temp: 2, val: 5 },
+      { temp: 2, val: 4 },
+    ]);
+    assert.deepEqual(series("app.observed_level"), [
+      { temp: 2, val: 7 },
+      { temp: 2, val: 7 },
+    ]);
   } finally {
     await telemetry.shutdown();
     await sink.close();
   }
 });
 
-test("dual export sends cumulative with instance id to primary and delta without instance id to additional exporter, with logs and traces to both", async () => {
+test("dual export sends cumulative to the primary and delta to the additional exporter, both with service.instance.id, and logs and traces to both", async () => {
   const legacySink = await startOtlpSink();
   const gatewaySink = await startOtlpSink();
   const gatewaySeenHeaders: Record<string, string>[] = [];
@@ -183,10 +220,11 @@ test("dual export sends cumulative with instance id to primary and delta without
       { temp: 2, val: 5 },
     ]);
 
-    // Gateway sink: delta (2, then 3) WITHOUT service.instance.id.
+    // Gateway sink: delta (2, then 3) with the same service.instance.id as the primary.
     const gatewayResources = resourcesOf(gatewaySink.metrics(), "resourceMetrics");
+    assert.ok(gatewayResources.length > 0);
     for (const r of gatewayResources) {
-      assert.equal(r["service.instance.id"], undefined);
+      assert.equal(r["service.instance.id"], legacyResources[0]?.["service.instance.id"]);
     }
     const gatewayPoints = flat(gatewaySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")
       .filter((m) => m.name === "dual.requests")
@@ -253,7 +291,7 @@ test("dual export failure isolation: one failing exporter never blocks or drops 
   }
 });
 
-test("delta export retries transiently with identical payload bytes and counts final failures in o11y.export.failures without tenant", async () => {
+test("delta export retries transiently with identical payload bytes and counts final failures in o11y.export.failures without baggage attributes", async () => {
   const sink = await startOtlpSink();
   const seenPayloads: Uint8Array[] = [];
   let mode: "flapping" | "always-fail" | "ok" = "flapping";
@@ -264,7 +302,7 @@ test("delta export retries transiently with identical payload bytes and counts f
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     env: {
       OTEL_EXPORTER_OTLP_ENDPOINT: sink.url,
       OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
@@ -297,7 +335,7 @@ test("delta export retries transiently with identical payload bytes and counts f
     const counter = telemetry.meterProvider.getMeter("app").createCounter("work.items");
 
     // 1. Transient 503 + network error -> succeeds on attempt 3 with exact same delta payload bytes.
-    withTenant("org_retry", () => {
+    withTenant(TENANT, "org_retry", () => {
       counter.add(4);
     });
     const r1 = await scheduleFlush({ waitUntil() {} }, telemetry, {
@@ -317,7 +355,7 @@ test("delta export retries transiently with identical payload bytes and counts f
 
     // 2. Persistent 503 exhausts retries -> counts 1 final failure in o11y.export.failures (no tenant!).
     mode = "always-fail";
-    await withTenant("org_retry", async () => {
+    await withTenant(TENANT, "org_retry", async () => {
       counter.add(9);
       const r2 = await scheduleFlush({ waitUntil() {} }, telemetry, {
         forceMetrics: true,
@@ -345,21 +383,21 @@ test("delta export retries transiently with identical payload bytes and counts f
     assert.equal(dpAttrs["o11y.signal"], "metrics");
     assert.equal(dpAttrs["o11y.exporter"], "gateway");
     assert.equal(dpAttrs["error.type"], "503");
-    assert.equal(dpAttrs["app.tenant"], undefined, "self-metric must carry no tenant attribute");
+    assert.equal(dpAttrs["app.tenant"], undefined, "self-metric must carry no baggage attribute");
   } finally {
     await telemetry.shutdown();
     await sink.close();
   }
 });
 
-test("instrument() strips inbound tenant baggage on public fetch by default (including serve: false) and keeps it when trustBoundary is internal", async () => {
+test("instrument() strips allowlisted inbound baggage on public fetch by default (including serve: false), keeps other entries, and keeps it when trustBoundary is internal", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "edge-worker",
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     env: { OTEL_EXPORTER_OTLP_ENDPOINT: sink.url, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" },
   });
 
@@ -372,7 +410,7 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
       {
         async fetch(request: Request) {
           publicServeHeader = request.headers.get("baggage");
-          publicServeTenant = currentTenant();
+          publicServeTenant = currentTenant(TENANT);
           publicOtherBaggage = propagation.getBaggage(context.active())?.getEntry("other")?.value;
           telemetry.logger.info("public fetch log");
           return new Response("ok");
@@ -396,7 +434,7 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
     const internalWorker = instrument(
       {
         async fetch() {
-          internalTenant = currentTenant();
+          internalTenant = currentTenant(TENANT);
           telemetry.logger.info("internal fetch log");
           return new Response("ok");
         },
@@ -438,14 +476,14 @@ test("instrument() strips inbound tenant baggage on public fetch by default (inc
   }
 });
 
-test("tenant baggage travels across service binding fetch, Durable Object stub.fetch, and queue carrier handoff", async () => {
+test("allowlisted baggage travels across service binding fetch, Durable Object stub.fetch, and queue carrier handoff", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "caller-worker",
     environment: "test",
     console: false,
     startupSummary: false,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     env: { OTEL_EXPORTER_OTLP_ENDPOINT: sink.url, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" },
   });
 
@@ -460,13 +498,10 @@ test("tenant baggage travels across service binding fetch, Durable Object stub.f
       },
       { telemetry: () => telemetry, trustBoundary: "internal" },
     );
-    const serviceBindingFetch = instrumentFetch(
-      ((input: string | URL | Request, init?: RequestInit) => {
-        const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
-        return downstreamWorker.fetch(req, {}, { waitUntil() {} });
-      }) as typeof fetch,
-      { telemetry },
-    );
+    const serviceBindingFetch = instrumentFetch(((input: string | URL | Request, init?: RequestInit) => {
+      const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+      return downstreamWorker.fetch(req, {}, { waitUntil() {} });
+    }) as typeof fetch);
 
     // 2. Durable Object stub.fetch -> DO instrumentServe -> DO method.
     const doServe = instrumentServe(
@@ -481,16 +516,12 @@ test("tenant baggage travels across service binding fetch, Durable Object stub.f
       ),
       { telemetry, route: () => "/do/sync", trustBoundary: "internal" },
     );
-    const stub = traceDurableObjectStub(
-      "Workspace",
-      { fetch: (req: Request) => doServe(req) },
-      { telemetry },
-    );
+    const stub = traceDurableObjectStub("Workspace", { fetch: (req: Request) => doServe(req) });
 
     // 3. Queue producer -> consumer via detached Carrier.
     let queuedPayload: Record<string, unknown> = {};
 
-    await withTenant("org_chain", async () => {
+    await withTenant(TENANT, "org_chain", async () => {
       await telemetry.tracerProvider.getTracer("app").startActiveSpan("root.req", async (span) => {
         await serviceBindingFetch("http://downstream.internal/work");
         await stub.fetch(new Request("http://do.internal/do/sync"));
@@ -551,7 +582,7 @@ test("invalid temporalityPreference or additionalExporter protocol rejects with 
   );
 });
 
-test("B1: a hanging additional exporter never starves the primary exporter on any signal under a tight deadline", async () => {
+test("a hanging additional exporter never starves the primary exporter on any signal under a tight deadline", async () => {
   const legacySink = await startOtlpSink();
   let extraAborts = 0;
   const telemetry = await createTelemetry({
@@ -560,7 +591,7 @@ test("B1: a hanging additional exporter never starves the primary exporter on an
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: {
       name: "legacy",
       endpoint: legacySink.url,
@@ -584,7 +615,7 @@ test("B1: a hanging additional exporter never starves the primary exporter on an
   });
 
   try {
-    await withTenant("org_prod", async () => {
+    await withTenant(TENANT, "org_prod", async () => {
       telemetry.tracerProvider.getTracer("app").startActiveSpan("prod.op", (s) => {
         telemetry.logger.info("prod log");
         telemetry.meterProvider.getMeter("app").createCounter("prod.hits").add(1);
@@ -622,7 +653,7 @@ test("B1: a hanging additional exporter never starves the primary exporter on an
   }
 });
 
-test("B1: a 503-retrying additional exporter never blocks or starves the primary exporter", async () => {
+test("a 503-retrying additional exporter never blocks or starves the primary exporter", async () => {
   const legacySink = await startOtlpSink();
   let extraAttempts = 0;
   const telemetry = await createTelemetry({
@@ -631,7 +662,7 @@ test("B1: a 503-retrying additional exporter never blocks or starves the primary
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: {
       name: "legacy",
       endpoint: legacySink.url,
@@ -658,7 +689,7 @@ test("B1: a 503-retrying additional exporter never blocks or starves the primary
   });
 
   try {
-    await withTenant("org_prod", async () => {
+    await withTenant(TENANT, "org_prod", async () => {
       telemetry.tracerProvider.getTracer("app").startActiveSpan("prod.retry.op", (s) => {
         telemetry.logger.info("prod retry log");
         telemetry.meterProvider.getMeter("app").createCounter("prod.retry.hits").add(1);
@@ -695,7 +726,7 @@ test("B1: a 503-retrying additional exporter never blocks or starves the primary
   }
 });
 
-test("B1: a fast-failing additional metric reader never short-circuits a slower healthy primary metric reader", async () => {
+test("a fast-failing additional metric reader never short-circuits a slower healthy primary metric reader", async () => {
   const legacySink = await startOtlpSink();
   const telemetry = await createTelemetry({
     serviceName: "b1-fast-fail",
@@ -742,7 +773,7 @@ test("B1: a fast-failing additional metric reader never short-circuits a slower 
   }
 });
 
-test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte-identical default, and forged envelope rejection", async () => {
+test("opt-in Durable Object RPC propagation carries W3C trace context and baggage in a plain trailing argument, and default args stay byte-identical", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "do-rpc-tenant",
@@ -750,33 +781,12 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
   try {
-    const rpcCarrierSecret = "test-shared-do-secret-32-bytes!!";
-
-    // H-a/L2: missing or <32-byte secret with propagateRpcContext or acceptRpcCarrier rejects immediately.
-    assert.throws(
-      () => traceDurableObjectStub("ChannelObject", {}, { telemetry, propagateRpcContext: true }),
-      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
-    );
-    assert.throws(
-      () =>
-        traceDurableObjectStub(
-          "ChannelObject",
-          {},
-          { telemetry, propagateRpcContext: true, rpcCarrierSecret: "too-short" },
-        ),
-      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
-    );
-    assert.throws(
-      () => traceDurableObjectMethods("ChannelObject", {}, { telemetry, acceptRpcCarrier: true }),
-      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
-    );
-
-    // H-a: default (propagateRpcContext omitted) is byte-identical to main for RPC arguments:
+    // Default (propagateRpcContext omitted) is byte-identical to main for RPC arguments:
     // rest params, default params (a, limit = 50), and arguments.length are untouched.
     let defaultRestArgs: unknown[] = [];
     let defaultLimit: unknown;
@@ -792,20 +802,16 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
       },
     };
     const defaultStub = traceDurableObjectStub("ChannelObject", rawUnwrapped, { telemetry });
-    await withTenant(
-      "org_rpc",
-      async () => {
-        await defaultStub.rest("x", "y");
-        const sum = await defaultStub.withDefault("abc");
-        assert.equal(sum, 53);
-      },
-      { telemetry },
-    );
+    await withTenant(TENANT, "org_rpc", async () => {
+      await defaultStub.rest("x", "y");
+      const sum = await defaultStub.withDefault("abc");
+      assert.equal(sum, 53);
+    });
     assert.deepEqual(defaultRestArgs, ["x", "y"]);
     assert.equal(defaultLimit, 50);
     assert.equal(defaultExtraCount, 0);
 
-    // Opt-in authenticated propagation: callee accepts HMAC-verified envelopes, ignores forged ones.
+    // Opt-in propagation: the callee removes the trailing context argument and extracts it.
     let seenArgs: unknown[] = [];
     let seenTenantInDo: string | undefined;
     const doMethods = traceDurableObjectMethods(
@@ -813,7 +819,7 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
       {
         async postMessage(...args: unknown[]): Promise<string> {
           seenArgs = args;
-          seenTenantInDo = currentTenant({ telemetry });
+          seenTenantInDo = currentTenant(TENANT);
           telemetry.logger.info("do rpc handled");
           telemetry.meterProvider.getMeter("do").createCounter("do.rpc.calls").add(1);
           return `posted:${String(args[0])}`;
@@ -821,52 +827,52 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
         async deleteMessage(
           ...args: unknown[]
         ): Promise<{ readonly args: unknown[]; readonly tenant: string | undefined }> {
-          return { args, tenant: currentTenant({ telemetry }) };
+          return { args, tenant: currentTenant(TENANT) };
         },
       },
-      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret },
+      { telemetry, acceptRpcCarrier: true },
     );
 
-    // M-a: forged unsigned envelope from client data is ignored and left untouched in args.
-    const forgedEnvelope = {
-      __libo11y_rpc_carrier_v1: true,
-      carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
-    };
-    await context.with(ROOT_CONTEXT, () => doMethods.postMessage("payload", forgedEnvelope));
-    assert.deepEqual(seenArgs, ["payload", forgedEnvelope], "forged envelope must stay in args untouched");
-    assert.equal(seenTenantInDo, undefined, "forged envelope must never set tenant");
+    // An object that is not exactly a context argument is user data and stays in args.
+    const lookalike = { __libo11y_rpc_carrier_v1: true, carrier: { baggage: "app.tenant=org_other" } };
+    await context.with(ROOT_CONTEXT, () => doMethods.postMessage("payload", lookalike));
+    assert.deepEqual(seenArgs, ["payload", lookalike], "a non-context object must stay in args untouched");
+    assert.equal(seenTenantInDo, undefined);
 
-    // L3: capture a real envelope signed for ChannelObject/postMessage and replay it to deleteMessage.
-    let capturedEnvelope: unknown;
+    // The caller appends one plain object: the propagator's fields, and nothing else.
+    let capturedArg: unknown;
     const captureStub = traceDurableObjectStub(
       "ChannelObject",
       {
         async postMessage(...args: unknown[]): Promise<void> {
-          capturedEnvelope = args[args.length - 1];
+          capturedArg = args[args.length - 1];
         },
       },
-      { telemetry, propagateRpcContext: true, rpcCarrierSecret },
+      { telemetry, propagateRpcContext: true },
     );
-    await withTenant("org_rpc", () => captureStub.postMessage("capture"), { telemetry });
-    const replayed = await context.with(ROOT_CONTEXT, () =>
-      doMethods.deleteMessage("id-1", capturedEnvelope),
+    await withTenant(TENANT, "org_rpc", () =>
+      telemetry.tracerProvider.getTracer("app").startActiveSpan("capture", async (span) => {
+        await captureStub.postMessage("capture");
+        span.end();
+      }),
     );
-    assert.equal(replayed.tenant, undefined, "cross-method replayed envelope must be ignored");
-    assert.deepEqual(replayed.args, ["id-1", capturedEnvelope], "replayed envelope stays in args untouched");
+    const captured = capturedArg as Record<string, Record<string, string>>;
+    assert.deepEqual(Object.keys(captured), ["__libo11y_rpc_context_v1"]);
+    const capturedCarrier = captured.__libo11y_rpc_context_v1 ?? {};
+    assert.deepEqual(Object.keys(capturedCarrier).sort(), ["baggage", "traceparent"]);
+    assert.match(capturedCarrier.traceparent ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    assert.equal(capturedCarrier.baggage, "app.tenant=org_rpc");
+    assert.deepEqual(structuredClone(capturedArg), capturedArg);
 
-    // M-a: default acceptRpcCarrier (false) never strips even a properly signed envelope.
+    // Default acceptRpcCarrier (false) never removes a context argument.
     let optOutArgs: unknown[] = [];
     let optOutTenant: string | undefined;
-    const optOutMethods = traceDurableObjectMethods(
-      "ChannelObject",
-      {
-        async ping(...args: unknown[]): Promise<void> {
-          optOutArgs = args;
-          optOutTenant = currentTenant({ telemetry });
-        },
+    const optOutMethods = traceDurableObjectMethods("ChannelObject", {
+      async ping(...args: unknown[]): Promise<void> {
+        optOutArgs = args;
+        optOutTenant = currentTenant(TENANT);
       },
-      { telemetry },
-    );
+    });
 
     // Simulate Cloudflare RPC boundary: structured clone args and run in ROOT_CONTEXT (no shared ALS).
     const rpcBoundary = {
@@ -882,26 +888,21 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
     const stub = traceDurableObjectStub("ChannelObject", rpcBoundary, {
       telemetry,
       propagateRpcContext: true,
-      rpcCarrierSecret,
     });
 
     let result = "";
-    await withTenant(
-      "org_rpc",
-      async () => {
-        await telemetry.tracerProvider.getTracer("app").startActiveSpan("api.handler", async (span) => {
-          result = await stub.postMessage("hello");
-          await stub.ping("ok");
-          span.end();
-        });
-      },
-      { telemetry },
-    );
+    await withTenant(TENANT, "org_rpc", async () => {
+      await telemetry.tracerProvider.getTracer("app").startActiveSpan("api.handler", async (span) => {
+        result = await stub.postMessage("hello");
+        await stub.ping("ok");
+        span.end();
+      });
+    });
 
     assert.equal(result, "posted:hello");
-    assert.deepEqual(seenArgs, ["hello"], "DO method must not receive the verified RPC carrier envelope");
+    assert.deepEqual(seenArgs, ["hello"], "DO method must not receive the context argument");
     assert.equal(seenTenantInDo, "org_rpc", "DO RPC method must inherit caller tenant");
-    assert.equal(optOutTenant, undefined, "callee without acceptRpcCarrier must not honour envelope");
+    assert.equal(optOutTenant, undefined, "callee without acceptRpcCarrier must not extract the argument");
     assert.equal(optOutArgs.length, 2, "callee without acceptRpcCarrier leaves args untouched");
 
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
@@ -938,7 +939,7 @@ test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte
   }
 });
 
-test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (connect, queue, scheduled) and authenticates envelopes", async () => {
+test("opt-in service-binding RPC propagation round-trips W3C context and never touches non-RPC methods (fetch, connect, queue, scheduled)", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "svc-rpc-tenant",
@@ -946,12 +947,11 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
   try {
-    const rpcCarrierSecret = "test-shared-svc-secret-32-bytes!";
     let seenArgs: unknown[] = [];
     let seenTenantInSvc: string | undefined;
     const entrypoint = traceRpcMethods(
@@ -959,12 +959,12 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
       {
         async charge(...args: unknown[]): Promise<number> {
           seenArgs = args;
-          seenTenantInSvc = currentTenant({ telemetry });
+          seenTenantInSvc = currentTenant(TENANT);
           telemetry.logger.info("svc rpc charged");
           return Number(args[0]) * 2;
         },
       },
-      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret },
+      { telemetry, acceptRpcCarrier: true },
     );
 
     const nonRpcArgs: Record<string, unknown[]> = {};
@@ -972,6 +972,10 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
       charge(...args: unknown[]): Promise<number> {
         const cloned = structuredClone(args);
         return context.with(ROOT_CONTEXT, () => entrypoint.charge(...cloned));
+      },
+      async fetch(...args: unknown[]): Promise<Response> {
+        nonRpcArgs.fetch = args;
+        return new Response("ok");
       },
       connect(...args: unknown[]): string {
         nonRpcArgs.connect = args;
@@ -987,29 +991,29 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
     const svc = traceServiceBinding("BillingWorker", bindingBoundary, {
       telemetry,
       propagateRpcContext: true,
-      rpcCarrierSecret,
     });
 
-    const total = await withTenant(
-      "org_billing",
-      async () => {
-        return telemetry.tracerProvider.getTracer("app").startActiveSpan("checkout", async (span) => {
-          try {
-            svc.connect({ hostname: "db.internal", port: 5432 });
-            await svc.queue({ queue: "q", messages: [] });
-            await svc.scheduled({ cron: "* * * * *" });
-            return await svc.charge(25);
-          } finally {
-            span.end();
-          }
-        });
-      },
-      { telemetry },
-    );
+    const total = await withTenant(TENANT, "org_billing", async () => {
+      return telemetry.tracerProvider.getTracer("app").startActiveSpan("checkout", async (span) => {
+        try {
+          await svc.fetch("https://billing.internal/health");
+          svc.connect({ hostname: "db.internal", port: 5432 });
+          await svc.queue({ queue: "q", messages: [] });
+          await svc.scheduled({ cron: "* * * * *" });
+          return await svc.charge(25);
+        } finally {
+          span.end();
+        }
+      });
+    });
 
     assert.equal(total, 50);
     assert.deepEqual(seenArgs, [25]);
     assert.equal(seenTenantInSvc, "org_billing");
+    assert.equal(nonRpcArgs.fetch?.length, 1, "fetch gets headers, never a trailing argument");
+    const fetched = nonRpcArgs.fetch?.[0];
+    assert.ok(fetched instanceof Request);
+    assert.equal(fetched.headers.get("baggage"), "app.tenant=org_billing");
     assert.deepEqual(nonRpcArgs.connect, [{ hostname: "db.internal", port: 5432 }]);
     assert.deepEqual(nonRpcArgs.queue, [{ queue: "q", messages: [] }]);
     assert.deepEqual(nonRpcArgs.scheduled, [{ cron: "* * * * *" }]);
@@ -1030,7 +1034,7 @@ test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (
   }
 });
 
-test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulative without isolate identity)", async () => {
+test("an UpDownCounter stays CUMULATIVE on a delta additional exporter, with service.instance.id, as the OTel spec requires", async () => {
   const cumulativeSink = await startOtlpSink();
   const deltaSink = await startOtlpSink();
   const telemetry = await setup({
@@ -1039,7 +1043,7 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: {
       name: "legacy",
       endpoint: cumulativeSink.url,
@@ -1058,13 +1062,13 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
 
   try {
     const udc = telemetry.meterProvider.getMeter("app").createUpDownCounter("ws.active_connections");
-    await withTenant("org_a", async () => {
+    await withTenant(TENANT, "org_a", async () => {
       udc.add(5);
       udc.add(-2);
     });
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
-    await withTenant("org_a", async () => {
+    await withTenant(TENANT, "org_a", async () => {
       udc.add(-1);
     });
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
@@ -1072,19 +1076,19 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
     const deltaMetrics = flat(deltaSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").filter(
       (m) => m.name === "ws.active_connections",
     );
-    assert.equal(deltaMetrics.length, 2, "expected two delta flushes for UpDownCounter");
+    assert.equal(deltaMetrics.length, 2, "expected two flushes for UpDownCounter");
     for (const m of deltaMetrics) {
       const sum = m.sum as Json;
-      assert.equal(sum.aggregationTemporality, 1, "delta mode UpDownCounter must use DELTA temporality (1)");
+      assert.equal(sum.aggregationTemporality, 2, "an UpDownCounter is CUMULATIVE under delta preference");
       assert.equal(sum.isMonotonic, false);
     }
     const deltaValues = deltaMetrics.map((m) => numberVal(((m.sum as Json).dataPoints as Json[])[0]));
-    assert.deepEqual(deltaValues, [3, -1]);
+    assert.deepEqual(deltaValues, [3, 2]);
 
-    // Delta resource has no service.instance.id.
+    // The delta exporter's resource keeps service.instance.id.
     for (const req of deltaSink.metrics() as Json[]) {
       for (const rm of (req.resourceMetrics ?? []) as Json[]) {
-        assert.equal(attrs(rm.resource as Json)["service.instance.id"], undefined);
+        assert.match(String(attrs(rm.resource as Json)["service.instance.id"]), /^[0-9a-f-]{36}$/);
       }
     }
 
@@ -1102,88 +1106,94 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
   }
 });
 
-test("M-b: env-only OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta stays OTel spec-compliant (keeps service.instance.id and CUMULATIVE UpDownCounter), while explicit temporalityPreference: delta or stripIsolateIdentity: true strips isolate identity and uses all-DELTA", async () => {
-  const envOnlySink = await startOtlpSink();
-  const explicitStripSink = await startOtlpSink();
-  const envTelemetry = await createTelemetry({
-    serviceName: "mb-env-only",
-    environment: "staging",
-    console: false,
-    startupSummary: false,
-    metricsFlushIntervalMillis: 0,
-    env: {
-      OTEL_EXPORTER_OTLP_ENDPOINT: envOnlySink.url,
-      OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+test("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE and temporalityPreference select the same per-instrument temporality, lowmemory included", async () => {
+  type Case = {
+    readonly label: string;
+    readonly env?: string;
+    readonly option?: "cumulative" | "delta" | "lowmemory";
+    readonly expect: Readonly<Record<string, 1 | 2>>;
+  };
+  const DELTA = 1;
+  const CUMULATIVE = 2;
+  const cases: Case[] = [
+    {
+      label: "cumulative",
+      expect: {
+        counter: CUMULATIVE,
+        ocounter: CUMULATIVE,
+        hist: CUMULATIVE,
+        udc: CUMULATIVE,
+        oudc: CUMULATIVE,
+      },
     },
-  });
-  const stripTelemetry = await createTelemetry({
-    serviceName: "mb-env-strip",
-    environment: "staging",
-    console: false,
-    startupSummary: false,
-    metricsFlushIntervalMillis: 0,
-    env: {
-      OTEL_EXPORTER_OTLP_ENDPOINT: explicitStripSink.url,
-      OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+    {
+      label: "env delta",
+      env: "delta",
+      expect: { counter: DELTA, ocounter: DELTA, hist: DELTA, udc: CUMULATIVE, oudc: CUMULATIVE },
     },
-    exporter: { stripIsolateIdentity: true },
-  });
+    {
+      label: "option delta",
+      option: "delta",
+      expect: { counter: DELTA, ocounter: DELTA, hist: DELTA, udc: CUMULATIVE, oudc: CUMULATIVE },
+    },
+    {
+      label: "env lowmemory",
+      env: "lowmemory",
+      expect: { counter: DELTA, ocounter: CUMULATIVE, hist: DELTA, udc: CUMULATIVE, oudc: CUMULATIVE },
+    },
+    {
+      label: "option lowmemory",
+      option: "lowmemory",
+      expect: { counter: DELTA, ocounter: CUMULATIVE, hist: DELTA, udc: CUMULATIVE, oudc: CUMULATIVE },
+    },
+  ];
+  for (const c of cases) {
+    const sink = await startOtlpSink();
+    const telemetry = await createTelemetry({
+      serviceName: "temporality",
+      environment: "staging",
+      console: false,
+      startupSummary: false,
+      metricsFlushIntervalMillis: 0,
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: sink.url,
+        OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+        ...(c.env === undefined ? {} : { OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: c.env }),
+      },
+      ...(c.option === undefined ? {} : { exporter: { temporalityPreference: c.option } }),
+    });
+    try {
+      const meter = telemetry.meterProvider.getMeter("app");
+      meter.createCounter("t.counter").add(2);
+      meter.createHistogram("t.hist").record(3);
+      meter.createUpDownCounter("t.udc").add(4);
+      meter.createObservableCounter("t.ocounter").addCallback((r) => r.observe(5));
+      meter.createObservableUpDownCounter("t.oudc").addCallback((r) => r.observe(6));
+      await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
-  try {
-    // 1. Env-only delta: Counter is DELTA (1), UpDownCounter is CUMULATIVE (2), service.instance.id KEPT.
-    const envMeter = envTelemetry.meterProvider.getMeter("app");
-    envMeter.createCounter("mb.counter").add(2);
-    envMeter.createUpDownCounter("mb.udc").add(4);
-    await scheduleFlush({ waitUntil() {} }, envTelemetry, { forceMetrics: true });
-
-    const envMetrics = flat(envOnlySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
-    const envCounter = envMetrics.find((m) => m.name === "mb.counter");
-    const envUdc = envMetrics.find((m) => m.name === "mb.udc");
-    assert.equal((envCounter?.sum as Json)?.aggregationTemporality, 1, "env-only delta Counter is DELTA");
-    assert.equal(
-      (envUdc?.sum as Json)?.aggregationTemporality,
-      2,
-      "env-only delta UpDownCounter stays CUMULATIVE per OTel spec",
-    );
-    const envRes = ((envOnlySink.metrics() as Json[])[0]?.resourceMetrics as Json[] | undefined)?.[0]
-      ?.resource as Json;
-    assert.match(
-      String(attrs(envRes)["service.instance.id"]),
-      /^[0-9a-f-]{36}$/,
-      "env-only delta keeps service.instance.id",
-    );
-
-    // 2. Env delta + stripIsolateIdentity: true -> strips service.instance.id AND makes UpDownCounter DELTA (1).
-    const stripMeter = stripTelemetry.meterProvider.getMeter("app");
-    stripMeter.createCounter("mb.counter").add(2);
-    stripMeter.createUpDownCounter("mb.udc").add(4);
-    await scheduleFlush({ waitUntil() {} }, stripTelemetry, { forceMetrics: true });
-
-    const stripMetrics = flat(explicitStripSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
-    const stripUdc = stripMetrics.find((m) => m.name === "mb.udc");
-    assert.equal(
-      (stripUdc?.sum as Json)?.aggregationTemporality,
-      1,
-      "stripIsolateIdentity makes UpDownCounter DELTA",
-    );
-    const stripRes = ((explicitStripSink.metrics() as Json[])[0]?.resourceMetrics as Json[] | undefined)?.[0]
-      ?.resource as Json;
-    assert.equal(
-      attrs(stripRes)["service.instance.id"],
-      undefined,
-      "stripIsolateIdentity drops service.instance.id",
-    );
-  } finally {
-    await envTelemetry.shutdown();
-    await stripTelemetry.shutdown();
-    await envOnlySink.close();
-    await explicitStripSink.close();
+      const metrics = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
+      const temporalityOf = (name: string): unknown => {
+        const m = metrics.find((x) => x.name === name);
+        return ((m?.sum ?? m?.histogram) as Json | undefined)?.aggregationTemporality;
+      };
+      for (const [key, want] of Object.entries(c.expect)) {
+        assert.equal(temporalityOf(`t.${key}`), want, `${c.label}: t.${key}`);
+      }
+      for (const r of resourcesOf(sink.metrics(), "resourceMetrics")) {
+        assert.match(
+          String(r["service.instance.id"]),
+          /^[0-9a-f-]{36}$/,
+          `${c.label}: service.instance.id kept`,
+        );
+      }
+    } finally {
+      await telemetry.shutdown();
+      await sink.close();
+    }
   }
 });
 
-test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier and invokes it exactly once per request", async () => {
+test("instrument() passes (request, env, ctx) to trustBoundary classifier and invokes it exactly once per request", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "classifier-once",
@@ -1191,7 +1201,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: { endpoint: sink.url, protocol: "http/json" },
   });
 
@@ -1214,7 +1224,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
         async fetch(req) {
           return Response.json({
             baggage: req.headers.get("baggage"),
-            tenant: currentTenant({ telemetry }) ?? null,
+            tenant: currentTenant(TENANT) ?? null,
           });
         },
       },
@@ -1269,7 +1279,7 @@ test("M2/L2: instrument() passes (request, env, ctx) to trustBoundary classifier
   }
 });
 
-test("M3: two tenants interleaved concurrently in one isolate stay completely separate across spans, logs, and metrics", async () => {
+test("two tenants interleaved concurrently in one isolate stay completely separate across spans, logs, and metrics", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "interleaved-isolate",
@@ -1277,7 +1287,7 @@ test("M3: two tenants interleaved concurrently in one isolate stay completely se
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: { endpoint: sink.url, protocol: "http/json", temporalityPreference: "cumulative" },
   });
 
@@ -1288,13 +1298,13 @@ test("M3: two tenants interleaved concurrently in one isolate stay completely se
     const dur = meter.createHistogram("tenant.duration");
 
     const runRequest = (tenant: string, steps: readonly number[]) =>
-      withTenant(tenant, async () => {
+      withTenant(TENANT, tenant, async () => {
         return tracer.startActiveSpan(`req.${tenant}`, async (span) => {
           try {
             const seen: (string | undefined)[] = [];
             for (const step of steps) {
               await new Promise((r) => setTimeout(r, step));
-              seen.push(currentTenant());
+              seen.push(currentTenant(TENANT));
               telemetry.logger.info(`step-${tenant}-${step}`);
               ops.add(1);
               dur.record(step);
@@ -1350,7 +1360,7 @@ test("M3: two tenants interleaved concurrently in one isolate stay completely se
   }
 });
 
-test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounter, and Histogram across flushes", async () => {
+test("cumulative and delta exports agree on totals for Counter, UpDownCounter, and Histogram across flushes", async () => {
   const cumSink = await startOtlpSink();
   const deltaSink = await startOtlpSink();
   const telemetry = await setup({
@@ -1359,7 +1369,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
     console: false,
     startupSummary: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     exporter: {
       name: "legacy",
       endpoint: cumSink.url,
@@ -1383,12 +1393,12 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
     const hist = meter.createHistogram("agree.hist");
 
     // Flush 1
-    await withTenant("org_a", async () => {
+    await withTenant(TENANT, "org_a", async () => {
       counter.add(2);
       udc.add(4);
       hist.record(10);
     });
-    await withTenant("org_b", async () => {
+    await withTenant(TENANT, "org_b", async () => {
       counter.add(1);
       udc.add(2);
       hist.record(50);
@@ -1396,12 +1406,12 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     // Flush 2
-    await withTenant("org_a", async () => {
+    await withTenant(TENANT, "org_a", async () => {
       counter.add(5);
       udc.add(-1);
       hist.record(20);
     });
-    await withTenant("org_b", async () => {
+    await withTenant(TENANT, "org_b", async () => {
       counter.add(3);
       udc.add(1);
       hist.record(30);
@@ -1409,7 +1419,7 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     // Flush 3
-    await withTenant("org_a", async () => {
+    await withTenant(TENANT, "org_a", async () => {
       counter.add(3);
       udc.add(2);
       hist.record(30);
@@ -1427,9 +1437,13 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
       return total;
     };
 
-    const lastCumByTenant = (metricName: string, tenant: string): number => {
+    const lastCumByTenant = (
+      metricName: string,
+      tenant: string,
+      sink: { metrics(): readonly unknown[] } = cumSink,
+    ): number => {
       let last = Number.NaN;
-      for (const m of flat(cumSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
+      for (const m of flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
         if (m.name !== metricName) continue;
         for (const dp of ((m.sum as Json)?.dataPoints ?? []) as Json[]) {
           if (attrs(dp)["app.tenant"] === tenant) last = numberVal(dp);
@@ -1444,16 +1458,20 @@ test("M3: cumulative and delta exports agree on totals for Counter, UpDownCounte
         lastCumByTenant("agree.counter", tenant),
         `counter totals must agree for ${tenant}`,
       );
+      // An UpDownCounter is CUMULATIVE under the delta preference, so both sinks carry the level.
       assert.equal(
-        sumDeltaByTenant("agree.udc", tenant),
+        lastCumByTenant("agree.udc", tenant, deltaSink),
         lastCumByTenant("agree.udc", tenant),
         `UpDownCounter totals must agree for ${tenant}`,
       );
     }
+    for (const m of flat(deltaSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics")) {
+      if (m.name === "agree.udc") assert.equal((m.sum as Json).aggregationTemporality, 2);
+    }
     assert.equal(sumDeltaByTenant("agree.counter", "org_a"), 10);
     assert.equal(sumDeltaByTenant("agree.counter", "org_b"), 4);
-    assert.equal(sumDeltaByTenant("agree.udc", "org_a"), 5);
-    assert.equal(sumDeltaByTenant("agree.udc", "org_b"), 3);
+    assert.equal(lastCumByTenant("agree.udc", "org_a"), 5);
+    assert.equal(lastCumByTenant("agree.udc", "org_b"), 3);
 
     // Histogram counts and sums agree across flushes.
     for (const tenant of ["org_a", "org_b"]) {

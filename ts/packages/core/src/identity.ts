@@ -114,24 +114,3 @@ export async function buildResource(
     versionFallback,
   };
 }
-
-/**
- * Returns a copy of resource with every attribute whose key matches dropKey removed, preserving
- * schemaUrl. Returns resource unchanged when no attribute matches.
- */
-export function stripResourceAttributes(resource: Resource, dropKey: (key: string) => boolean): Resource {
-  const kept: Attributes = {};
-  let changed = false;
-  for (const [key, value] of Object.entries(resource.attributes)) {
-    if (dropKey(key)) {
-      changed = true;
-      continue;
-    }
-    if (value !== undefined) kept[key] = value;
-  }
-  if (!changed) return resource;
-  return resourceFromAttributes(
-    kept,
-    resource.schemaUrl === undefined ? undefined : { schemaUrl: resource.schemaUrl },
-  );
-}

@@ -5,8 +5,15 @@ import type { RetryTimers } from "@libo11y/core/internal";
 import { DiagLogLevel, diag } from "@opentelemetry/api";
 import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
 import type { ISerializer } from "@opentelemetry/otlp-transformer";
+import { AggregationTemporality, InstrumentType } from "@opentelemetry/sdk-metrics";
 import { otelEnv, parseKeyValues } from "./env.ts";
-import { FetchOtlpExporter, resolveSignalExport, type SignalExport, signalUrl } from "./exporters.ts";
+import {
+  FetchOtlpExporter,
+  resolveSignalExport,
+  type SignalExport,
+  selectTemporality,
+  signalUrl,
+} from "./exporters.ts";
 import { withFlushContext } from "./flush.ts";
 
 const BYTES: ISerializer<string, unknown> = {
@@ -590,4 +597,50 @@ test("shutdown stops the exports in flight and fails every later one", async () 
   assert.equal(result.code, ExportResultCode.FAILED);
   assert.equal(signal?.aborted, true);
   assert.equal((await run(exporter, "y")).code, ExportResultCode.FAILED);
+});
+
+test("selectTemporality follows the OpenTelemetry temporality preference table for every instrument", () => {
+  const D = AggregationTemporality.DELTA;
+  const C = AggregationTemporality.CUMULATIVE;
+  const table: Record<
+    "cumulative" | "delta" | "lowmemory",
+    Record<InstrumentType, AggregationTemporality>
+  > = {
+    cumulative: {
+      [InstrumentType.COUNTER]: C,
+      [InstrumentType.OBSERVABLE_COUNTER]: C,
+      [InstrumentType.HISTOGRAM]: C,
+      [InstrumentType.UP_DOWN_COUNTER]: C,
+      [InstrumentType.OBSERVABLE_UP_DOWN_COUNTER]: C,
+      [InstrumentType.GAUGE]: C,
+      [InstrumentType.OBSERVABLE_GAUGE]: C,
+    },
+    delta: {
+      [InstrumentType.COUNTER]: D,
+      [InstrumentType.OBSERVABLE_COUNTER]: D,
+      [InstrumentType.HISTOGRAM]: D,
+      [InstrumentType.UP_DOWN_COUNTER]: C,
+      [InstrumentType.OBSERVABLE_UP_DOWN_COUNTER]: C,
+      [InstrumentType.GAUGE]: D,
+      [InstrumentType.OBSERVABLE_GAUGE]: D,
+    },
+    lowmemory: {
+      [InstrumentType.COUNTER]: D,
+      [InstrumentType.OBSERVABLE_COUNTER]: C,
+      [InstrumentType.HISTOGRAM]: D,
+      [InstrumentType.UP_DOWN_COUNTER]: C,
+      [InstrumentType.OBSERVABLE_UP_DOWN_COUNTER]: C,
+      [InstrumentType.GAUGE]: C,
+      [InstrumentType.OBSERVABLE_GAUGE]: C,
+    },
+  };
+  for (const [preference, row] of Object.entries(table)) {
+    for (const [instrument, want] of Object.entries(row)) {
+      assert.equal(
+        selectTemporality(preference as keyof typeof table, instrument as InstrumentType),
+        want,
+        `${preference} ${instrument}`,
+      );
+    }
+  }
 });

@@ -12,10 +12,10 @@
  */
 import { type Context, context, createContextKey, SeverityNumber } from "@opentelemetry/api";
 import type { LogRecordProcessor, ReadWriteLogRecord } from "@opentelemetry/sdk-logs";
+import { baggageAttributesOf } from "./baggage-attributes.ts";
 import { Coalesced } from "./internal/coalesce.ts";
 import type { LogAttributes } from "./log-values.ts";
 import type { SensitivityPolicy } from "./policy.ts";
-import { resolveTenant } from "./tenant.ts";
 
 /** Marks a context whose log record the libo11y logger has already classified. */
 export const CLASSIFIED_KEY: symbol = createContextKey("libo11y.log.classified");
@@ -33,11 +33,11 @@ export function isClassified(ctx: Context): boolean {
 /** Applies the sensitivity policy to every bridge record the LoggerProvider emits. */
 export class RedactingLogRecordProcessor implements LogRecordProcessor {
   private readonly policy: SensitivityPolicy;
-  private readonly tenantAttribute: string | undefined;
+  private readonly baggageAttributes: readonly string[];
 
-  constructor(policy: SensitivityPolicy, tenantAttribute?: string) {
+  constructor(policy: SensitivityPolicy, baggageAttributes: readonly string[] = []) {
     this.policy = policy;
-    this.tenantAttribute = tenantAttribute;
+    this.baggageAttributes = baggageAttributes;
   }
 
   onEmit(record: ReadWriteLogRecord, ctx?: Context): void {
@@ -50,10 +50,8 @@ export class RedactingLogRecordProcessor implements LogRecordProcessor {
     if (record.body === undefined) record.body = "";
     const effectiveCtx = ctx ?? context.active();
     if (isClassified(effectiveCtx)) return;
-    if (this.tenantAttribute !== undefined) {
-      const tenant = resolveTenant(effectiveCtx, this.tenantAttribute);
-      if (tenant !== undefined) record.setAttribute(this.tenantAttribute, tenant);
-    }
+    const fromBaggage = baggageAttributesOf(effectiveCtx, this.baggageAttributes);
+    if (fromBaggage !== undefined) record.setAttributes(fromBaggage);
     const attrs = record.attributes as Record<string, unknown>;
     const out = this.policy.logAttributes(attrs as LogAttributes) as Record<string, unknown>;
     if (out === attrs) return;

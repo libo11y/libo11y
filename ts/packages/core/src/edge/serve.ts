@@ -30,10 +30,11 @@ import {
   SpanStatusCode,
   trace,
 } from "@opentelemetry/api";
+import { getBaggageAttributes, stripBaggageFromContext } from "../baggage-attributes.ts";
 import type { LogAttributes } from "../log-values.ts";
 import { startRecord, type WideRecord } from "../record.ts";
 import type { Telemetry } from "../telemetry.ts";
-import { getTenantAttribute, stripTenantFromContext } from "../tenant.ts";
+import { stripBaggageFromRequest, type TrustBoundary } from "./baggage-edge.ts";
 import { matchesAny } from "./glob.ts";
 import {
   asException,
@@ -47,7 +48,6 @@ import {
   schemeOf,
   serverAttributes,
 } from "./http-common.ts";
-import { stripTenantBaggage, type TrustBoundary } from "./tenant-edge.ts";
 
 /** Options for {@link instrumentServe}. */
 export interface ServeOptions {
@@ -68,14 +68,19 @@ export interface ServeOptions {
    */
   readonly publicEndpoint?: boolean;
   /**
-   * Trust boundary for inbound tenant routing baggage. `"public"` strips any inbound W3C baggage
-   * entry for the configured `tenantAttribute` from the request and extracted context before
-   * anything reads it. `"internal"` keeps it (for service bindings, Durable Object calls, and
-   * internal hops). May also be a per-request function returning `"public"` or `"internal"`.
-   * Defaults to `"public"` whenever `tenantAttribute` is configured on telemetry; internal hops
-   * must opt in explicitly with `trustBoundary: "internal"` (or a classifier function).
+   * Trust boundary for inbound baggage. `"public"` (the default) removes every key in
+   * stripBaggageKeys from the request's `baggage` header and from the extracted context before
+   * anything reads them, keeping all other baggage entries. `"internal"` keeps them, for service
+   * bindings, Durable Object calls, and other hops only trusted callers can reach. A function
+   * classifies each request; one that throws counts as `"public"`.
    */
   readonly trustBoundary?: TrustBoundary;
+  /**
+   * The W3C Baggage keys a public trust boundary strips from inbound requests. Defaults to the
+   * telemetry's `baggageAttributes`, so a caller on the internet cannot choose a value that is
+   * stamped onto telemetry. An empty list strips nothing.
+   */
+  readonly stripBaggageKeys?: readonly string[];
   /**
    * URL paths to leave uninstrumented, as Go path.Match patterns ("/healthz", "/debug/*"). They
    * match the percent-decoded path, as in Go, so "/café" matches a request for "/caf%C3%A9". A
@@ -196,10 +201,9 @@ export function instrumentServe<A extends unknown[]>(
   const begin = (req: Request): Begun | undefined => {
     const url = new URL(req.url);
     if (ignore.length > 0 && matchesAny(ignore, decodedPath(url.pathname))) return undefined;
-    const tenantAttribute = getTenantAttribute(opts.telemetry);
-    const isPublicBoundary = resolveBoundary(req) === "public";
-    const effectiveReq =
-      tenantAttribute !== undefined && isPublicBoundary ? stripTenantBaggage(req, tenantAttribute) : req;
+    const stripKeys = opts.stripBaggageKeys ?? getBaggageAttributes(opts.telemetry);
+    const strip = stripKeys.length > 0 && resolveBoundary(req) === "public";
+    const effectiveReq = strip ? stripBaggageFromRequest(req, stripKeys) : req;
     const { tracer, histogram, propagator } = instruments();
     const { method, original } = normalizeMethod(effectiveReq.method);
     let resolved: string | undefined;
@@ -222,9 +226,7 @@ export function instrumentServe<A extends unknown[]>(
         err,
       );
     }
-    if (tenantAttribute !== undefined && isPublicBoundary) {
-      extracted = stripTenantFromContext(extracted, tenantAttribute);
-    }
+    if (strip) extracted = stripBaggageFromContext(extracted, stripKeys);
     const attributes: Attributes = {
       "http.request.method": method,
       ...(original === undefined ? {} : { "http.request.method_original": original }),

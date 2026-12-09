@@ -64,11 +64,14 @@ export interface TelemetryOptions {
   /** Ignore every OTEL_* variable, OTEL_PROPAGATORS included (Go WithoutOTELEnv). A signal with nothing injected is off. */
   hermetic?: boolean;
   /**
-   * Optional tenant routing attribute key (for example `"acme.tenant"`). When set, any active
-   * tenant in context (set via `withTenant` or propagated as W3C baggage) is stamped onto every
-   * span, log record, and metric data point recorded inside that context.
+   * W3C Baggage keys to copy onto telemetry (for example `["app.tenant"]`). When a listed key is
+   * present in the active context's baggage, set with `withBaggage` or extracted from an inbound
+   * `baggage` header, its value becomes an attribute of the same name on every span, log record,
+   * and synchronous metric data point recorded in that context. Keys not listed are never copied.
+   * Each key must be an RFC 7230 token. Every listed key is a metric attribute, so keep its values
+   * bounded. Public HTTP entry points strip these keys from inbound requests by default.
    */
-  tenantAttribute?: string;
+  baggageAttributes?: readonly string[];
   spanExporter?: SpanExporter;
   spanProcessor?: SpanProcessor;
   metricReader?: IMetricReader;

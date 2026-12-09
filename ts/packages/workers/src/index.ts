@@ -10,16 +10,17 @@
 export {
   type Carrier,
   currentTenant,
+  getBaggageValue,
   type LifecycleOptions,
   type Logger,
   O11yError,
   type O11yErrorCode,
   type SignalReport,
+  stripBaggageFromContext,
   stripBaggageHeader,
-  stripTenantFromContext,
   type Telemetry,
   type TelemetryOptions,
-  type WithTenantOptions,
+  withBaggage,
   withTenant,
 } from "@libo11y/core";
 export {
@@ -37,7 +38,7 @@ export {
   instrumentServe,
   type ServeOptions,
   setRoute,
-  stripTenantBaggage,
+  stripBaggageFromRequest,
   type TrustBoundary,
 } from "@libo11y/core/edge";
 export {

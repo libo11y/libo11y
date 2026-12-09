@@ -48,6 +48,11 @@ import {
   type ViewOptions,
 } from "@opentelemetry/sdk-metrics";
 import { BatchSpanProcessor, type SpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+import {
+  BaggageAttributeSpanProcessor,
+  registerBaggageAttributes,
+  setGlobalBaggageAttributes,
+} from "./baggage-attributes.ts";
 import { type ResolvedConfig, resolveConfig, validateOptions } from "./config.ts";
 import { captureConsole } from "./console-capture.ts";
 import { ConsoleSink, formatTextLine } from "./console-sink.ts";
@@ -89,7 +94,6 @@ import { compileRegistries, MIN_PII_HASH_KEY_LENGTH, SensitivityPolicy } from ".
 import { BaggageEgressPropagator, resolvePropagator } from "./propagation.ts";
 import { redactingSpanExporter, redactingSpanProcessor, SettlingMultiSpanProcessor } from "./spans.ts";
 import { buildSummary } from "./summary.ts";
-import { registerTenantAttribute, setGlobalTenantAttribute, TenantSpanProcessor } from "./tenant.ts";
 import { VERSION } from "./version.ts";
 import { CORE_SCOPE, ViolationRecorder } from "./violations.ts";
 
@@ -788,7 +792,7 @@ class TelemetryHandle implements Telemetry {
 }
 
 function uninstall(installed: Installed): void {
-  setGlobalTenantAttribute(undefined);
+  setGlobalBaggageAttributes(undefined);
   if (installed.propagator) propagation.disable();
   if (installed.logger) logs.disable();
   if (installed.meter) metrics.disable();
@@ -835,8 +839,8 @@ export async function createTelemetryWith(options: TelemetryOptions, platform: P
 function handleFor(parts: Parts): TelemetryHandle {
   const handle = new TelemetryHandle(parts);
   registerExemplarStore(handle, parts.exemplars);
-  if (parts.config.tenantAttribute !== undefined) {
-    registerTenantAttribute(handle, parts.config.tenantAttribute);
+  if (parts.config.baggageAttributes !== undefined) {
+    registerBaggageAttributes(handle, parts.config.baggageAttributes);
   }
   return handle;
 }
@@ -875,11 +879,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
     const built = await buildResource(options, layers, policy, platform);
     const resource = built.resource;
 
-    const propagator = new BaggageEgressPropagator(
-      selected.propagator,
-      seams.baggageEgress ?? (() => true),
-      config.tenantAttribute,
-    );
+    const propagator = new BaggageEgressPropagator(selected.propagator, seams.baggageEgress ?? (() => true));
 
     // With metrics off nothing can read the store, so it samples nothing.
     const exemplars = new ExemplarStore({
@@ -938,7 +938,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
       exemplars,
       instrumentationErrorHandler,
       platform.gate,
-      config.tenantAttribute,
+      config.baggageAttributes,
     );
 
     const errorHandler = rateLimitedErrorHandler(platform);
@@ -952,8 +952,8 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
 
     if (!config.sdkDisabled) {
       const spanProcessors: SpanProcessor[] = [];
-      if (config.tenantAttribute !== undefined) {
-        spanProcessors.push(new TenantSpanProcessor(config.tenantAttribute));
+      if (config.baggageAttributes !== undefined) {
+        spanProcessors.push(new BaggageAttributeSpanProcessor(config.baggageAttributes));
       }
       if (exporters.spanProcessor !== undefined) {
         const counting = exporters.spanExporter === undefined ? policy : policy.silent();
@@ -998,7 +998,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
     ];
     if (allLogExporters.length > 0 || exporters.logProcessor !== undefined) {
       let processors: LogRecordProcessor[] = [
-        new RedactingLogRecordProcessor(policy, config.tenantAttribute),
+        new RedactingLogRecordProcessor(policy, config.baggageAttributes),
       ];
       // A flush never overlaps another on a processor that exports, and its shutdown never
       // overlaps a flush: upstream's batch processor skips a flush that does, and loses records.
@@ -1042,7 +1042,7 @@ async function build(options: TelemetryOptions, platform: Platform): Promise<Par
         : { console: new ConsoleSink(config.console, (line) => platform.writeConsoleLine(line)) }),
       ...(loggerProvider === undefined ? {} : { otlp: loggerProvider.getLogger(CORE_SCOPE, VERSION) }),
       ...(platform.gate === undefined ? {} : { gate: platform.gate }),
-      ...(config.tenantAttribute === undefined ? {} : { tenantAttribute: config.tenantAttribute }),
+      ...(config.baggageAttributes === undefined ? {} : { baggageAttributes: config.baggageAttributes }),
     });
     const logger = new CoreLogger(pipeline);
     const sayDropped = (signal: Signal, errorType: string, held = 0): void => {
@@ -1234,7 +1234,7 @@ export async function setupWith(options: TelemetryOptions, platform: Platform): 
     }
     installed.propagator = propagation.setGlobalPropagator(parts.propagator);
     if (!installed.propagator) refused.push("propagator");
-    setGlobalTenantAttribute(parts.config.tenantAttribute);
+    setGlobalBaggageAttributes(parts.config.baggageAttributes);
     setGlobalErrorHandler(handler);
   } catch (err) {
     // Leave nothing behind: what was installed is removed, the providers stop, the guard is free.

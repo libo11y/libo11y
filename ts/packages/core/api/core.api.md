@@ -73,7 +73,7 @@ export function createTelemetryWith(options: TelemetryOptions, platform: Platfor
 export function currentRecord(ctx?: Context): WideRecord;
 
 // @public
-export function currentTenant(options?: WithTenantOptions): string | undefined;
+export function currentTenant(key: string): string | undefined;
 
 // @public
 export type DataPointWithExemplars<T> = DataPoint<T> & {
@@ -163,6 +163,9 @@ export interface ExporterSet {
 
 // @public
 export function forceEmit(ctx?: Context): Context;
+
+// @public
+export function getBaggageValue(key: string, ctx?: Context): string | undefined;
 
 // @public
 export function isZeroCarrier(carrier: Carrier | null | undefined): boolean;
@@ -400,6 +403,7 @@ export interface RecordingGate {
 
 // @public
 export interface ResolvedConfig {
+    readonly baggageAttributes?: readonly string[];
     // (undocumented)
     readonly batch: {
         readonly spans: BatchOptions;
@@ -437,7 +441,6 @@ export interface ResolvedConfig {
     readonly sdkDisabled: boolean;
     // (undocumented)
     readonly startupSummary: boolean;
-    readonly tenantAttribute?: string;
     // (undocumented)
     readonly traces: SignalRoute;
 }
@@ -504,10 +507,10 @@ export function startRecord(ctx?: Context): {
 };
 
 // @public
-export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
+export function stripBaggageFromContext(ctx: Context, keys: readonly string[]): Context;
 
 // @public
-export function stripTenantFromContext(ctx: Context, attribute: string): Context;
+export function stripBaggageHeader(headerValue: string, keys: readonly string[]): string | undefined;
 
 // @public
 export interface Telemetry {
@@ -531,6 +534,7 @@ export interface Telemetry {
 export interface TelemetryOptions {
     // (undocumented)
     attrReplacer?: AttrReplacer;
+    baggageAttributes?: readonly string[];
     captureConsole?: boolean;
     console?: "json" | "text" | false;
     environment?: string;
@@ -562,7 +566,6 @@ export interface TelemetryOptions {
     spanProcessor?: SpanProcessor;
     startupSummary?: boolean;
     strictIdentity?: boolean;
-    tenantAttribute?: string;
     // (undocumented)
     views?: readonly ViewOptions[];
 }
@@ -580,13 +583,10 @@ export interface WideRecord {
 }
 
 // @public
-export function withTenant<T>(tenant: string | undefined, fn: () => T, options?: WithTenantOptions): T;
+export function withBaggage<T>(entries: Readonly<Record<string, string | undefined>>, fn: () => T): T;
 
 // @public
-export interface WithTenantOptions {
-    readonly attribute?: string;
-    readonly telemetry?: Telemetry;
-}
+export function withTenant<T>(key: string, tenant: string | undefined, fn: () => T): T;
 
 // @public
 export const ZERO_CARRIER: Carrier;

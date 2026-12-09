@@ -28,7 +28,7 @@ import { type OtlpSink, startOtlpSink } from "@libo11y/test";
 
 const WORKER = fileURLToPath(new URL("./test-support/worker.ts", import.meta.url));
 const EFFECT_WORKER = fileURLToPath(new URL("./test-support/effect-worker.ts", import.meta.url));
-const TENANT_DUAL_WORKER = fileURLToPath(new URL("./test-support/tenant-dual-worker.ts", import.meta.url));
+const BAGGAGE_DUAL_WORKER = fileURLToPath(new URL("./test-support/baggage-dual-worker.ts", import.meta.url));
 const BUNDLER = fileURLToPath(new URL("./test-support/bundle.ts", import.meta.url));
 const WORKERD = fileURLToPath(new URL("../node_modules/.bin/workerd", import.meta.url));
 const COMPATIBILITY_DATE = "2026-11-17";
@@ -498,11 +498,11 @@ const effectWorker :Workerd.Worker = (
   }
 });
 
-test("workerd: tenant routing, public edge stripping, DO fetch+RPC, service binding fetch+RPC, queue hop, and cumulative+delta dual export", {
+test("workerd: baggage attributes, public edge stripping, DO fetch+RPC, service binding fetch+RPC W3C context, queue hop, and cumulative+delta dual export", {
   skip: !underBun,
 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "libo11y-workerd-dual-"));
-  const code = bundle(TENANT_DUAL_WORKER, join(dir, "worker.js"));
+  const code = bundle(BAGGAGE_DUAL_WORKER, join(dir, "worker.js"));
   assert.doesNotMatch(code, /from\s*["']node:(?!async_hooks)/, "the bundle imports a Node builtin");
   const legacySink = await startOtlpSink();
   const gatewaySink = await startOtlpSink();
@@ -531,7 +531,6 @@ const appWorker :Workerd.Worker = (
   bindings = [
     (name = "LEGACY_OTLP", service = "legacy"),
     (name = "GATEWAY_OTLP", service = "gateway"),
-    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret-32bytes"),
     (name = "ROOM", durableObjectNamespace = "Room"),
     (name = "INTERNAL_SVC", service = (name = "internal-svc", entrypoint = "InternalWorker")),
   ],
@@ -546,7 +545,6 @@ const internalWorker :Workerd.Worker = (
   bindings = [
     (name = "LEGACY_OTLP", service = "legacy"),
     (name = "GATEWAY_OTLP", service = "gateway"),
-    (name = "RPC_CARRIER_SECRET", text = "workerd-shared-rpc-secret-32bytes"),
   ],
 );
 `,
@@ -576,7 +574,7 @@ const internalWorker :Workerd.Worker = (
     assert.equal(edgeJson.seenBaggage, "keep=ok");
     assert.equal(edgeJson.seenTenant, null);
 
-    // 2. Authenticated tenant work propagates across DO fetch, DO RPC, service binding fetch+RPC,
+    // 2. Tenant work propagates across DO fetch, DO RPC, service binding fetch+RPC,
     // and queue hop, and dual-exports cumulative + delta.
     const r1 = await fetch(`${base}/org/org_real`, {
       headers: { baggage: "app.tenant=org_spoof" },
@@ -654,7 +652,7 @@ const internalWorker :Workerd.Worker = (
     );
     await waitFor(() => legacyHits().length >= 2, "legacy cumulative metrics", legacySink);
     await waitFor(() => gatewayHits().length >= 2, "gateway delta metrics", gatewaySink);
-    await waitFor(() => gatewayActive().length >= 2, "gateway delta UpDownCounter metrics", gatewaySink);
+    await waitFor(() => gatewayActive().length >= 2, "gateway UpDownCounter metrics", gatewaySink);
 
     // Verify tenant attribute stamped on both sinks across all hops (and absent on edge-check).
     for (const spans of [legacySpans(), gatewaySpans()]) {
@@ -673,13 +671,14 @@ const internalWorker :Workerd.Worker = (
     const legacySum = legacyHits()[0]?.sum as Json | undefined;
     assert.equal(legacySum?.aggregationTemporality, 2);
 
-    // Gateway sink: delta (1) WITHOUT service.instance.id (including UpDownCounter), carrying app.tenant.
+    // Gateway sink: delta (1) for the Counter, still WITH service.instance.id, carrying app.tenant.
     const gatewayMetricRes = resourcesOf(gatewaySink.metrics(), "resourceMetrics");
+    assert.ok(gatewayMetricRes.length > 0);
     for (const r of gatewayMetricRes) {
-      assert.equal(
-        r["service.instance.id"],
-        undefined,
-        "gateway delta metrics must omit service.instance.id",
+      assert.match(
+        String(r["service.instance.id"]),
+        /^[0-9a-f-]{36}$/,
+        "gateway delta metrics keep service.instance.id",
       );
     }
     const gatewaySum = gatewayHits()[0]?.sum as Json | undefined;
@@ -687,7 +686,11 @@ const internalWorker :Workerd.Worker = (
     const firstGatewayDp = (gatewaySum?.dataPoints as Json[] | undefined)?.[0] as Json;
     assert.equal(attrs(firstGatewayDp)["app.tenant"], "org_real");
     const gatewayUdcSum = gatewayActive()[0]?.sum as Json | undefined;
-    assert.equal(gatewayUdcSum?.aggregationTemporality, 1, "gateway UpDownCounter must use DELTA (1)");
+    assert.equal(
+      gatewayUdcSum?.aggregationTemporality,
+      2,
+      "an UpDownCounter stays CUMULATIVE (2) under the delta preference",
+    );
 
     assert.doesNotMatch(output, /Uncaught|Disallowed operation|dropped queued cross-context actions/);
   } finally {

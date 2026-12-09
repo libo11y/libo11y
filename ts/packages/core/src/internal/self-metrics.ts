@@ -1,7 +1,7 @@
 /**
  * Maps each Telemetry's ExemplarStore to its raw SDK MeterProvider so platform exporters can
  * record internal self-metrics (such as o11y.export.failures) on ROOT_CONTEXT without going
- * through PolicyMeterProvider or tenant stamping.
+ * through PolicyMeterProvider or baggage attribute stamping.
  */
 import type { MeterProvider } from "@opentelemetry/api";
 import type { ExemplarStore } from "../exemplars.ts";

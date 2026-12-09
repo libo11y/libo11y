@@ -20,8 +20,8 @@
  * and the failure is written once per isolate to console.warn.
  */
 import type { Telemetry } from "@libo11y/core";
-import { instrumentServe, type ServeOptions, stripTenantBaggage } from "@libo11y/core/edge";
-import { getTenantAttribute, stripTenantFromContext } from "@libo11y/core/internal";
+import { instrumentServe, type ServeOptions, stripBaggageFromRequest } from "@libo11y/core/edge";
+import { getBaggageAttributes, stripBaggageFromContext } from "@libo11y/core/internal";
 import { context } from "@opentelemetry/api";
 import {
   traceQueueBatch,
@@ -51,9 +51,10 @@ export interface WorkerHandler<Env> {
 /**
  * Trust boundary for incoming HTTP requests handled by a Worker's `fetch` handler.
  *
- * - `"public"` (default): strips any inbound W3C baggage entry for `tenantAttribute` before
- *   anything reads it.
- * - `"internal"`: preserves inbound tenant baggage. Only safe when the Worker is not reachable
+ * - `"public"` (default): strips the inbound W3C baggage entries named by `stripBaggageKeys`
+ *   (default: the telemetry's `baggageAttributes`) before anything reads them, keeping all other
+ *   entries.
+ * - `"internal"`: preserves inbound baggage. Only safe when the Worker is not reachable
  *   from the public internet (no `workers.dev` URL, no preview URLs, and no public routes).
  * - Classifier function `(request, env, ctx) => "public" | "internal"`: called once per request
  *   with the full handler arguments so it can inspect a trusted signal such as a shared secret in
@@ -84,12 +85,17 @@ export interface InstrumentOptions<Env> {
   readonly serve?: Omit<ServeOptions, "telemetry"> | false;
   /**
    * Trust boundary for incoming HTTP requests handled by `fetch`. Defaults to `"public"`, which
-   * strips any inbound W3C baggage entry for the configured `tenantAttribute` before anything
-   * reads it (including when `serve: false`). Set to `"internal"` only for Workers with no public
-   * URL (`workers_dev = false`, `preview_urls = false`, and no public routes), or pass a
-   * per-request classifier `(request, env, ctx) => "public" | "internal"`.
+   * strips the inbound W3C baggage entries named by `stripBaggageKeys` before anything reads them
+   * (including when `serve: false`). Set to `"internal"` only for Workers with no public URL
+   * (`workers_dev = false`, `preview_urls = false`, and no public routes), or pass a per-request
+   * classifier `(request, env, ctx) => "public" | "internal"`.
    */
   readonly trustBoundary?: WorkersTrustBoundary<Env>;
+  /**
+   * The W3C Baggage keys a public trust boundary strips from inbound requests. Defaults to the
+   * telemetry's `baggageAttributes`. An empty list strips nothing.
+   */
+  readonly stripBaggageKeys?: readonly string[];
   /** Options for the flush after each invocation (default deadline 5000 ms). */
   readonly flush?: WorkersFlushOptions;
 }
@@ -149,6 +155,9 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
       (serveOptions !== false && serveOptions !== undefined ? serveOptions.trustBoundary : undefined) ??
       opts.trustBoundary ??
       "public";
+    const stripBaggageKeys =
+      (serveOptions !== false && serveOptions !== undefined ? serveOptions.stripBaggageKeys : undefined) ??
+      opts.stripBaggageKeys;
     const resolveBoundary = (request: Request, env: Env, ctx: WaitUntil): "public" | "internal" => {
       if (typeof configuredBoundary === "function") {
         try {
@@ -162,15 +171,15 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
     wrapped.fetch = async (request, env, ctx) => {
       const telemetry = await telemetryFor(env);
       if (telemetry === undefined) return run(request, env, ctx);
-      const tenantAttribute = getTenantAttribute(telemetry);
+      const stripKeys = stripBaggageKeys ?? getBaggageAttributes(telemetry);
       const boundary: "public" | "internal" =
-        tenantAttribute !== undefined ? resolveBoundary(request, env, ctx) : "public";
-      const stripPublic = tenantAttribute !== undefined && boundary === "public";
-      const effectiveReq = stripPublic ? stripTenantBaggage(request, tenantAttribute) : request;
+        stripKeys.length > 0 ? resolveBoundary(request, env, ctx) : "public";
+      const stripPublic = stripKeys.length > 0 && boundary === "public";
+      const effectiveReq = stripPublic ? stripBaggageFromRequest(request, stripKeys) : request;
       if (serveOptions === false) {
         try {
           if (stripPublic) {
-            const cleanCtx = stripTenantFromContext(context.active(), tenantAttribute);
+            const cleanCtx = stripBaggageFromContext(context.active(), stripKeys);
             return await context.with(cleanCtx, () => run(effectiveReq, env, ctx));
           }
           return await run(effectiveReq, env, ctx);
@@ -190,6 +199,7 @@ export function instrument<Env, H extends WorkerHandler<Env>>(
           // Pass the already-classified literal boundary so instrumentServe never re-runs the
           // classifier function a second time.
           trustBoundary: boundary,
+          stripBaggageKeys: stripKeys,
           telemetry,
         });
         pair[boundary] = serve;

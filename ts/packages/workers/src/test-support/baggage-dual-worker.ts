@@ -1,7 +1,7 @@
 /**
- * Workerd fixture for tenant routing, public edge stripping, Durable Object fetch + RPC
- * propagation, Service Binding fetch + RPC propagation, queue carrier handoff, and cumulative +
- * delta dual export over two separate service bindings.
+ * Workerd fixture for baggage attribute stamping, public edge stripping, Durable Object fetch +
+ * RPC W3C context propagation, Service Binding fetch + RPC W3C context propagation, queue carrier
+ * handoff, and cumulative + delta dual export over two separate service bindings.
  */
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { captureContext, startLinkedSpan } from "@libo11y/core";
@@ -44,11 +44,12 @@ interface DurableObjectNamespace {
 interface Env {
   readonly LEGACY_OTLP: Fetcher;
   readonly GATEWAY_OTLP: Fetcher;
-  readonly RPC_CARRIER_SECRET: string;
   readonly ROOM?: DurableObjectNamespace;
   readonly INTERNAL_SVC?: InternalSvcBinding;
   readonly [key: string]: unknown;
 }
+
+const TENANT = "app.tenant";
 
 function workerOptions(env: Env, serviceName = "workerd-dual-tenant"): WorkersOptions {
   return {
@@ -56,7 +57,7 @@ function workerOptions(env: Env, serviceName = "workerd-dual-tenant"): WorkersOp
     environment: "staging",
     console: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "app.tenant",
+    baggageAttributes: [TENANT],
     env,
     exporter: {
       name: "legacy",
@@ -85,7 +86,7 @@ export class Room extends DurableObject<Env> {
       "sync",
       async () => {
         telemetry.logger.info("room synced");
-        return currentTenant() ?? "";
+        return currentTenant(TENANT) ?? "";
       },
       { telemetry },
     );
@@ -108,9 +109,9 @@ export class Room extends DurableObject<Env> {
       "postNote",
       async (text: string) => {
         telemetry.logger.info("room note posted");
-        return { text, tenant: currentTenant() ?? null };
+        return { text, tenant: currentTenant(TENANT) ?? null };
       },
-      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret: this.env.RPC_CARRIER_SECRET },
+      { telemetry, acceptRpcCarrier: true },
     );
     try {
       return await (
@@ -128,7 +129,7 @@ export class InternalWorker extends WorkerEntrypoint<Env> {
     const serve = instrumentServe(
       async () => {
         telemetry.logger.info("internal svc fetch");
-        return Response.json({ tenant: currentTenant() ?? null });
+        return Response.json({ tenant: currentTenant(TENANT) ?? null });
       },
       { telemetry, route: () => "/internal/ping", trustBoundary: "internal" },
     );
@@ -146,9 +147,9 @@ export class InternalWorker extends WorkerEntrypoint<Env> {
       "audit",
       async (action: string) => {
         telemetry.logger.info("internal svc audit");
-        return { action, tenant: currentTenant() ?? null };
+        return { action, tenant: currentTenant(TENANT) ?? null };
       },
-      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret: this.env.RPC_CARRIER_SECRET },
+      { telemetry, acceptRpcCarrier: true },
     );
     try {
       return await (
@@ -167,14 +168,14 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
     if (url.pathname === "/edge-check") {
       setRoute("/edge-check");
       const seenBaggage = request.headers.get("baggage");
-      const seenTenant = currentTenant();
+      const seenTenant = currentTenant(TENANT);
       telemetry.logger.info("edge checked");
       return Response.json({ seenBaggage, seenTenant: seenTenant ?? null });
     }
 
     setRoute("/org/:id");
     const orgId = url.pathname.split("/").pop() ?? "org_default";
-    return withTenant(orgId, async () => {
+    return withTenant(TENANT, orgId, async () => {
       return trace.getTracer("app").startActiveSpan("org.work", async (span) => {
         try {
           telemetry.logger.info("org handled");
@@ -188,7 +189,6 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
             const stub = traceDurableObjectStub("Room", rawStub, {
               telemetry,
               propagateRpcContext: true,
-              rpcCarrierSecret: env.RPC_CARRIER_SECRET,
             });
             const doRes = await stub.fetch(new Request("https://room.internal/room"));
             doTenant = await doRes.text();
@@ -202,7 +202,6 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
             const svc = traceServiceBinding("InternalSvc", env.INTERNAL_SVC, {
               telemetry,
               propagateRpcContext: true,
-              rpcCarrierSecret: env.RPC_CARRIER_SECRET,
             });
             const svcRes = await svc.fetch(new Request("https://internal.svc/internal/ping"));
             svcFetchTenant = ((await svcRes.json()) as { tenant: string | null }).tenant;
@@ -219,7 +218,7 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
               const extracted = extractQueueCarrier(queuedPayload);
               const { context: qCtx, span: qSpan } = startLinkedSpan(telemetry, extracted, "queue.note");
               context.with(qCtx, () => {
-                queueTenant = currentTenant() ?? null;
+                queueTenant = currentTenant(TENANT) ?? null;
                 telemetry.logger.info("queue note handled");
               });
               qSpan.end();
@@ -228,7 +227,7 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
           );
 
           return Response.json({
-            tenant: currentTenant(),
+            tenant: currentTenant(TENANT),
             doTenant,
             doRpcTenant,
             svcFetchTenant,

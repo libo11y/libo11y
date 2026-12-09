@@ -10,32 +10,29 @@ import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
 import {
   type Carrier,
   captureContext as coreCaptureContext,
-  currentTenant as coreCurrentTenant,
   linksFromCarriers,
   startLinkedSpan,
   type Telemetry,
 } from "@libo11y/core";
 import {
   alarmSpanSpec,
-  captureRpcCarrier,
   DEFAULT_CARRIER_FIELD,
   durableObjectEnrichAttributes,
   durableObjectSpanSpec,
   extractQueueCarrier,
-  extractRpcCarrierContext,
-  makeRpcCarrierEnvelope,
   queueBatchSpanSpec,
   type ScheduledSpanOptions,
   type SpanSpec,
   scheduledSpanSpec,
-  stripRpcCarrierFromArgs,
-  validateRpcCarrierSecret,
 } from "@libo11y/core/edge";
 import {
-  applyTenantToContext,
-  getGlobalTenantAttribute,
-  getTenantAttribute,
-  resolveTenant,
+  extractRpcContext,
+  getBaggageAttributes,
+  injectRpcContext,
+  NON_RPC_METHODS,
+  setBaggageEntries,
+  stripBaggageFromContext,
+  takeRpcContext,
 } from "@libo11y/core/internal";
 import {
   type Baggage,
@@ -128,8 +125,8 @@ const BAGGAGE_MERGE_TELEMETRY = {
 
 function mergeCarrierBaggage(
   carriers: readonly (Carrier | null | undefined)[],
-  tenantAttribute: string | undefined,
-): { readonly baggage: Baggage | undefined; readonly tenantConflict: boolean } {
+  allowlisted: readonly string[],
+): { readonly baggage: Baggage | undefined; readonly conflicts: readonly string[] } {
   const present = carriers.filter(
     (c): c is Carrier =>
       c !== null &&
@@ -143,19 +140,27 @@ function mergeCarrierBaggage(
       break;
     }
   }
-  if (!hasCarrierBaggage) return { baggage: undefined, tenantConflict: false };
+  if (!hasCarrierBaggage) return { baggage: undefined, conflicts: [] };
 
   let ctx = otelContext.active();
-  const seenTenants = new Set<string>();
+  // The values each allowlisted key takes across carriers ("" for a carrier without it).
+  const seen = new Map<string, Set<string>>();
+  const compare = allowlisted.length > 0 && present.length > 1;
   for (const c of present) {
-    if (tenantAttribute !== undefined && present.length > 1) {
-      if (c.baggage !== undefined && c.baggage !== "") {
-        const single = startLinkedSpan(BAGGAGE_MERGE_TELEMETRY, c, "baggage", {
-          context: ROOT_CONTEXT,
-        }).context;
-        seenTenants.add(otelPropagation.getBaggage(single)?.getEntry(tenantAttribute)?.value ?? "");
-      } else {
-        seenTenants.add("");
+    if (compare) {
+      const single =
+        c.baggage !== undefined && c.baggage !== ""
+          ? otelPropagation.getBaggage(
+              startLinkedSpan(BAGGAGE_MERGE_TELEMETRY, c, "baggage", { context: ROOT_CONTEXT }).context,
+            )
+          : undefined;
+      for (const key of allowlisted) {
+        let values = seen.get(key);
+        if (values === undefined) {
+          values = new Set();
+          seen.set(key, values);
+        }
+        values.add(single?.getEntry(key)?.value ?? "");
       }
     }
     if (c.baggage === undefined || c.baggage === "") continue;
@@ -163,11 +168,9 @@ function mergeCarrierBaggage(
   }
 
   let merged = otelPropagation.getBaggage(ctx);
-  const tenantConflict = tenantAttribute !== undefined && seenTenants.size > 1;
-  if (tenantConflict && merged !== undefined && tenantAttribute !== undefined) {
-    merged = merged.removeEntry(tenantAttribute);
-  }
-  return { baggage: merged, tenantConflict };
+  const conflicts = [...seen].filter(([, values]) => values.size > 1).map(([key]) => key);
+  for (const key of conflicts) merged = merged?.removeEntry(key);
+  return { baggage: merged, conflicts };
 }
 
 type OtelContextTransform = (ctx: OtelContext) => OtelContext;
@@ -205,28 +208,15 @@ function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tr
   return wrapTracerWithContextTransform(base, (ctx) => otelPropagation.setBaggage(ctx, baggage));
 }
 
-/** Options for `withTenant` in `@libo11y/effect`. */
-export interface EffectWithTenantOptions {
-  /** Explicit tenant attribute key, overriding `Libo11yTelemetry` and global `setup()`. */
-  readonly attribute?: string;
-}
-
-function runWithTenant<A, E, R>(
+function runWithBaggage<A, E, R>(
   effect: Effect.Effect<A, E, R>,
-  tenant: string | undefined,
-  options?: EffectWithTenantOptions,
+  entries: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<A, E, R> {
   return Effect.suspend(() =>
     Effect.withFiber((fiber) => {
-      const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
-      const explicit = options?.attribute?.trim();
-      const attribute =
-        explicit !== undefined && explicit !== ""
-          ? explicit
-          : (getTenantAttribute(telemetry) ?? getGlobalTenantAttribute());
       const baseTracer = fiber.getRef(Tracer.Tracer);
       const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) =>
-        applyTenantToContext(ctx, tenant, attribute),
+        setBaggageEntries(ctx, entries),
       );
       return Effect.provideService(effect, Tracer.Tracer, wrappedTracer);
     }),
@@ -234,59 +224,73 @@ function runWithTenant<A, E, R>(
 }
 
 /**
- * Runs an Effect inside a tenant routing context across async boundaries and forked child fibers.
- * Inside the effect, every Effect span, log record, and metric data point is stamped with the
- * telemetry's configured `tenantAttribute`, and outgoing HTTP calls and detached `Carrier`s
- * propagate it as W3C baggage. Supports pipeable (`effect.pipe(withTenant(tenant))`), data-first
- * (`withTenant(effect, tenant)`), and tenant-first (`withTenant(tenant, effect)`) call forms.
- * Passing `undefined` or an empty string clears the active tenant within the effect.
+ * Runs an Effect with entries set in the W3C baggage of its OpenTelemetry context, across async
+ * boundaries and forked child fibers. An entry whose value is undefined or the empty string removes
+ * that key within the effect. The configured propagator sends the baggage on outbound calls and in
+ * detached `Carrier`s, and every key listed in `baggageAttributes` is copied onto the Effect spans,
+ * log records, and metric data points recorded inside. Supports pipeable
+ * (`effect.pipe(withBaggage(entries))`) and data-first (`withBaggage(effect, entries)`) forms.
  */
-export function withTenant(
-  tenant: string | undefined,
-  options?: EffectWithTenantOptions,
-): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-export function withTenant<A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  tenant: string | undefined,
-  options?: EffectWithTenantOptions,
-): Effect.Effect<A, E, R>;
-export function withTenant<A, E, R>(
-  tenant: string | undefined,
-  effect: Effect.Effect<A, E, R>,
-  options?: EffectWithTenantOptions,
-): Effect.Effect<A, E, R>;
-export function withTenant(first: unknown, second?: unknown, third?: EffectWithTenantOptions): unknown {
-  if (Effect.isEffect(first)) {
-    return runWithTenant(first, second as string | undefined, third);
-  }
-  if (Effect.isEffect(second)) {
-    return runWithTenant(second, first as string | undefined, third);
-  }
-  const tenant = first as string | undefined;
-  const options = second as EffectWithTenantOptions | undefined;
-  return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    runWithTenant(effect, tenant, options);
-}
-
-/** Reads the active tenant routing value on the current Effect fiber, or undefined when unset. */
-export const currentTenant: Effect.Effect<string | undefined> = Effect.withFiber((fiber) =>
-  Effect.sync(() => {
-    const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
-    const attribute = getTenantAttribute(telemetry) ?? getGlobalTenantAttribute();
-    return attribute !== undefined ? resolveTenant(otelContext.active(), attribute) : coreCurrentTenant();
-  }),
+export const withBaggage: {
+  (
+    entries: Readonly<Record<string, string | undefined>>,
+  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    entries: Readonly<Record<string, string | undefined>>,
+  ): Effect.Effect<A, E, R>;
+} = dual(
+  (args) => Effect.isEffect(args[0]),
+  <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    entries: Readonly<Record<string, string | undefined>>,
+  ): Effect.Effect<A, E, R> => runWithBaggage(effect, entries),
 );
 
-function withRpcCarrierEffect<A, E, R>(
+/** Reads the value of one W3C baggage entry on the current Effect fiber, or undefined when unset. */
+export function getBaggageValue(key: string): Effect.Effect<string | undefined> {
+  return Effect.sync(() => {
+    const value = otelPropagation.getBaggage(otelContext.active())?.getEntry(key)?.value;
+    return value === undefined || value === "" ? undefined : value;
+  });
+}
+
+/**
+ * Runs an Effect with the baggage entry key set to tenant. A thin helper over `withBaggage` for the
+ * common case of one tenant key: `effect.pipe(withTenant("app.tenant", "org_123"))` equals
+ * `effect.pipe(withBaggage({ "app.tenant": "org_123" }))`. Supports pipeable
+ * (`withTenant(key, tenant)`) and data-first (`withTenant(effect, key, tenant)`) forms.
+ */
+export const withTenant: {
+  (
+    key: string,
+    tenant: string | undefined,
+  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  <A, E, R>(effect: Effect.Effect<A, E, R>, key: string, tenant: string | undefined): Effect.Effect<A, E, R>;
+} = dual(
+  (args) => Effect.isEffect(args[0]),
+  <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    key: string,
+    tenant: string | undefined,
+  ): Effect.Effect<A, E, R> => runWithBaggage(effect, { [key]: tenant }),
+);
+
+/** Reads the active value of the baggage entry key, as `getBaggageValue(key)` does. */
+export function currentTenant(key: string): Effect.Effect<string | undefined> {
+  return getBaggageValue(key);
+}
+
+function withRpcContextEffect<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   name: string,
   options: Tracer.SpanOptionsNoTrace,
-  carrier: Carrier | undefined,
+  carrier: Readonly<Record<string, string>> | undefined,
 ): Effect.Effect<A, E, R> {
   if (carrier === undefined) return Effect.withSpan(effect, name, options);
   return Effect.withFiber((fiber) => {
     const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
-    const extracted = extractRpcCarrierContext(carrier, telemetry, otelContext.active());
+    const extracted = extractRpcContext(carrier, telemetry, otelContext.active());
     const parentSc = otelTrace.getSpanContext(extracted);
     const spanOptions: Tracer.SpanOptionsNoTrace =
       parentSc !== undefined && isSpanContextValid(parentSc)
@@ -308,17 +312,17 @@ function withRpcCarrierEffect<A, E, R>(
   });
 }
 
-function withRpcCarrierStream<A, E, R>(
+function withRpcContextStream<A, E, R>(
   stream: Stream.Stream<A, E, R>,
   name: string,
   options: Tracer.SpanOptionsNoTrace,
-  carrier: Carrier | undefined,
+  carrier: Readonly<Record<string, string>> | undefined,
 ): Stream.Stream<A, E, R> {
   if (carrier === undefined) return Stream.withSpan(stream, name, options);
   return Stream.unwrap(
     Effect.withFiber((fiber) => {
       const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
-      const extracted = extractRpcCarrierContext(carrier, telemetry, otelContext.active());
+      const extracted = extractRpcContext(carrier, telemetry, otelContext.active());
       const parentSc = otelTrace.getSpanContext(extracted);
       const spanOptions: Tracer.SpanOptionsNoTrace =
         parentSc !== undefined && isSpanContextValid(parentSc)
@@ -347,20 +351,20 @@ function applySpanToValue(
   value: unknown,
   name: string,
   options: Tracer.SpanOptionsNoTrace,
-  carrier?: Carrier,
+  carrier?: Readonly<Record<string, string>>,
 ): unknown {
   const isEff = Effect.isEffect(value);
   const isStr = Stream.isStream(value);
   if (isEff && isStr) {
-    const tracedEffect = withRpcCarrierEffect(value, name, options, carrier);
-    const tracedStream = withRpcCarrierStream(value, name, options, carrier);
+    const tracedEffect = withRpcContextEffect(value, name, options, carrier);
+    const tracedStream = withRpcContextStream(value, name, options, carrier);
     return Object.assign(tracedEffect, {
       [Stream.TypeId]: tracedStream[Stream.TypeId],
       channel: tracedStream.channel,
     });
   }
-  if (isEff) return withRpcCarrierEffect(value, name, options, carrier);
-  if (isStr) return withRpcCarrierStream(value, name, options, carrier);
+  if (isEff) return withRpcContextEffect(value, name, options, carrier);
+  if (isStr) return withRpcContextStream(value, name, options, carrier);
   return value;
 }
 
@@ -418,9 +422,9 @@ export type LinkedContextOptions = Omit<Tracer.SpanOptionsNoTrace, "root">;
 /**
  * Runs an Effect inside a new root span linked to one or more detached `@libo11y/core` `Carrier`s,
  * preserving caller ambient baggage while merging carrier baggage (carrier keys overwrite matching
- * caller keys). When multiple Carriers disagree on the configured `tenantAttribute`, the tenant
- * entry is dropped rather than letting the last carrier win; multi-tenant batch consumers should
- * wrap per-message work with `withTenant`.
+ * caller keys). When multiple Carriers disagree on a key listed in `baggageAttributes`, that entry
+ * is dropped rather than letting the last carrier win; batch consumers whose messages carry
+ * different values should wrap per-message work with `withBaggage`.
  */
 export const withLinkedContext: {
   (
@@ -445,24 +449,21 @@ export const withLinkedContext: {
     Effect.suspend(() =>
       Effect.withFiber((fiber) => {
         const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
-        const tenantAttribute = getTenantAttribute(telemetry) ?? getGlobalTenantAttribute();
+        const allowlisted = getBaggageAttributes(telemetry);
         const carriers = normalizeCarriers(carrier);
         const carrierLinks = toEffectSpanLinks(linksFromCarriers(carriers));
         const allLinks = [...carrierLinks, ...(options?.links ?? [])];
-        const { baggage: mergedBaggage, tenantConflict } = mergeCarrierBaggage(carriers, tenantAttribute);
+        const { baggage: mergedBaggage, conflicts } = mergeCarrierBaggage(carriers, allowlisted);
         const traced = Effect.withSpan(effect, name, {
           ...options,
           root: true,
           ...(allLinks.length > 0 ? { links: allLinks } : {}),
         });
-        if (mergedBaggage === undefined && !tenantConflict) return traced;
+        if (mergedBaggage === undefined && conflicts.length === 0) return traced;
         const baseTracer = fiber.getRef(Tracer.Tracer);
         const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => {
-          let next = mergedBaggage !== undefined ? otelPropagation.setBaggage(ctx, mergedBaggage) : ctx;
-          if (tenantConflict && tenantAttribute !== undefined) {
-            next = applyTenantToContext(next, undefined, tenantAttribute);
-          }
-          return next;
+          const next = mergedBaggage !== undefined ? otelPropagation.setBaggage(ctx, mergedBaggage) : ctx;
+          return stripBaggageFromContext(next, conflicts);
         });
         return Effect.provideService(traced, Tracer.Tracer, wrappedTracer);
       }),
@@ -472,50 +473,25 @@ export const withLinkedContext: {
 /** Options for {@link traceDurableObjectMethods}. */
 export interface TraceDurableObjectMethodsOptions {
   /**
-   * Accept and strip a trailing HMAC-authenticated RPC carrier envelope appended by callers with
-   * `propagateRpcContext: true`. Defaults to `false` (arguments pass through untouched). Rollout
-   * order: deploy callees with `acceptRpcCarrier: true` first, then enable
+   * Accept a trailing W3C context argument appended by callers with `propagateRpcContext: true`:
+   * remove it from the arguments and extract its trace context and baggage with the configured
+   * propagator as the parent of the SERVER span. Defaults to `false` (arguments pass through
+   * untouched). Rollout order: deploy callees with `acceptRpcCarrier: true` first, then enable
    * `propagateRpcContext: true` on callers.
    */
   readonly acceptRpcCarrier?: boolean;
-  /**
-   * Shared HMAC-SHA256 secret (for example from `env`) used to authenticate inbound RPC carrier
-   * envelopes. Required when `acceptRpcCarrier` is `true`. Unsigned or invalid envelopes are
-   * ignored and left untouched in `args`.
-   */
-  readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 /** Options for {@link traceDurableObjectStub}. */
 export interface TraceDurableObjectStubOptions {
   /**
-   * Opt in to appending an HMAC-authenticated structured-cloneable trace + W3C baggage carrier
-   * envelope to Durable Object RPC calls, captured inside the stub's `CLIENT` span so the DO's
-   * `SERVER` span parents directly to the `CLIENT` span. Defaults to `false` (arguments pass
-   * through unchanged).
+   * Opt in to appending the active context to Durable Object RPC calls: the configured propagator
+   * injects `traceparent`, `tracestate`, and `baggage` into a plain object passed as one trailing
+   * argument, captured inside the stub's `CLIENT` span so the DO's `SERVER` span parents directly
+   * to the `CLIENT` span. Defaults to `false` (arguments pass through unchanged).
    */
   readonly propagateRpcContext?: boolean;
-  /**
-   * Shared HMAC-SHA256 secret (for example from `env`) used to sign outbound RPC carrier
-   * envelopes. Required when `propagateRpcContext` is `true`.
-   */
-  readonly rpcCarrierSecret?: string | Uint8Array;
 }
-
-const NON_RPC_STUB_METHODS = new Set([
-  "fetch",
-  "connect",
-  "queue",
-  "scheduled",
-  "tail",
-  "email",
-  "alarm",
-  "webSocketMessage",
-  "webSocketClose",
-  "webSocketError",
-  "dup",
-  "dispose",
-]);
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   return (
@@ -536,31 +512,26 @@ function toEffect(result: unknown): Effect.Effect<unknown, unknown, unknown> {
  * `SERVER` span named `${className}/${method}` with `rpc.system.name: "cloudflare_durable_object"`,
  * `rpc.method: "${className}/${method}"`, and `o11y.durable_object.class: className`.
  *
- * When `options.acceptRpcCarrier` is `true` (with `options.rpcCarrierSecret`, at least 32 UTF-8
- * bytes), strips and restores HMAC-verified RPC carrier envelopes bound to `(className, method)`
- * from trailing arguments. Unsigned, cross-method replayed, or invalid envelopes are ignored and
- * left untouched in `args`.
+ * When `options.acceptRpcCarrier` is `true`, a trailing W3C context argument appended by a caller
+ * with `propagateRpcContext: true` is removed from the arguments, and its trace context and
+ * baggage are extracted with the configured propagator as the SERVER span's parent.
  */
 export function traceDurableObjectMethods<T extends Record<string, unknown>>(
   className: string,
   methods: T,
   options?: TraceDurableObjectMethodsOptions,
 ): T {
-  const secret =
-    options?.acceptRpcCarrier === true
-      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret")
-      : undefined;
+  const accept = options?.acceptRpcCarrier === true;
   return Object.fromEntries(
     Object.entries(methods).map(([name, member]) => {
       if (typeof member !== "function") return [name, member];
       const spec = durableObjectSpanSpec(className, name, OtelSpanKind.SERVER);
       const spanOptions = specToSpanOptions(spec);
-      const binding = { target: className, method: name };
       return [
         name,
         function (this: unknown, ...args: readonly unknown[]) {
-          if (secret !== undefined) {
-            const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args, secret, binding);
+          if (accept) {
+            const { args: cleanArgs, carrier } = takeRpcContext(args);
             const result: unknown = Reflect.apply(member, this, cleanArgs);
             return applySpanToValue(result, spec.name, spanOptions, carrier);
           }
@@ -593,10 +564,9 @@ export const traceDurableObjectCall: {
  * values) so every Effect or Stream call runs inside a semconv 1.41.0 `CLIENT` span while
  * preserving both `Effect` and `Stream` capabilities.
  *
- * Arguments pass through unchanged by default. Set `propagateRpcContext: true` with a shared
- * `rpcCarrierSecret` (at least 32 UTF-8 bytes, after deploying callees with
- * `acceptRpcCarrier: true`) to capture and sign the RPC carrier bound to `(className, method)`
- * inside the `CLIENT` span. When `propagateRpcContext: true` is enabled, every traced RPC method
+ * Arguments pass through unchanged by default. Set `propagateRpcContext: true` (after deploying
+ * callees with `acceptRpcCarrier: true`) to inject the active trace context and baggage, captured
+ * inside the `CLIENT` span, as one trailing plain-object argument. When `propagateRpcContext: true` is enabled, every traced RPC method
  * returns an Effect (and dual Stream) that awaits Effect, Stream, or Promise/thenable results when
  * run; callers invoking raw Promise-based stubs directly with `await stub.method()` should use
  * `@libo11y/workers`'s `traceDurableObjectStub` instead.
@@ -606,10 +576,7 @@ export function traceDurableObjectStub<T extends object>(
   stub: T,
   options?: TraceDurableObjectStubOptions,
 ): T {
-  const secret =
-    options?.propagateRpcContext === true
-      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "propagateRpcContext requires rpcCarrierSecret")
-      : undefined;
+  const propagate = options?.propagateRpcContext === true;
   return new Proxy(stub, {
     get(target, prop, receiver) {
       if (typeof prop !== "string" || prop === "then") {
@@ -619,14 +586,12 @@ export function traceDurableObjectStub<T extends object>(
       if (typeof member !== "function") return member;
       const spec = durableObjectSpanSpec(className, prop, OtelSpanKind.CLIENT);
       const spanOptions = specToSpanOptions(spec);
-      const allowRpcEnvelope = secret !== undefined && !NON_RPC_STUB_METHODS.has(prop);
-      if (!allowRpcEnvelope) {
+      if (!propagate || NON_RPC_METHODS.has(prop)) {
         return (...args: readonly unknown[]) => {
           const result: unknown = Reflect.apply(member, target, args);
           return applySpanToValue(result, spec.name, spanOptions);
         };
       }
-      const binding = { target: className, method: prop };
       const invokeInsideSpan = (args: readonly unknown[]) =>
         Effect.withFiber((fiber) => {
           const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
@@ -635,9 +600,8 @@ export function traceDurableObjectStub<T extends object>(
           if (span !== undefined) {
             ctx = contextOfSpan(span, ctx);
           }
-          const carrier = captureRpcCarrier(telemetry, ctx);
-          const callArgs =
-            carrier !== undefined ? [...args, makeRpcCarrierEnvelope(carrier, secret, binding)] : args;
+          const carrier = injectRpcContext(telemetry, ctx);
+          const callArgs = carrier !== undefined ? [...args, carrier] : args;
           return Effect.sync(() => Reflect.apply(member, target, callArgs));
         });
       return (...args: readonly unknown[]) => {
