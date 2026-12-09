@@ -120,7 +120,7 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "teeming.tenant",
+      tenantAttribute: "app.tenant",
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -189,18 +189,18 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
 
     const byName = (name: string): ReadableSpan | undefined =>
       spans.getFinishedSpans().find((s) => s.name === name);
-    assert.equal(byName("untenanted")?.attributes["teeming.tenant"], undefined);
-    assert.equal(byName("tenanted.root")?.attributes["teeming.tenant"], "org_alpha");
-    assert.equal(byName("tenanted.beta")?.attributes["teeming.tenant"], "org_beta");
-    assert.equal(byName("tenanted.cleared")?.attributes["teeming.tenant"], undefined);
+    assert.equal(byName("untenanted")?.attributes["app.tenant"], undefined);
+    assert.equal(byName("tenanted.root")?.attributes["app.tenant"], "org_alpha");
+    assert.equal(byName("tenanted.beta")?.attributes["app.tenant"], "org_beta");
+    assert.equal(byName("tenanted.cleared")?.attributes["app.tenant"], undefined);
 
     const logByBody = (body: string): ReadableLogRecord | undefined =>
       logs.getFinishedLogRecords().find((l) => l.body === body);
-    assert.equal(logByBody("no tenant log")?.attributes["teeming.tenant"], undefined);
-    assert.equal(logByBody("inside alpha")?.attributes["teeming.tenant"], "org_alpha");
-    assert.equal(logByBody("bridge alpha")?.attributes["teeming.tenant"], "org_alpha");
-    assert.equal(logByBody("inside beta")?.attributes["teeming.tenant"], "org_beta");
-    assert.equal(logByBody("cleared log")?.attributes["teeming.tenant"], undefined);
+    assert.equal(logByBody("no tenant log")?.attributes["app.tenant"], undefined);
+    assert.equal(logByBody("inside alpha")?.attributes["app.tenant"], "org_alpha");
+    assert.equal(logByBody("bridge alpha")?.attributes["app.tenant"], "org_alpha");
+    assert.equal(logByBody("inside beta")?.attributes["app.tenant"], "org_beta");
+    assert.equal(logByBody("cleared log")?.attributes["app.tenant"], undefined);
 
     const collected = metrics.exported.at(-1);
     assert.ok(collected);
@@ -211,18 +211,18 @@ test("withTenant stamps spans, logs (logger + bridge), and metrics, and leaves u
     const reqPoints = findMetric("app.requests")?.dataPoints ?? [];
     assert.equal(reqPoints.length, 3);
     assert.ok(
-      reqPoints.some((p) => p.attributes.route === "/health" && p.attributes["teeming.tenant"] === undefined),
+      reqPoints.some((p) => p.attributes.route === "/health" && p.attributes["app.tenant"] === undefined),
     );
-    const alphaPoint = reqPoints.find((p) => p.attributes["teeming.tenant"] === "org_alpha");
+    const alphaPoint = reqPoints.find((p) => p.attributes["app.tenant"] === "org_alpha");
     assert.equal(alphaPoint?.value, 2);
     assert.ok(
       ((alphaPoint as { exemplars?: readonly unknown[] } | undefined)?.exemplars?.length ?? 0) > 0,
       "alpha point carries an exemplar",
     );
-    assert.equal(reqPoints.find((p) => p.attributes["teeming.tenant"] === "org_beta")?.value, 3);
-    assert.equal(findMetric("app.inflight")?.dataPoints[0]?.attributes["teeming.tenant"], "org_alpha");
-    assert.equal(findMetric("app.latency")?.dataPoints[0]?.attributes["teeming.tenant"], "org_alpha");
-    assert.equal(findMetric("app.depth")?.dataPoints[0]?.attributes["teeming.tenant"], "org_alpha");
+    assert.equal(reqPoints.find((p) => p.attributes["app.tenant"] === "org_beta")?.value, 3);
+    assert.equal(findMetric("app.inflight")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
+    assert.equal(findMetric("app.latency")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
+    assert.equal(findMetric("app.depth")?.dataPoints[0]?.attributes["app.tenant"], "org_alpha");
   } finally {
     await telemetry.shutdown();
   }
@@ -240,7 +240,7 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "teeming.tenant",
+      tenantAttribute: "app.tenant",
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -275,9 +275,9 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
       });
     });
 
-    assert.ok(seenHeaders?.get("baggage")?.includes("teeming.tenant=org_prop"));
+    assert.ok(seenHeaders?.get("baggage")?.includes("app.tenant=org_prop"));
     const parsed = parseCarrier(serializedCarrier);
-    assert.ok(parsed?.baggage?.includes("teeming.tenant=org_prop"));
+    assert.ok(parsed?.baggage?.includes("app.tenant=org_prop"));
 
     // Queue/outbox consumer restores tenant baggage from the detached Carrier.
     const { context: linkedCtx, span: linkedSpan } = startLinkedSpan(telemetry, parsed, "consume.job");
@@ -289,18 +289,18 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
     await telemetry.forceFlush();
 
     const serverSpan = spans.getFinishedSpans().find((s) => s.name === "GET /internal/work");
-    assert.equal(serverSpan?.attributes["teeming.tenant"], "org_prop");
+    assert.equal(serverSpan?.attributes["app.tenant"], "org_prop");
     const clientSpan = spans.getFinishedSpans().find((s) => s.name === "GET");
-    assert.equal(clientSpan?.attributes["teeming.tenant"], "org_prop");
+    assert.equal(clientSpan?.attributes["app.tenant"], "org_prop");
     const consumeSpan = spans.getFinishedSpans().find((s) => s.name === "consume.job");
-    assert.equal(consumeSpan?.attributes["teeming.tenant"], "org_prop");
+    assert.equal(consumeSpan?.attributes["app.tenant"], "org_prop");
 
     assert.equal(
-      logs.getFinishedLogRecords().find((l) => l.body === "downstream handled")?.attributes["teeming.tenant"],
+      logs.getFinishedLogRecords().find((l) => l.body === "downstream handled")?.attributes["app.tenant"],
       "org_prop",
     );
     assert.equal(
-      logs.getFinishedLogRecords().find((l) => l.body === "job consumed")?.attributes["teeming.tenant"],
+      logs.getFinishedLogRecords().find((l) => l.body === "job consumed")?.attributes["app.tenant"],
       "org_prop",
     );
 
@@ -308,11 +308,11 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
     const findMetric = (name: string) =>
       collected?.scopeMetrics.flatMap((sm) => sm.metrics).find((m) => m.descriptor.name === name);
     assert.equal(
-      findMetric("http.client.request.duration")?.dataPoints[0]?.attributes["teeming.tenant"],
+      findMetric("http.client.request.duration")?.dataPoints[0]?.attributes["app.tenant"],
       "org_prop",
     );
     assert.equal(
-      findMetric("http.server.request.duration")?.dataPoints[0]?.attributes["teeming.tenant"],
+      findMetric("http.server.request.duration")?.dataPoints[0]?.attributes["app.tenant"],
       "org_prop",
     );
   } finally {
@@ -321,31 +321,28 @@ test("withTenant propagates as W3C baggage on instrumentFetch and detached Carri
 });
 
 test("stripBaggageHeader and stripTenantBaggage remove only the tenant key", () => {
-  assert.equal(stripBaggageHeader("teeming.tenant=org_evil", "teeming.tenant"), undefined);
-  assert.equal(stripBaggageHeader("teeming.tenant=org_evil, foo=bar", "teeming.tenant"), "foo=bar");
+  assert.equal(stripBaggageHeader("app.tenant=org_evil", "app.tenant"), undefined);
+  assert.equal(stripBaggageHeader("app.tenant=org_evil, foo=bar", "app.tenant"), "foo=bar");
   assert.equal(
-    stripBaggageHeader(
-      "foo=1, teeming.tenant=org_evil;meta=x, bar=2, teeming.tenant=org_evil2",
-      "teeming.tenant",
-    ),
+    stripBaggageHeader("foo=1, app.tenant=org_evil;meta=x, bar=2, app.tenant=org_evil2", "app.tenant"),
     "foo=1, bar=2",
   );
-  assert.equal(stripBaggageHeader("teeming%2Etenant=org_evil, keep=yes", "teeming.tenant"), "keep=yes");
-  assert.equal(stripBaggageHeader("foo=1, bar=2", "teeming.tenant"), "foo=1, bar=2");
+  assert.equal(stripBaggageHeader("app%2Etenant=org_evil, keep=yes", "app.tenant"), "keep=yes");
+  assert.equal(stripBaggageHeader("foo=1, bar=2", "app.tenant"), "foo=1, bar=2");
 
   const req = new Request("https://public.example/items", {
     method: "POST",
-    headers: { baggage: "teeming.tenant=org_spoof, trace.keep=1", "x-custom": "ok" },
+    headers: { baggage: "app.tenant=org_spoof, trace.keep=1", "x-custom": "ok" },
     body: "payload",
   });
-  const stripped = stripTenantBaggage(req, "teeming.tenant");
+  const stripped = stripTenantBaggage(req, "app.tenant");
   assert.notEqual(stripped, req);
   assert.equal(stripped.headers.get("baggage"), "trace.keep=1");
   assert.equal(stripped.headers.get("x-custom"), "ok");
 
   // No-op when baggage does not carry the tenant attribute.
   const clean = new Request("https://public.example/items", { headers: { baggage: "other=1" } });
-  assert.equal(stripTenantBaggage(clean, "teeming.tenant"), clean);
+  assert.equal(stripTenantBaggage(clean, "app.tenant"), clean);
 });
 
 test("instrumentServe strips inbound tenant baggage on public trust boundary and keeps it on internal", async () => {
@@ -360,7 +357,7 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
       hermetic: true,
       console: false,
       startupSummary: false,
-      tenantAttribute: "teeming.tenant",
+      tenantAttribute: "app.tenant",
       spanExporter: spans,
       logExporter: logs,
       metricReader: metrics,
@@ -392,7 +389,7 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
       },
     );
 
-    const headers = { baggage: "teeming.tenant=org_spoof, other.key=kept" };
+    const headers = { baggage: "app.tenant=org_spoof, other.key=kept" };
     await handler(new Request("https://edge.test/public", { headers }));
     await handler(new Request("https://edge.test/internal", { headers }));
     await telemetry.forceFlush();
@@ -403,15 +400,15 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
 
     const publicSpan = spans.getFinishedSpans().find((s) => s.name === "GET /public");
     const internalSpan = spans.getFinishedSpans().find((s) => s.name === "GET /internal");
-    assert.equal(publicSpan?.attributes["teeming.tenant"], undefined);
-    assert.equal(internalSpan?.attributes["teeming.tenant"], "org_spoof");
+    assert.equal(publicSpan?.attributes["app.tenant"], undefined);
+    assert.equal(internalSpan?.attributes["app.tenant"], "org_spoof");
 
     assert.equal(
-      logs.getFinishedLogRecords().find((l) => l.body === "public log")?.attributes["teeming.tenant"],
+      logs.getFinishedLogRecords().find((l) => l.body === "public log")?.attributes["app.tenant"],
       undefined,
     );
     assert.equal(
-      logs.getFinishedLogRecords().find((l) => l.body === "internal log")?.attributes["teeming.tenant"],
+      logs.getFinishedLogRecords().find((l) => l.body === "internal log")?.attributes["app.tenant"],
       "org_spoof",
     );
 
@@ -441,9 +438,9 @@ test("instrumentServe strips inbound tenant baggage on public trust boundary and
     assert.equal(defaultSawBaggage, "other.key=kept");
     assert.equal(defaultSawTenant, undefined);
     const defaultSpan = spans.getFinishedSpans().find((s) => s.name === "GET /default-public");
-    assert.equal(defaultSpan?.attributes["teeming.tenant"], undefined);
+    assert.equal(defaultSpan?.attributes["app.tenant"], undefined);
     assert.equal(
-      logs.getFinishedLogRecords().find((l) => l.body === "default public log")?.attributes["teeming.tenant"],
+      logs.getFinishedLogRecords().find((l) => l.body === "default public log")?.attributes["app.tenant"],
       undefined,
     );
   } finally {
@@ -539,7 +536,7 @@ test("M-a/L2/L3: RPC carrier HMAC-SHA256 matches node:crypto, enforces 32-byte s
   const carrier = {
     traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
     tracestate: "vendor=1",
-    baggage: "teeming.tenant=org_real",
+    baggage: "app.tenant=org_real",
   };
   const binding = { target: "ChannelObject", method: "postMessage" };
 
@@ -587,7 +584,7 @@ test("M-a/L2/L3: RPC carrier HMAC-SHA256 matches node:crypto, enforces 32-byte s
     // Tampered carrier payload leaves args untouched.
     const tampered = {
       ...env,
-      carrier: { ...carrier, baggage: "teeming.tenant=org_victim" },
+      carrier: { ...carrier, baggage: "app.tenant=org_victim" },
     };
     const tamperedRes = stripRpcCarrierFromArgs(["hello", tampered], secret, binding);
     assert.deepEqual(tamperedRes.args, ["hello", tampered]);
@@ -597,7 +594,7 @@ test("M-a/L2/L3: RPC carrier HMAC-SHA256 matches node:crypto, enforces 32-byte s
   // Unsigned forged object from client data leaves args completely untouched.
   const forged = {
     [RPC_CARRIER_ENVELOPE_KEY]: true,
-    carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+    carrier: { traceparent: "", baggage: "app.tenant=org_victim" },
   };
   const forgedRes = stripRpcCarrierFromArgs(["payload", forged], "0123456789abcdef0123456789abcdef", binding);
   assert.deepEqual(forgedRes.args, ["payload", forged]);

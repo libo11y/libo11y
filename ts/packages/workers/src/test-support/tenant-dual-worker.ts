@@ -56,7 +56,7 @@ function workerOptions(env: Env, serviceName = "workerd-dual-tenant"): WorkersOp
     environment: "staging",
     console: false,
     metricsFlushIntervalMillis: 0,
-    tenantAttribute: "teeming.tenant",
+    tenantAttribute: "app.tenant",
     env,
     exporter: {
       name: "legacy",
