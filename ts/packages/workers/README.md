@@ -225,7 +225,7 @@ read, and a signal with nothing injected exports nothing, as in core.
 | ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `env`                        | none                                         | the Worker's env bindings, for their `OTEL_*` variables                                                   |
 | `exporter`                   | from `OTEL_EXPORTER_OTLP_*`                  | where and how to export, as below                                                                         |
-| `additionalExporters`        | none                                         | extra OTLP exporters for dual-export rollouts, each with its own endpoint, `fetch`, and temporality       |
+| `additionalExporters`        | none                                         | extra OTLP exporters, each with its own endpoint, `fetch`, and temporality (experimental)                 |
 | `metricsFlushIntervalMillis` | `0` (`15000` in `instrument()` with `serve`) | minimum time between metric collections in one isolate; `0` collects on every flush and exports on change |
 
 `exporter` (and each entry in `additionalExporters`) takes:
@@ -256,120 +256,160 @@ within `Math.min(timeoutMillis, remainingFlushDeadlineMillis)` and failing
 fast whenever the next wait would exceed the remaining deadline. Final export
 failures after retries are exhausted increment the `o11y.export.failures`
 self-metric counter (`METRIC_EXPORT_FAILURES`, labels `o11y.signal`,
-`o11y.exporter`, `error.type`), recorded on `ROOT_CONTEXT` without a tenant
-attribute. On `2xx` responses, a bounded response body is inspected for OTLP
+`o11y.exporter`, `error.type`), recorded on `ROOT_CONTEXT`, so it carries no
+baggage attribute. On `2xx` responses, a bounded response body is inspected for OTLP
 `partialSuccess` rejections without failing the export.
 
-## Tenant routing, edge stripping, and dual export
+## Baggage attributes, edge stripping, RPC context, and multiple exporters
 
-Configure `tenantAttribute` (for example `"acme.tenant"`) on `WorkersOptions`
-to stamp every span, log record, and synchronous metric data point recorded
-inside `withTenant(tenant, fn)` with that attribute and propagate it as W3C
-baggage across `instrumentFetch`, `traceServiceBinding` (both `fetch` and
-`WorkerEntrypoint` RPC via `traceRpcMethod`/`traceRpcMethods`),
-`traceDurableObjectStub` (both `stub.fetch` and Durable Object RPC via
-`traceDurableObjectMethod`/`traceDurableObjectMethods`), and detached queue
-`Carrier`s:
+These features are experimental and TypeScript-only in `0.10.0`
+(`docs/SPEC.md` describes them, `docs/PARITY.md` tracks other languages).
+
+### Baggage attributes
+
+`baggageAttributes` lists W3C Baggage keys, each an RFC 7230 token. When a
+listed key is in the active context's baggage, its value is copied as an
+attribute of the same name onto every span when it starts, every log record,
+and every synchronous metric data point recorded in that context. Unlisted
+keys are never copied. This is the OpenTelemetry contrib
+`BaggageSpanProcessor` pattern with an allowlist, extended to log records and
+metric data points, which contrib does not stamp.
+
+Set baggage after authentication with `withBaggage(entries, fn)` (or the thin
+helper `withTenant(key, tenant, fn)`), and read it with
+`getBaggageValue(key)` (or `currentTenant(key)`). The configured propagator
+carries it across `instrumentFetch`, `traceServiceBinding` and
+`traceDurableObjectStub` `fetch` calls, opt-in JS RPC context (below), and
+detached queue `Carrier`s.
 
 ```ts
-import { instrument, withTenant } from "@libo11y/workers";
+import { instrument, withBaggage } from "@libo11y/workers";
 
 export default instrument(
   {
     async fetch(request: Request, env: Env): Promise<Response> {
-      const orgId = await authenticateOrg(request);
-      return withTenant(orgId, async () => handleAuthenticatedRequest(request, env));
+      const orgId = await authenticateOrg(request); // for example "org_123"
+      return withBaggage({ "app.tenant": orgId }, () => handleRequest(request, env));
     },
   },
   {
-    // Public fetch handlers strip any inbound tenant baggage by default.
-    // Use trustBoundary: "internal" ONLY on Workers with no workers.dev URL,
-    // preview URL, or public route.
     options: (env) => ({
       serviceName: "api",
       environment: env.ENVIRONMENT,
-      tenantAttribute: "acme.tenant",
+      baggageAttributes: ["app.tenant"],
       env,
-      exporter: {
-        name: "legacy",
-        endpoint: "http://legacy-otlp:4318",
-        fetch: (req) => env.LEGACY_OTLP.fetch(req),
-        temporalityPreference: "cumulative",
-      },
-      additionalExporters: [
-        {
-          name: "gateway",
-          endpoint: "http://tenanted-gateway:4318",
-          fetch: (req) => env.GATEWAY_OTLP.fetch(req),
-          temporalityPreference: "delta",
-        },
-      ],
     }),
   },
 );
 ```
 
-- **Edge stripping and `trustBoundary` safety:** `instrument()` defaults
-  `trustBoundary` to `"public"` for `fetch` handlers (including when
-  `serve: false`), and direct `instrumentServe` calls also default to
-  `"public"` whenever `tenantAttribute` is configured. Inbound W3C baggage
-  matching `tenantAttribute` is stripped from both `Request.headers` and the
-  extracted context before anything reads it, while unrelated baggage entries
-  are preserved.
-  - **`trustBoundary: "internal"` is only safe when the Worker is unreachable
-    from the public internet**: disable `workers.dev` (`workers_dev = false`),
-    disable preview URLs (`preview_urls = false`), and attach no public routes
-    so the Worker can only be reached via trusted Service Bindings or Durable
-    Objects.
-  - **Mixed Workers (public + internal hops):** pass a classifier function
-    `(request, env, ctx) => "public" | "internal"` to `instrument()` (invoked
-    once per request with the full handler arguments). Classify using a
-    non-spoofable signal such as a shared internal secret header checked
-    against `env.INTERNAL_HOP_SECRET`, never a client-controlled `Host` or
-    path header alone.
-  - **Outer HTTP metrics on public Workers:** on public Workers,
-    `http.server.request.duration` (and the outer `instrumentServe` `SERVER`
-    span) carries no tenant attribute because `withTenant` runs inside the
-    handler after authentication. Downstream internal hops (`trustBoundary:
-    "internal"`, Durable Object RPC, service bindings, and queue consumers)
-    and metrics recorded inside `withTenant` carry the tenant attribute.
-  - For manual HTTP handlers, call `stripTenantBaggage(request, tenantAttribute)`.
-- **Opt-in authenticated RPC propagation:** `traceDurableObjectStub` and
-  `traceServiceBinding` leave RPC method arguments untouched by default
-  (`propagateRpcContext: false`), and `traceDurableObjectMethod(s)` /
-  `traceRpcMethod(s)` leave inbound arguments untouched by default
-  (`acceptRpcCarrier: false`). To propagate trace context and tenant baggage
-  across Durable Object or `WorkerEntrypoint` RPC calls without HTTP headers:
-  1. **Deploy callees first** with `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }` (at least 32 UTF-8 bytes).
-  2. **Enable callers second** with `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
-     Envelopes are authenticated with HMAC-SHA256 bound to `(target, method)`
-     using `rpcCarrierSecret` shared via `env`; unsigned, wrong-secret,
-     cross-method replayed, or forged envelopes from client data are ignored
-     and left untouched in the argument list. Non-RPC methods (`fetch`,
-     `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
-     `dispose`) never receive an RPC carrier envelope.
-- **Delta without isolate identity:** setting `exporter.temporalityPreference:
-  "delta"` explicitly in code defaults `stripIsolateIdentity` to `true`:
-  metric resources omit per-isolate identity (`service.instance.id`,
-  `faas.instance`, `isolate.id`, and `*.isolate.id`) and every instrument
-  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
-  temporality so series from different isolates cannot collide; spans and logs
-  keep `service.instance.id`. Setting only
-  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
-  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
-  exported as `CUMULATIVE`) unless `stripIsolateIdentity: true` is also set.
-  - **UpDownCounter vs Gauge in delta mode:** in isolate-stripped delta mode,
-    `UpDownCounter` is right for running totals (additive/subtractive sums),
-    but drifts for level-style values (a dead isolate's last level remains in
-    the aggregated sum) and a lost delta batch skews totals permanently. Use
-    `Gauge` for level-style values (such as current queue depth or active
-    connections per shard).
-- **Dual export isolation:** traces, logs, and metrics flush concurrently
-  across all signals and fan out concurrently to the primary exporter and
-  every entry in `additionalExporters`. Each exporter runs with its own
-  bounded share of the flush deadline and independent `FlushMetricReader`
-  temporality, so a hanging or 503-retrying additional exporter never blocks,
-  starves, or drops the primary exporter.
+Every listed key is a metric attribute, and each distinct value starts new
+time series on every instrument recorded in its context. List only keys with
+bounded values. Never list a user ID, request ID, or free text.
+
+### Public edge stripping and `trustBoundary`
+
+Any client can send a `baggage` header, and the W3C Baggage specification's
+security considerations treat a received header as untrusted input. So
+`instrument()` defaults `trustBoundary` to `"public"` for `fetch` handlers
+(including with `serve: false`), and `instrumentServe` defaults to
+`"public"` too. At a public boundary the keys in `stripBaggageKeys` (default:
+`baggageAttributes`) are removed from `Request.headers` and from the
+extracted context before anything reads them. Unrelated baggage entries are
+kept.
+
+- **`trustBoundary: "internal"` is only safe when the Worker is unreachable
+  from the public internet**: set `workers_dev = false` and
+  `preview_urls = false`, and attach no public routes, so only Service
+  Bindings and Durable Objects reach it.
+- **Mixed Workers:** pass a classifier `(request, env, ctx) => "public" |
+  "internal"`, called once per request. Classify with a signal callers
+  cannot forge, such as a shared secret header checked against `env`, never
+  `Host` or the path alone. A classifier that throws counts as `"public"`.
+- **Outer HTTP metrics on public Workers:** `http.server.request.duration`
+  and the outer `SERVER` span carry no listed key, because the application
+  sets it inside the handler. Internal hops and everything recorded inside
+  `withBaggage` carry it.
+- For a manual HTTP handler, call `stripBaggageFromRequest(request, keys)`
+  and `stripBaggageFromContext(ctx, keys)`.
+
+### JS RPC context
+
+Durable Object RPC and `WorkerEntrypoint` RPC have no headers. The opt-in
+flags carry the W3C context in a plain trailing argument instead:
+
+1. **Deploy callees first** with `{ acceptRpcCarrier: true }` on
+   `traceDurableObjectMethod(s)` or `traceRpcMethod(s)`.
+2. **Enable callers second** with `{ propagateRpcContext: true }` on
+   `traceDurableObjectStub` or `traceServiceBinding`.
+
+The caller's configured TextMapPropagator injects `traceparent`,
+`tracestate` and `baggage` into a plain object, appended as one argument
+`{ __libo11y_rpc_context_v1: { traceparent, tracestate?, baggage? } }`. The
+callee removes it and extracts it with its propagator, so the callee's
+`SERVER` span is a child of the caller's `CLIENT` span. Both flags default to
+`false`, which leaves RPC arguments byte-identical. Non-RPC methods
+(`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
+`dispose`, and the WebSocket handlers) never receive the argument. No
+signature is used: JS RPC is reachable only through bindings inside the
+account, so the callee treats the carrier like headers on an internal
+service-binding fetch.
+
+### Metrics temporality
+
+`temporalityPreference` and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`
+follow the OpenTelemetry specification:
+
+| Preference             | Counter, Histogram | ObservableCounter | UpDownCounter, ObservableUpDownCounter |
+| ---------------------- | ------------------ | ----------------- | -------------------------------------- |
+| `cumulative` (default) | CUMULATIVE         | CUMULATIVE        | CUMULATIVE                             |
+| `delta`                | DELTA              | DELTA             | CUMULATIVE                             |
+| `lowmemory`            | DELTA              | CUMULATIVE        | CUMULATIVE                             |
+
+`service.instance.id` stays on the resource of every signal whatever the
+preference. OpenTelemetry assumes one writer per metric stream, and
+`service.instance.id` is what keeps isolates apart: delta streams from many
+isolates with that identity removed would collide unless something
+downstream aggregates them. To collapse per-isolate series, do it in a
+collector, for example drop `service.instance.id` with an `attributes` or
+`transform` processor and aggregate the result, or use a consumer that
+aggregates deltas across instances.
+
+### Multiple exporters
+
+`additionalExporters` adds exporters beside `exporter`, each with its own
+endpoint, `fetch` binding, headers, protocol and temporality, and none
+inheriting the primary's `OTEL_EXPORTER_OTLP_*` variables. This is
+OpenTelemetry's standard model of several span and log record processors and
+several metric readers on one provider, each reader with its own
+temporality:
+
+```ts
+options: (env) => ({
+  serviceName: "api",
+  environment: env.ENVIRONMENT,
+  env,
+  exporter: {
+    name: "primary",
+    endpoint: "http://otlp-a:4318",
+    fetch: (req) => env.OTLP_A.fetch(req),
+    temporalityPreference: "cumulative",
+  },
+  additionalExporters: [
+    {
+      name: "secondary",
+      endpoint: "http://otlp-b:4318",
+      fetch: (req) => env.OTLP_B.fetch(req),
+      temporalityPreference: "delta",
+    },
+  ],
+}),
+```
+
+The Workers-specific part is the flush deadline under `ctx.waitUntil`: all
+signals flush concurrently, and each additional exporter gets a bounded share
+of the remaining deadline, so a hanging or retrying additional exporter never
+blocks, starves, or drops the primary exporter.
 
 ## Metrics
 

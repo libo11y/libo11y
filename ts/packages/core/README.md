@@ -91,31 +91,31 @@ allowed values. An option that is `undefined` or `null` is not given and
 takes its default. The `OTEL_*` variables are not checked this way. Each
 keeps its own rule.
 
-| Option                                              | Effect                                                                                                                                                                                     |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                                                                                  |
-| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                                                                                        |
-| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                                                                                    |
-| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                                                                            |
-| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it                                                               |
-| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string                                                               |
-| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                                                                                |
-| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                                                                               |
-| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                                                                                         |
-| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                                                                                        |
-| `logExport`                                         | export logs over OTLP. Default `true`                                                                                                                                                      |
-| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                                                                                |
-| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it                                                                 |
-| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                                                                                         |
-| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                                                                             |
-| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                                                                                |
-| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                                                                                     |
-| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                                                                                |
-| `tenantAttribute`                                   | optional baggage-safe attribute key (for example `"acme.tenant"`). Inside `withTenant`, stamped on every span, log record and synchronous metric data point and propagated via W3C baggage |
-| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span                                                             |
-| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                                                                           |
-| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                                                                                  |
-| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`)                                                           |
+| Option                                              | Effect                                                                                                                                                                      |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serviceName`, `serviceVersion`, `serviceNamespace` | `service.name`, `service.version` and `service.namespace`                                                                                                                   |
+| `environment`, `environmentValues`                  | `deployment.environment.name`, and values accepted beyond production, staging, development and test                                                                         |
+| `strictIdentity`                                    | default `true`. With `false`, a missing or invalid identity is counted as a violation instead of thrown                                                                     |
+| `resourceAttributes`                                | extra resource attributes. They beat every other layer and are still classified                                                                                             |
+| `registry`                                          | one or more application registries, raw or compiled. Each is validated first, a compiled one with the rules that apply to it                                                |
+| `piiMode`, `piiHashKey`                             | `"drop"` (default), `"hash"` or `"allow"`. Hash mode needs `piiHashKey`, a `Uint8Array` of at least 32 bytes, never a string                                                |
+| `logLevel`                                          | the lowest level logged: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Default `"info"`                                                                 |
+| `console`                                           | `"json"` (default), `"text"`, or `false` for no console sink                                                                                                                |
+| `captureConsole`                                    | route `console.log`, `info`, `warn`, `error`, `debug` and `trace` into the logger. Default `false`                                                                          |
+| `attrReplacer`                                      | renames or drops log attributes before classification, on the console and OTLP legs                                                                                         |
+| `logExport`                                         | export logs over OTLP. Default `true`                                                                                                                                       |
+| `sampler`                                           | default `OTEL_TRACES_SAMPLER`, else `parentbased_always_on`                                                                                                                 |
+| `propagators`                                       | replaces the default W3C trace context and baggage, and beats `OTEL_PROPAGATORS`. The baggage egress filter still wraps it                                                  |
+| `views`, `histogramBuckets`                         | metric views, and explicit histogram boundaries by instrument name                                                                                                          |
+| `exemplarFilter`                                    | `"trace_based"`, `"always_on"` or `"always_off"`. Default `OTEL_METRICS_EXEMPLAR_FILTER`, else `"trace_based"`                                                              |
+| `runtimeMetrics`                                    | runtime metrics where the platform has them. Default `true`                                                                                                                 |
+| `startupSummary`                                    | emit the startup canary in `setupWith`. Default `true`                                                                                                                      |
+| `hermetic`                                          | ignore every `OTEL_*` variable (Go `WithoutOTELEnv`). A signal with nothing injected is off                                                                                 |
+| `baggageAttributes`                                 | W3C Baggage keys copied from the active context onto every span, log record and synchronous metric data point (see [Baggage attributes](#baggage-attributes)). Experimental |
+| `spanExporter`, `spanProcessor`                     | inject the trace pipeline. Exported spans are batched and redacted, and an injected processor's `onEnd` sees the redacted span                                              |
+| `metricReader`                                      | inject a metric reader instead of the platform's                                                                                                                            |
+| `logExporter`                                       | inject a log exporter. Records are batched and classified                                                                                                                   |
+| `logProcessor`                                      | a log record processor after the redacting processor, which sees each classified record synchronously (Go `WithExtraLogHandler`)                                            |
 
 An injected `logProcessor` is a leg beside the log exporter. It does not
 change where records are exported, and it runs with `logExport: false` and
@@ -158,6 +158,58 @@ Integer `OTEL_*` variables (`OTEL_BSP_*`, `OTEL_BLRP_*` and
 `OTEL_METRIC_EXPORT_*`) accept only an untrimmed base-10 integer with an
 optional sign, matching Go's `strconv.Atoi`. Negative or malformed values
 keep the default.
+
+## Baggage attributes
+
+Experimental and TypeScript-only in `0.10.0` (see `docs/SPEC.md` and
+`docs/PARITY.md`).
+
+`baggageAttributes` lists W3C Baggage keys, each an RFC 7230 token. When a
+listed key is present in the active context's baggage, its value is copied as
+an attribute of the same name onto every span when it starts, every log
+record, and every synchronous metric data point recorded in that context.
+Keys not listed are never copied, and work with no matching entry carries no
+attribute. This follows the OpenTelemetry contrib `BaggageSpanProcessor`,
+with a key allowlist, and goes beyond it by also stamping log records and
+metric data points. A metric attribute the sensitivity policy drops is not
+copied.
+
+```ts
+import { getBaggageValue, withBaggage } from "@libo11y/core";
+
+// setupWith({ ..., baggageAttributes: ["app.tenant"] }, platform)
+await withBaggage({ "app.tenant": "org_123" }, async () => {
+  getBaggageValue("app.tenant"); // "org_123"
+  await handle(); // spans, logs and metric points here carry app.tenant
+});
+```
+
+| Function                             | Effect                                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `withBaggage(entries, fn)`           | runs `fn` with `entries` set in the context's baggage. An `undefined` or `""` value removes that key |
+| `getBaggageValue(key, ctx?)`         | one baggage entry of `ctx` (default: the active context), or `undefined`                             |
+| `withTenant(key, tenant, fn)`        | `withBaggage({ [key]: tenant }, fn)`, a helper for the common one-key case                           |
+| `currentTenant(key)`                 | `getBaggageValue(key)`                                                                               |
+| `stripBaggageHeader(header, keys)`   | removes the listed keys from a raw `baggage` header value, keeping other members                     |
+| `stripBaggageFromContext(ctx, keys)` | removes the listed keys from a context's baggage, keeping other entries                              |
+
+`withTenant` and `currentTenant` take the key explicitly rather than reading
+it from configuration, so they behave the same before `setupWith`, with
+several telemetry handles, and with several listed keys.
+
+Baggage is ordinary OpenTelemetry baggage: the configured propagator sends it
+on outbound calls, and detached `Carrier`s capture it. Every listed key is a
+metric attribute, so each distinct value starts new time series. List only
+keys with bounded values, never a user ID, request ID, or free text.
+
+Any client can send a `baggage` header, and the security considerations of
+the W3C Baggage specification treat a received header as untrusted input. So
+`instrumentServe` from `@libo11y/core/edge` defaults `trustBoundary` to
+`"public"`, which removes the keys in `stripBaggageKeys` (default:
+`baggageAttributes`) from the request and the extracted context before the
+handler runs, keeping unrelated entries. Set `trustBoundary: "internal"`, or
+a per-request classifier, only on hops callers cannot reach from outside.
+`stripBaggageFromRequest(request, keys)` does the same for a manual handler.
 
 ## Identity
 
