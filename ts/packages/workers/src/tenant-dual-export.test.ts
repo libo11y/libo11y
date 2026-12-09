@@ -742,7 +742,7 @@ test("B1: a fast-failing additional metric reader never short-circuits a slower 
   }
 });
 
-test("H2: tenant baggage and trace context survive Durable Object RPC calls automatically without leaking envelope args", async () => {
+test("H2/H-a/M-a: opt-in HMAC-authenticated Durable Object RPC propagation, byte-identical default, and forged envelope rejection", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "do-rpc-tenant",
@@ -755,6 +755,48 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
   });
 
   try {
+    const rpcCarrierSecret = "test-shared-do-secret";
+
+    // H-a: missing secret with propagateRpcContext or acceptRpcCarrier rejects immediately.
+    assert.throws(
+      () => traceDurableObjectStub("ChannelObject", {}, { telemetry, propagateRpcContext: true }),
+      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+    );
+    assert.throws(
+      () => traceDurableObjectMethods("ChannelObject", {}, { telemetry, acceptRpcCarrier: true }),
+      (err: unknown) => err instanceof O11yError && err.code === "INVALID_OPTION",
+    );
+
+    // H-a: default (propagateRpcContext omitted) is byte-identical to main for RPC arguments:
+    // rest params, default params (a, limit = 50), and arguments.length are untouched.
+    let defaultRestArgs: unknown[] = [];
+    let defaultLimit: unknown;
+    let defaultExtraCount = -1;
+    const rawUnwrapped = {
+      async rest(...args: unknown[]): Promise<void> {
+        defaultRestArgs = args;
+      },
+      async withDefault(a: string, limit = 50, ...extra: unknown[]): Promise<number> {
+        defaultLimit = limit;
+        defaultExtraCount = extra.length;
+        return a.length + limit;
+      },
+    };
+    const defaultStub = traceDurableObjectStub("ChannelObject", rawUnwrapped, { telemetry });
+    await withTenant(
+      "org_rpc",
+      async () => {
+        await defaultStub.rest("x", "y");
+        const sum = await defaultStub.withDefault("abc");
+        assert.equal(sum, 53);
+      },
+      { telemetry },
+    );
+    assert.deepEqual(defaultRestArgs, ["x", "y"]);
+    assert.equal(defaultLimit, 50);
+    assert.equal(defaultExtraCount, 0);
+
+    // Opt-in authenticated propagation: callee accepts HMAC-verified envelopes, ignores forged ones.
     let seenArgs: unknown[] = [];
     let seenTenantInDo: string | undefined;
     const doMethods = traceDurableObjectMethods(
@@ -768,6 +810,29 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
           return `posted:${String(args[0])}`;
         },
       },
+      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret },
+    );
+
+    // M-a: forged unsigned envelope from client data is ignored and left untouched in args.
+    const forgedEnvelope = {
+      __libo11y_rpc_carrier_v1: true,
+      carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+    };
+    await context.with(ROOT_CONTEXT, () => doMethods.postMessage("payload", forgedEnvelope));
+    assert.deepEqual(seenArgs, ["payload", forgedEnvelope], "forged envelope must stay in args untouched");
+    assert.equal(seenTenantInDo, undefined, "forged envelope must never set tenant");
+
+    // M-a: default acceptRpcCarrier (false) never strips even a properly signed envelope.
+    let optOutArgs: unknown[] = [];
+    let optOutTenant: string | undefined;
+    const optOutMethods = traceDurableObjectMethods(
+      "ChannelObject",
+      {
+        async ping(...args: unknown[]): Promise<void> {
+          optOutArgs = args;
+          optOutTenant = currentTenant({ telemetry });
+        },
+      },
       { telemetry },
     );
 
@@ -777,8 +842,16 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
         const cloned = structuredClone(args);
         return context.with(ROOT_CONTEXT, () => doMethods.postMessage(...cloned));
       },
+      ping(...args: unknown[]): Promise<void> {
+        const cloned = structuredClone(args);
+        return context.with(ROOT_CONTEXT, () => optOutMethods.ping(...cloned));
+      },
     };
-    const stub = traceDurableObjectStub("ChannelObject", rpcBoundary, { telemetry });
+    const stub = traceDurableObjectStub("ChannelObject", rpcBoundary, {
+      telemetry,
+      propagateRpcContext: true,
+      rpcCarrierSecret,
+    });
 
     let result = "";
     await withTenant(
@@ -786,6 +859,7 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
       async () => {
         await telemetry.tracerProvider.getTracer("app").startActiveSpan("api.handler", async (span) => {
           result = await stub.postMessage("hello");
+          await stub.ping("ok");
           span.end();
         });
       },
@@ -793,14 +867,18 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
     );
 
     assert.equal(result, "posted:hello");
-    assert.deepEqual(seenArgs, ["hello"], "DO method must not receive the internal RPC carrier envelope");
+    assert.deepEqual(seenArgs, ["hello"], "DO method must not receive the verified RPC carrier envelope");
     assert.equal(seenTenantInDo, "org_rpc", "DO RPC method must inherit caller tenant");
+    assert.equal(optOutTenant, undefined, "callee without acceptRpcCarrier must not honour envelope");
+    assert.equal(optOutArgs.length, 2, "callee without acceptRpcCarrier leaves args untouched");
 
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
     const spans = flat(sink.traces(), "resourceSpans", "scopeSpans", "spans");
     const clientSpan = spans.find((s) => s.name === "ChannelObject/postMessage" && s.kind === 3);
-    const serverSpan = spans.find((s) => s.name === "ChannelObject/postMessage" && s.kind === 2);
+    const serverSpan = spans.find(
+      (s) => s.name === "ChannelObject/postMessage" && s.kind === 2 && s.parentSpanId === clientSpan?.spanId,
+    );
     assert.ok(clientSpan, "missing DO RPC client span");
     assert.ok(serverSpan, "missing DO RPC server span");
     assert.equal(serverSpan.traceId, clientSpan.traceId, "DO RPC server span must join caller trace");
@@ -809,21 +887,23 @@ test("H2: tenant baggage and trace context survive Durable Object RPC calls auto
     assert.equal(attrs(serverSpan)["teeming.tenant"], "org_rpc");
 
     const logs = flat(sink.logs(), "resourceLogs", "scopeLogs", "logRecords");
-    const doLog = logs.find((l) => (l.body as Json)?.stringValue === "do rpc handled");
+    const doLog = logs.find(
+      (l) => (l.body as Json)?.stringValue === "do rpc handled" && l.spanId === serverSpan.spanId,
+    );
     assert.equal(attrs(doLog as Json)["teeming.tenant"], "org_rpc");
 
     const doMetric = flat(sink.metrics(), "resourceMetrics", "scopeMetrics", "metrics").find(
       (m) => m.name === "do.rpc.calls",
     );
-    const dp = ((doMetric?.sum as Json)?.dataPoints as Json[] | undefined)?.[0];
-    assert.equal(attrs(dp as Json)["teeming.tenant"], "org_rpc");
+    const dps = ((doMetric?.sum as Json)?.dataPoints ?? []) as Json[];
+    assert.ok(dps.some((dp) => attrs(dp)["teeming.tenant"] === "org_rpc"));
   } finally {
     await telemetry.shutdown();
     await sink.close();
   }
 });
 
-test("H2: tenant baggage and trace context survive service-binding RPC calls via traceServiceBinding and traceRpcMethods", async () => {
+test("H2/H-a/M-a: opt-in service-binding RPC propagation skips non-RPC methods (connect, queue, scheduled) and authenticates envelopes", async () => {
   const sink = await startOtlpSink();
   const telemetry = await setup({
     serviceName: "svc-rpc-tenant",
@@ -836,6 +916,7 @@ test("H2: tenant baggage and trace context survive service-binding RPC calls via
   });
 
   try {
+    const rpcCarrierSecret = "test-shared-svc-secret";
     let seenArgs: unknown[] = [];
     let seenTenantInSvc: string | undefined;
     const entrypoint = traceRpcMethods(
@@ -848,22 +929,40 @@ test("H2: tenant baggage and trace context survive service-binding RPC calls via
           return Number(args[0]) * 2;
         },
       },
-      { telemetry },
+      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret },
     );
 
+    const nonRpcArgs: Record<string, unknown[]> = {};
     const bindingBoundary = {
       charge(...args: unknown[]): Promise<number> {
         const cloned = structuredClone(args);
         return context.with(ROOT_CONTEXT, () => entrypoint.charge(...cloned));
       },
+      connect(...args: unknown[]): string {
+        nonRpcArgs.connect = args;
+        return "socket";
+      },
+      async queue(...args: unknown[]): Promise<void> {
+        nonRpcArgs.queue = args;
+      },
+      async scheduled(...args: unknown[]): Promise<void> {
+        nonRpcArgs.scheduled = args;
+      },
     };
-    const svc = traceServiceBinding("BillingWorker", bindingBoundary, { telemetry });
+    const svc = traceServiceBinding("BillingWorker", bindingBoundary, {
+      telemetry,
+      propagateRpcContext: true,
+      rpcCarrierSecret,
+    });
 
     const total = await withTenant(
       "org_billing",
       async () => {
         return telemetry.tracerProvider.getTracer("app").startActiveSpan("checkout", async (span) => {
           try {
+            svc.connect({ hostname: "db.internal", port: 5432 });
+            await svc.queue({ queue: "q", messages: [] });
+            await svc.scheduled({ cron: "* * * * *" });
             return await svc.charge(25);
           } finally {
             span.end();
@@ -876,6 +975,9 @@ test("H2: tenant baggage and trace context survive service-binding RPC calls via
     assert.equal(total, 50);
     assert.deepEqual(seenArgs, [25]);
     assert.equal(seenTenantInSvc, "org_billing");
+    assert.deepEqual(nonRpcArgs.connect, [{ hostname: "db.internal", port: 5432 }]);
+    assert.deepEqual(nonRpcArgs.queue, [{ queue: "q", messages: [] }]);
+    assert.deepEqual(nonRpcArgs.scheduled, [{ cron: "* * * * *" }]);
 
     await scheduleFlush({ waitUntil() {} }, telemetry, { forceMetrics: true });
 
@@ -962,6 +1064,87 @@ test("H3: in delta mode, UpDownCounters export DELTA temporality (never cumulati
     await telemetry.shutdown();
     await cumulativeSink.close();
     await deltaSink.close();
+  }
+});
+
+test("M-b: env-only OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta stays OTel spec-compliant (keeps service.instance.id and CUMULATIVE UpDownCounter), while explicit temporalityPreference: delta or stripIsolateIdentity: true strips isolate identity and uses all-DELTA", async () => {
+  const envOnlySink = await startOtlpSink();
+  const explicitStripSink = await startOtlpSink();
+  const envTelemetry = await createTelemetry({
+    serviceName: "mb-env-only",
+    environment: "staging",
+    console: false,
+    startupSummary: false,
+    metricsFlushIntervalMillis: 0,
+    env: {
+      OTEL_EXPORTER_OTLP_ENDPOINT: envOnlySink.url,
+      OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+    },
+  });
+  const stripTelemetry = await createTelemetry({
+    serviceName: "mb-env-strip",
+    environment: "staging",
+    console: false,
+    startupSummary: false,
+    metricsFlushIntervalMillis: 0,
+    env: {
+      OTEL_EXPORTER_OTLP_ENDPOINT: explicitStripSink.url,
+      OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+    },
+    exporter: { stripIsolateIdentity: true },
+  });
+
+  try {
+    // 1. Env-only delta: Counter is DELTA (1), UpDownCounter is CUMULATIVE (2), service.instance.id KEPT.
+    const envMeter = envTelemetry.meterProvider.getMeter("app");
+    envMeter.createCounter("mb.counter").add(2);
+    envMeter.createUpDownCounter("mb.udc").add(4);
+    await scheduleFlush({ waitUntil() {} }, envTelemetry, { forceMetrics: true });
+
+    const envMetrics = flat(envOnlySink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
+    const envCounter = envMetrics.find((m) => m.name === "mb.counter");
+    const envUdc = envMetrics.find((m) => m.name === "mb.udc");
+    assert.equal((envCounter?.sum as Json)?.aggregationTemporality, 1, "env-only delta Counter is DELTA");
+    assert.equal(
+      (envUdc?.sum as Json)?.aggregationTemporality,
+      2,
+      "env-only delta UpDownCounter stays CUMULATIVE per OTel spec",
+    );
+    const envRes = ((envOnlySink.metrics() as Json[])[0]?.resourceMetrics as Json[] | undefined)?.[0]
+      ?.resource as Json;
+    assert.match(
+      String(attrs(envRes)["service.instance.id"]),
+      /^[0-9a-f-]{36}$/,
+      "env-only delta keeps service.instance.id",
+    );
+
+    // 2. Env delta + stripIsolateIdentity: true -> strips service.instance.id AND makes UpDownCounter DELTA (1).
+    const stripMeter = stripTelemetry.meterProvider.getMeter("app");
+    stripMeter.createCounter("mb.counter").add(2);
+    stripMeter.createUpDownCounter("mb.udc").add(4);
+    await scheduleFlush({ waitUntil() {} }, stripTelemetry, { forceMetrics: true });
+
+    const stripMetrics = flat(explicitStripSink.metrics(), "resourceMetrics", "scopeMetrics", "metrics");
+    const stripUdc = stripMetrics.find((m) => m.name === "mb.udc");
+    assert.equal(
+      (stripUdc?.sum as Json)?.aggregationTemporality,
+      1,
+      "stripIsolateIdentity makes UpDownCounter DELTA",
+    );
+    const stripRes = ((explicitStripSink.metrics() as Json[])[0]?.resourceMetrics as Json[] | undefined)?.[0]
+      ?.resource as Json;
+    assert.equal(
+      attrs(stripRes)["service.instance.id"],
+      undefined,
+      "stripIsolateIdentity drops service.instance.id",
+    );
+  } finally {
+    await envTelemetry.shutdown();
+    await stripTelemetry.shutdown();
+    await envOnlySink.close();
+    await explicitStripSink.close();
   }
 });
 

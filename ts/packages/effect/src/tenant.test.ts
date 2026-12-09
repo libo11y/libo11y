@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
+import * as Stream from "effect/Stream";
 import {
   captureContext,
   currentTenant,
@@ -171,47 +172,142 @@ test("withTenant nests, clears, and composes with captureContext, withLinkedCont
   }
 });
 
-test("H2: Effect traceDurableObjectStub and traceDurableObjectMethods propagate tenant baggage over RPC", async () => {
+test("H2/H-a/M-a/L-b: Effect traceDurableObjectStub/Methods opt-in HMAC propagation parents DO SERVER span to CLIENT span and preserves dual Effect/Stream", async () => {
   const rec = await createRecorder({ tenantAttribute: "teeming.tenant" });
   try {
-    let seenArgs: unknown[] = [];
-    const serverMethods = traceDurableObjectMethods("ChannelObject", {
+    const rpcCarrierSecret = "effect-shared-secret";
+
+    // H-a: default traceDurableObjectStub never appends an envelope.
+    let defaultSeenArgs: unknown[] = [];
+    const defaultStub = traceDurableObjectStub("ChannelObject", {
       send(...args: unknown[]) {
-        seenArgs = args;
-        return Effect.gen(function* () {
-          const t = yield* currentTenant;
-          yield* Effect.log("effect do rpc");
-          return `${String(args[0])}:${t ?? "none"}`;
-        });
+        defaultSeenArgs = args;
+        return Effect.succeed("ok");
       },
     });
-
-    // Simulate separate RPC boundary with structured-cloned arguments (separate Effect.runPromise).
-    const rpcStub = traceDurableObjectStub("ChannelObject", {
-      send(...args: unknown[]) {
-        const cloned = structuredClone(args);
-        return Effect.promise(() =>
-          Effect.runPromise(serverMethods.send(...cloned).pipe(Effect.provide(layer(rec.telemetry)))),
-        );
-      },
-    });
-
-    const out = await Effect.runPromise(
+    await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* rpcStub.send("hi");
+        return yield* defaultStub.send("plain");
       }).pipe(Effect.withSpan("api.call"), withTenant("org_eff_do"), Effect.provide(layer(rec.telemetry))),
     );
+    assert.deepEqual(defaultSeenArgs, ["plain"], "default Effect stub must not append RPC envelope");
 
+    // Opt-in HMAC-authenticated propagation + dual Effect/Stream preservation.
+    let seenArgs: unknown[] = [];
+    const serverMethods = traceDurableObjectMethods(
+      "ChannelObject",
+      {
+        send(...args: unknown[]) {
+          seenArgs = args;
+          return Effect.gen(function* () {
+            const t = yield* currentTenant;
+            yield* Effect.log("effect do rpc");
+            return `${String(args[0])}:${t ?? "none"}`;
+          });
+        },
+        watch(...args: unknown[]) {
+          return Stream.unwrap(
+            Effect.gen(function* () {
+              const t = yield* currentTenant;
+              return Stream.fromArray([`${String(args[0])}:${t ?? "none"}`]);
+            }),
+          );
+        },
+      },
+      { acceptRpcCarrier: true, rpcCarrierSecret },
+    );
+
+    // M-a: forged unsigned envelope is ignored and stays in args untouched.
+    const forged = {
+      __libo11y_rpc_carrier_v1: true,
+      carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+    };
+    const forgedOut = await Effect.runPromise(
+      serverMethods.send("msg", forged).pipe(Effect.provide(layer(rec.telemetry))),
+    );
+    assert.equal(forgedOut, "msg:none");
+    assert.deepEqual(seenArgs, ["msg", forged]);
+
+    // Simulate separate RPC boundary with structured-cloned arguments and dual Effect/Stream return.
+    const makeDual = <A>(effect: Effect.Effect<A>, stream: Stream.Stream<A>) =>
+      Object.assign(effect, { [Stream.TypeId]: stream[Stream.TypeId], channel: stream.channel });
+
+    const rpcStub = traceDurableObjectStub(
+      "ChannelObject",
+      {
+        send(...args: unknown[]) {
+          const cloned = structuredClone(args);
+          const eff = Effect.promise(() =>
+            Effect.runPromise(serverMethods.send(...cloned).pipe(Effect.provide(layer(rec.telemetry)))),
+          );
+          const str = Stream.unwrap(
+            Effect.promise(() =>
+              Effect.runPromise(
+                Stream.runCollect(serverMethods.watch(...cloned)).pipe(Effect.provide(layer(rec.telemetry))),
+              ),
+            ).pipe(Effect.map((items) => Stream.fromArray([...items]))),
+          );
+          return makeDual(eff, str);
+        },
+      },
+      { propagateRpcContext: true, rpcCarrierSecret },
+    );
+
+    const dualCall = rpcStub.send("hi");
+    assert.equal(Effect.isEffect(dualCall), true, "opt-in Effect stub preserves Effect");
+    assert.equal(Stream.isStream(dualCall), true, "opt-in Effect stub preserves Stream");
+
+    const out = await Effect.runPromise(
+      dualCall.pipe(
+        Effect.withSpan("api.call"),
+        withTenant("org_eff_do"),
+        Effect.provide(layer(rec.telemetry)),
+      ),
+    );
     assert.equal(out, "hi:org_eff_do");
-    assert.deepEqual(seenArgs, ["hi"], "DO Effect method must not see internal RPC envelope");
+    assert.deepEqual(seenArgs, ["hi"], "DO Effect method must not see verified RPC envelope");
 
+    const streamOut = await Effect.runPromise(
+      Stream.runCollect(rpcStub.send("sub")).pipe(
+        Effect.withSpan("api.stream"),
+        withTenant("org_eff_stream"),
+        Effect.provide(layer(rec.telemetry)),
+      ),
+    );
+    assert.deepEqual([...streamOut], ["sub:org_eff_stream"]);
+
+    // L-b: DO SERVER span must parent directly to the ChannelObject/send CLIENT span (NOT api.call).
+    const clientSpan = rec
+      .spans()
+      .find(
+        (s) =>
+          s.name === "ChannelObject/send" &&
+          s.kind === SpanKind.CLIENT &&
+          s.attributes["teeming.tenant"] === "org_eff_do" &&
+          rec
+            .spans()
+            .some(
+              (srv) =>
+                srv.name === "ChannelObject/send" &&
+                srv.kind === SpanKind.SERVER &&
+                srv.parentSpanContext?.spanId === s.spanContext().spanId,
+            ),
+      );
+    assert.ok(clientSpan, "DO SERVER span must parent directly to ChannelObject/send CLIENT span");
     const doServerSpan = rec
       .spans()
-      .find((s) => s.name === "ChannelObject/send" && s.kind === SpanKind.SERVER);
+      .find(
+        (s) =>
+          s.name === "ChannelObject/send" &&
+          s.kind === SpanKind.SERVER &&
+          s.parentSpanContext?.spanId === clientSpan.spanContext().spanId,
+      );
     assert.ok(doServerSpan, "missing ChannelObject/send SERVER span");
+    assert.equal(doServerSpan.spanContext().traceId, clientSpan.spanContext().traceId);
     assert.equal(doServerSpan.attributes["teeming.tenant"], "org_eff_do");
     assert.equal(
-      rec.logs().find((l) => l.body === "effect do rpc")?.attributes["teeming.tenant"],
+      rec.logs().find((l) => l.body === "effect do rpc" && l.spanId === doServerSpan.spanContext().spanId)
+        ?.attributes["teeming.tenant"],
       "org_eff_do",
     );
   } finally {

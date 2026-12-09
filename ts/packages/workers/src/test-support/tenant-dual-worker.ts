@@ -44,6 +44,7 @@ interface DurableObjectNamespace {
 interface Env {
   readonly LEGACY_OTLP: Fetcher;
   readonly GATEWAY_OTLP: Fetcher;
+  readonly RPC_CARRIER_SECRET: string;
   readonly ROOM?: DurableObjectNamespace;
   readonly INTERNAL_SVC?: InternalSvcBinding;
   readonly [key: string]: unknown;
@@ -109,7 +110,7 @@ export class Room extends DurableObject<Env> {
         telemetry.logger.info("room note posted");
         return { text, tenant: currentTenant() ?? null };
       },
-      { telemetry },
+      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret: this.env.RPC_CARRIER_SECRET },
     );
     try {
       return await (
@@ -147,7 +148,7 @@ export class InternalWorker extends WorkerEntrypoint<Env> {
         telemetry.logger.info("internal svc audit");
         return { action, tenant: currentTenant() ?? null };
       },
-      { telemetry },
+      { telemetry, acceptRpcCarrier: true, rpcCarrierSecret: this.env.RPC_CARRIER_SECRET },
     );
     try {
       return await (
@@ -184,7 +185,11 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
           let doRpcTenant: string | null = null;
           if (env.ROOM !== undefined) {
             const rawStub = env.ROOM.get(env.ROOM.idFromName(orgId));
-            const stub = traceDurableObjectStub("Room", rawStub, { telemetry });
+            const stub = traceDurableObjectStub("Room", rawStub, {
+              telemetry,
+              propagateRpcContext: true,
+              rpcCarrierSecret: env.RPC_CARRIER_SECRET,
+            });
             const doRes = await stub.fetch(new Request("https://room.internal/room"));
             doTenant = await doRes.text();
             const rpcRes = await stub.postNote("hello-rpc");
@@ -194,7 +199,11 @@ const handler: { fetch(request: Request, env: Env): Promise<Response> } = {
           let svcFetchTenant: string | null = null;
           let svcRpcTenant: string | null = null;
           if (env.INTERNAL_SVC !== undefined) {
-            const svc = traceServiceBinding("InternalSvc", env.INTERNAL_SVC, { telemetry });
+            const svc = traceServiceBinding("InternalSvc", env.INTERNAL_SVC, {
+              telemetry,
+              propagateRpcContext: true,
+              rpcCarrierSecret: env.RPC_CARRIER_SECRET,
+            });
             const svcRes = await svc.fetch(new Request("https://internal.svc/internal/ping"));
             svcFetchTenant = ((await svcRes.json()) as { tenant: string | null }).tenant;
             const auditRes = await svc.audit("note-created");

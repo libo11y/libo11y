@@ -132,7 +132,7 @@ export type LogValue = string | number | boolean | bigint | null | undefined | U
 };
 
 // @public
-export function makeRpcCarrierEnvelope(carrier: Carrier): RpcCarrierEnvelope;
+export function makeRpcCarrierEnvelope(carrier: Carrier, secret: string | Uint8Array): RpcCarrierEnvelope;
 
 // @public
 export const OtlpProtobufMetricsSerializer: ISerializer<ResourceMetrics | ResourceMetricsWithExemplars, IExportMetricsServiceResponse>;
@@ -152,6 +152,8 @@ export interface RpcCarrierEnvelope {
     readonly [RPC_CARRIER_ENVELOPE_KEY]: true;
     // (undocumented)
     readonly carrier: Carrier;
+    // (undocumented)
+    readonly mac: string;
 }
 
 // @public
@@ -209,7 +211,7 @@ export interface SpanSpec {
 export function stripBaggageHeader(headerValue: string, attribute: string): string | undefined;
 
 // @public
-export function stripRpcCarrierFromArgs(args: readonly unknown[]): {
+export function stripRpcCarrierFromArgs(args: readonly unknown[], secret: string | Uint8Array): {
     readonly args: unknown[];
     readonly carrier: Carrier | undefined;
 };
@@ -240,6 +242,12 @@ export interface Telemetry {
 
 // @public
 export type TrustBoundary = "public" | "internal" | ((request: Request) => "public" | "internal");
+
+// @public
+export function validateRpcCarrierSecret(secret: unknown, label: string): string | Uint8Array;
+
+// @public
+export function verifyRpcCarrierEnvelope(value: unknown, secret: string | Uint8Array): Carrier | undefined;
 
 // @public
 export function withTenant<T>(tenant: string | undefined, fn: () => T, options?: WithTenantOptions): T;

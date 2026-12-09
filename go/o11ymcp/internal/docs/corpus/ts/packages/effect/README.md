@@ -249,15 +249,18 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   configured `tenantAttribute`, `withLinkedContext` drops the tenant entry
   rather than letting the last carrier win; multi-tenant batch consumers
   should wrap per-message work with `withTenant`.
-- `traceDurableObjectMethods(className, methods)`,
+- `traceDurableObjectMethods(className, methods, options?)`,
   `traceDurableObjectCall(className, method)`,
-  `traceDurableObjectStub(className, stub)` (preserving dual Effect/Stream
-  return values) and `enrichDurableObjectRpc(className, handlers)`: emit or
-  enrich semconv 1.41.0 Durable Object spans (`<Class>/<method>`,
+  `traceDurableObjectStub(className, stub, options?)` (preserving dual
+  Effect/Stream return values) and `enrichDurableObjectRpc(className, handlers)`:
+  emit or enrich semconv 1.41.0 Durable Object spans (`<Class>/<method>`,
   `rpc.system.name: "cloudflare_durable_object"`, `o11y.durable_object.class`).
-  `traceDurableObjectStub` and `traceDurableObjectMethods` automatically carry
-  and strip a structured-cloneable RPC carrier envelope so trace context and
-  tenant baggage survive Durable Object RPC calls.
+  Arguments pass through unchanged by default. To propagate trace context
+  (parenting the DO `SERVER` span directly to the stub `CLIENT` span) and
+  tenant baggage over DO RPC, deploy callees first with
+  `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`, then
+  enable `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`
+  on callers. Unsigned or forged envelopes are ignored and left untouched.
 - `withAlarmSpan(className, callback, links?)`: root `SERVER` alarm span
   with `faas.trigger: "timer"` and optional carrier links.
 - `withCronSpan(cron, jobOrOptions?)`: root `SERVER` scheduled span with

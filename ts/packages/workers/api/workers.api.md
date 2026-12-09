@@ -175,10 +175,10 @@ export interface TraceAlarmOptions extends TraceSpanOptions {
 export function traceDurableObjectCall<R>(className: string, method: string, fn: (span: Span) => R, options?: TraceSpanOptions): R;
 
 // @public
-export function traceDurableObjectMethod<This, Args extends unknown[], R>(className: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceSpanOptions): (this: This, ...args: Args) => R;
+export function traceDurableObjectMethod<This, Args extends unknown[], R>(className: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceRpcMethodOptions): (this: This, ...args: Args) => R;
 
 // @public
-export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceSpanOptions): T;
+export function traceDurableObjectMethods<T extends object>(className: string, methods: T, options?: TraceRpcMethodOptions): T;
 
 // @public
 export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceStubOptions): T;
@@ -194,10 +194,16 @@ export interface TraceQueueBatchOptions extends TraceSpanOptions {
 }
 
 // @public
-export function traceRpcMethod<This, Args extends unknown[], R>(serviceName: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceSpanOptions): (this: This, ...args: Args) => R;
+export function traceRpcMethod<This, Args extends unknown[], R>(serviceName: string, method: string, fn: (this: This, ...args: Args) => R, options?: TraceRpcMethodOptions): (this: This, ...args: Args) => R;
 
 // @public
-export function traceRpcMethods<T extends object>(serviceName: string, methods: T, options?: TraceSpanOptions): T;
+export interface TraceRpcMethodOptions extends TraceSpanOptions {
+    readonly acceptRpcCarrier?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+// @public
+export function traceRpcMethods<T extends object>(serviceName: string, methods: T, options?: TraceRpcMethodOptions): T;
 
 // @public
 export function traceScheduled<R>(cron: string | WorkerScheduledController, fn: (span: Span) => R, options?: TraceScheduledOptions): R;
@@ -221,6 +227,7 @@ export interface TraceSpanOptions {
 // @public
 export interface TraceStubOptions extends TraceSpanOptions {
     readonly propagateRpcContext?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
 }
 
 export { TrustBoundary }
@@ -266,6 +273,7 @@ export interface WorkersExporterOptions {
     readonly metricsEndpoint?: string;
     readonly name?: string;
     readonly protocol?: "http/protobuf" | "http/json";
+    readonly stripIsolateIdentity?: boolean;
     readonly temporalityPreference?: MetricsTemporalityPreference;
     readonly timeoutMillis?: number;
     readonly tracesEndpoint?: string;

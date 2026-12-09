@@ -334,12 +334,35 @@ export default instrument(
     "internal"`, Durable Object RPC, service bindings, and queue consumers)
     and metrics recorded inside `withTenant` carry the tenant attribute.
   - For manual HTTP handlers, call `stripTenantBaggage(request, tenantAttribute)`.
-- **Delta without isolate identity:** in `"delta"` mode, every metric
-  instrument (including `UpDownCounter` and `ObservableUpDownCounter`) exports
-  `DELTA` temporality and metric resources omit per-isolate identity
-  (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
-  so series from different isolates cannot collide; spans and logs keep
-  `service.instance.id`.
+- **Opt-in authenticated RPC propagation:** `traceDurableObjectStub` and
+  `traceServiceBinding` leave RPC method arguments untouched by default
+  (`propagateRpcContext: false`), and `traceDurableObjectMethod(s)` /
+  `traceRpcMethod(s)` leave inbound arguments untouched by default
+  (`acceptRpcCarrier: false`). To propagate trace context and tenant baggage
+  across Durable Object or `WorkerEntrypoint` RPC calls without HTTP headers:
+  1. **Deploy callees first** with `{ acceptRpcCarrier: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
+  2. **Enable callers second** with `{ propagateRpcContext: true, rpcCarrierSecret: env.RPC_CARRIER_SECRET }`.
+     Envelopes are authenticated with HMAC-SHA256 using `rpcCarrierSecret` shared
+     via `env`; unsigned, wrong-secret, or forged envelopes from client data are
+     ignored and left untouched in the argument list. Non-RPC methods (`fetch`,
+     `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`, `dispose`)
+     never receive an RPC carrier envelope.
+- **Delta without isolate identity:** setting `exporter.temporalityPreference:
+  "delta"` explicitly in code defaults `stripIsolateIdentity` to `true`:
+  metric resources omit per-isolate identity (`service.instance.id`,
+  `faas.instance`, `isolate.id`, and `*.isolate.id`) and every instrument
+  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
+  temporality so series from different isolates cannot collide; spans and logs
+  keep `service.instance.id`. Setting only
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
+  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
+  exported as `CUMULATIVE`) unless `stripIsolateIdentity: true` is also set.
+  - **UpDownCounter vs Gauge in delta mode:** in isolate-stripped delta mode,
+    `UpDownCounter` is right for running totals (additive/subtractive sums),
+    but drifts for level-style values (a dead isolate's last level remains in
+    the aggregated sum) and a lost delta batch skews totals permanently. Use
+    `Gauge` for level-style values (such as current queue depth or active
+    connections per shard).
 - **Dual export isolation:** traces, logs, and metrics flush concurrently
   across all signals and fan out concurrently to the primary exporter and
   every entry in `additionalExporters`. Each exporter runs with its own

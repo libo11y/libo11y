@@ -50,6 +50,8 @@ export {
   type LinkedContextOptions,
   linkCarriers,
   type QueueBatchSpanOptions,
+  type TraceDurableObjectMethodsOptions,
+  type TraceDurableObjectStubOptions,
   traceDurableObjectCall,
   traceDurableObjectMethods,
   traceDurableObjectStub,

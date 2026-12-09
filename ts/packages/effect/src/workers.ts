@@ -29,6 +29,7 @@ import {
   type SpanSpec,
   scheduledSpanSpec,
   stripRpcCarrierFromArgs,
+  validateRpcCarrierSecret,
 } from "@libo11y/core/edge";
 import {
   applyTenantToContext,
@@ -468,15 +469,72 @@ export const withLinkedContext: {
     ),
 );
 
+/** Options for {@link traceDurableObjectMethods}. */
+export interface TraceDurableObjectMethodsOptions {
+  /**
+   * Accept and strip a trailing HMAC-authenticated RPC carrier envelope appended by callers with
+   * `propagateRpcContext: true`. Defaults to `false` (arguments pass through untouched). Rollout
+   * order: deploy callees with `acceptRpcCarrier: true` first, then enable
+   * `propagateRpcContext: true` on callers.
+   */
+  readonly acceptRpcCarrier?: boolean;
+  /**
+   * Shared HMAC-SHA256 secret (for example from `env`) used to authenticate inbound RPC carrier
+   * envelopes. Required when `acceptRpcCarrier` is `true`. Unsigned or invalid envelopes are
+   * ignored and left untouched in `args`.
+   */
+  readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+/** Options for {@link traceDurableObjectStub}. */
+export interface TraceDurableObjectStubOptions {
+  /**
+   * Opt in to appending an HMAC-authenticated structured-cloneable trace + W3C baggage carrier
+   * envelope to Durable Object RPC calls, captured inside the stub's `CLIENT` span so the DO's
+   * `SERVER` span parents directly to the `CLIENT` span. Defaults to `false` (arguments pass
+   * through unchanged).
+   */
+  readonly propagateRpcContext?: boolean;
+  /**
+   * Shared HMAC-SHA256 secret (for example from `env`) used to sign outbound RPC carrier
+   * envelopes. Required when `propagateRpcContext` is `true`.
+   */
+  readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+const NON_RPC_STUB_METHODS = new Set([
+  "fetch",
+  "connect",
+  "queue",
+  "scheduled",
+  "tail",
+  "email",
+  "alarm",
+  "webSocketMessage",
+  "webSocketClose",
+  "webSocketError",
+  "dup",
+  "dispose",
+]);
+
 /**
  * Wraps each Effect/Stream-returning method of a Durable Object implementation in a semconv 1.41.0
  * `SERVER` span named `${className}/${method}` with `rpc.system.name: "cloudflare_durable_object"`,
  * `rpc.method: "${className}/${method}"`, and `o11y.durable_object.class: className`.
+ *
+ * When `options.acceptRpcCarrier` is `true` (with `options.rpcCarrierSecret`), strips and restores
+ * HMAC-verified RPC carrier envelopes from trailing arguments. Unsigned or invalid envelopes are
+ * ignored and left untouched in `args`.
  */
 export function traceDurableObjectMethods<T extends Record<string, unknown>>(
   className: string,
   methods: T,
+  options?: TraceDurableObjectMethodsOptions,
 ): T {
+  const secret =
+    options?.acceptRpcCarrier === true
+      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "acceptRpcCarrier requires rpcCarrierSecret")
+      : undefined;
   return Object.fromEntries(
     Object.entries(methods).map(([name, member]) => {
       if (typeof member !== "function") return [name, member];
@@ -485,9 +543,13 @@ export function traceDurableObjectMethods<T extends Record<string, unknown>>(
       return [
         name,
         function (this: unknown, ...args: readonly unknown[]) {
-          const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args);
-          const result: unknown = Reflect.apply(member, this, cleanArgs);
-          return applySpanToValue(result, spec.name, spanOptions, carrier);
+          if (secret !== undefined) {
+            const { args: cleanArgs, carrier } = stripRpcCarrierFromArgs(args, secret);
+            const result: unknown = Reflect.apply(member, this, cleanArgs);
+            return applySpanToValue(result, spec.name, spanOptions, carrier);
+          }
+          const result: unknown = Reflect.apply(member, this, args);
+          return applySpanToValue(result, spec.name, spanOptions);
         },
       ];
     }),
@@ -514,8 +576,20 @@ export const traceDurableObjectCall: {
  * Wraps a Durable Object stub (including proxy-based stubs whose methods return dual Effect/Stream
  * values) so every Effect or Stream call runs inside a semconv 1.41.0 `CLIENT` span while
  * preserving both `Effect` and `Stream` capabilities.
+ *
+ * Arguments pass through unchanged by default. Set `propagateRpcContext: true` with a shared
+ * `rpcCarrierSecret` (after deploying callees with `acceptRpcCarrier: true`) to capture and sign
+ * the RPC carrier inside the `CLIENT` span while keeping dual Effect/Stream return support.
  */
-export function traceDurableObjectStub<T extends object>(className: string, stub: T): T {
+export function traceDurableObjectStub<T extends object>(
+  className: string,
+  stub: T,
+  options?: TraceDurableObjectStubOptions,
+): T {
+  const secret =
+    options?.propagateRpcContext === true
+      ? validateRpcCarrierSecret(options.rpcCarrierSecret, "propagateRpcContext requires rpcCarrierSecret")
+      : undefined;
   return new Proxy(stub, {
     get(target, prop, receiver) {
       if (typeof prop !== "string" || prop === "then") {
@@ -525,11 +599,40 @@ export function traceDurableObjectStub<T extends object>(className: string, stub
       if (typeof member !== "function") return member;
       const spec = durableObjectSpanSpec(className, prop, OtelSpanKind.CLIENT);
       const spanOptions = specToSpanOptions(spec);
+      const allowRpcEnvelope = secret !== undefined && !NON_RPC_STUB_METHODS.has(prop);
+      if (!allowRpcEnvelope) {
+        return (...args: readonly unknown[]) => {
+          const result: unknown = Reflect.apply(member, target, args);
+          return applySpanToValue(result, spec.name, spanOptions);
+        };
+      }
+      const invokeInsideSpan = (args: readonly unknown[]) =>
+        Effect.withFiber((fiber) => {
+          const telemetry = Context.getOrUndefined(fiber.context, Libo11yTelemetry);
+          let ctx = otelContext.active();
+          const span = getPropagatedSpan(Context.getOrUndefined(fiber.context, Tracer.ParentSpan));
+          if (span !== undefined) {
+            ctx = contextOfSpan(span, ctx);
+          }
+          const carrier = captureRpcCarrier(telemetry, ctx);
+          const callArgs = carrier !== undefined ? [...args, makeRpcCarrierEnvelope(carrier, secret)] : args;
+          return Effect.sync(() => Reflect.apply(member, target, callArgs));
+        });
       return (...args: readonly unknown[]) => {
-        const carrier = captureRpcCarrier(undefined, otelContext.active());
-        const callArgs = carrier !== undefined ? [...args, makeRpcCarrierEnvelope(carrier)] : args;
-        const result: unknown = Reflect.apply(member, target, callArgs);
-        return applySpanToValue(result, spec.name, spanOptions);
+        const tracedEffect = Effect.flatMap(invokeInsideSpan(args), (result) =>
+          Effect.isEffect(result) ? result : Effect.succeed(result),
+        ).pipe(Effect.withSpan(spec.name, spanOptions));
+        const tracedStream = Stream.unwrap(
+          Effect.map(invokeInsideSpan(args), (result) =>
+            Stream.isStream(result)
+              ? result
+              : Stream.fromEffect(Effect.isEffect(result) ? result : Effect.succeed(result)),
+          ),
+        ).pipe(Stream.withSpan(spec.name, spanOptions));
+        return Object.assign(tracedEffect, {
+          [Stream.TypeId]: tracedStream[Stream.TypeId],
+          channel: tracedStream.channel,
+        });
       };
     },
   });

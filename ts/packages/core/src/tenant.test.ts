@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import {
   type Context,
@@ -24,6 +25,11 @@ import {
 import { InMemorySpanExporter, type ReadableSpan, type SpanExporter } from "@opentelemetry/sdk-trace";
 import { captureContext, parseCarrier, serializeCarrier, startLinkedSpan } from "./detached.ts";
 import { instrumentFetch } from "./edge/fetch.ts";
+import {
+  makeRpcCarrierEnvelope,
+  RPC_CARRIER_ENVELOPE_KEY,
+  stripRpcCarrierFromArgs,
+} from "./edge/rpc-carrier.ts";
 import { instrumentServe } from "./edge/serve.ts";
 import { stripTenantBaggage } from "./edge/tenant-edge.ts";
 import { O11yError } from "./errors.ts";
@@ -527,4 +533,45 @@ test("additional exporters fan out spans, logs, and metrics independently withou
   } finally {
     await telemetry.shutdown();
   }
+});
+
+test("M-a: RPC carrier HMAC-SHA256 matches node:crypto and rejects unsigned, wrong-secret, or tampered envelopes leaving args untouched", () => {
+  const carrier = {
+    traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    tracestate: "vendor=1",
+    baggage: "teeming.tenant=org_real",
+  };
+  for (const secret of ["short-secret", "k".repeat(96)]) {
+    const env = makeRpcCarrierEnvelope(carrier, secret);
+    const canonical = `v1:${carrier.traceparent.length}:${carrier.traceparent}:${carrier.tracestate.length}:${carrier.tracestate}:${carrier.baggage.length}:${carrier.baggage}`;
+    const expectedMac = createHmac("sha256", secret).update(canonical).digest("hex");
+    assert.equal(env.mac, expectedMac, `HMAC-SHA256 mismatch for secret length ${secret.length}`);
+
+    const ok = stripRpcCarrierFromArgs(["hello", env], secret);
+    assert.deepEqual(ok.args, ["hello"]);
+    assert.deepEqual(ok.carrier, carrier);
+
+    // Wrong secret leaves args untouched.
+    const wrong = stripRpcCarrierFromArgs(["hello", env], "other-secret");
+    assert.deepEqual(wrong.args, ["hello", env]);
+    assert.equal(wrong.carrier, undefined);
+
+    // Tampered carrier payload leaves args untouched.
+    const tampered = {
+      ...env,
+      carrier: { ...carrier, baggage: "teeming.tenant=org_victim" },
+    };
+    const tamperedRes = stripRpcCarrierFromArgs(["hello", tampered], secret);
+    assert.deepEqual(tamperedRes.args, ["hello", tampered]);
+    assert.equal(tamperedRes.carrier, undefined);
+  }
+
+  // Unsigned forged object from client data leaves args completely untouched.
+  const forged = {
+    [RPC_CARRIER_ENVELOPE_KEY]: true,
+    carrier: { traceparent: "", baggage: "teeming.tenant=org_victim" },
+  };
+  const forgedRes = stripRpcCarrierFromArgs(["payload", forged], "shared-secret");
+  assert.deepEqual(forgedRes.args, ["payload", forged]);
+  assert.equal(forgedRes.carrier, undefined);
 });

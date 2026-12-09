@@ -18,6 +18,8 @@ export {
   RPC_CARRIER_ENVELOPE_KEY,
   type RpcCarrierEnvelope,
   stripRpcCarrierFromArgs,
+  validateRpcCarrierSecret,
+  verifyRpcCarrierEnvelope,
 } from "./edge/rpc-carrier.ts";
 export { instrumentServe, type ServeOptions, setRoute } from "./edge/serve.ts";
 export { stripTenantBaggage, type TrustBoundary } from "./edge/tenant-edge.ts";

@@ -44,6 +44,7 @@ export {
   enrichDurableObjectSpan,
   type TraceAlarmOptions,
   type TraceQueueBatchOptions,
+  type TraceRpcMethodOptions,
   type TraceScheduledOptions,
   type TraceSpanOptions,
   type TraceStubOptions,

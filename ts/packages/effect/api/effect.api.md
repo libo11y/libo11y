@@ -192,10 +192,22 @@ export const traceDurableObjectCall: {
 };
 
 // @public
-export function traceDurableObjectMethods<T extends Record<string, unknown>>(className: string, methods: T): T;
+export function traceDurableObjectMethods<T extends Record<string, unknown>>(className: string, methods: T, options?: TraceDurableObjectMethodsOptions): T;
 
 // @public
-export function traceDurableObjectStub<T extends object>(className: string, stub: T): T;
+export interface TraceDurableObjectMethodsOptions {
+    readonly acceptRpcCarrier?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
+
+// @public
+export function traceDurableObjectStub<T extends object>(className: string, stub: T, options?: TraceDurableObjectStubOptions): T;
+
+// @public
+export interface TraceDurableObjectStubOptions {
+    readonly propagateRpcContext?: boolean;
+    readonly rpcCarrierSecret?: string | Uint8Array;
+}
 
 // @public
 export function tracerLayer(telemetry: Telemetry, options?: TracerLayerOptions): Layer.Layer<OtelTracer.OtelTracer>;

@@ -566,11 +566,13 @@ these behaviours yet.
   tenant scope (`withTenant`), the SDK stamps that attribute onto every span,
   log record, and synchronous metric data point recorded in that context, and
   propagates it as W3C baggage across outgoing calls (HTTP fetch, service
-  bindings, Durable Object fetch and JS RPC calls, and detached `Carrier`s).
-  Work started with no active tenant carries no tenant attribute. When merging
-  multiple detached `Carrier`s that disagree on `tenantAttribute` (such as a
-  multi-tenant queue batch), the tenant entry is dropped and batch consumers
-  set the tenant per message with `withTenant`.
+  bindings, Durable Object fetch, opt-in HMAC-authenticated JS RPC calls with
+  `propagateRpcContext: true` / `acceptRpcCarrier: true` and a shared
+  `rpcCarrierSecret`, and detached `Carrier`s). Work started with no active
+  tenant carries no tenant attribute. When merging multiple detached `Carrier`s
+  that disagree on `tenantAttribute` (such as a multi-tenant queue batch), the
+  tenant entry is dropped and batch consumers set the tenant per message with
+  `withTenant`.
 - **Public edge stripping:** at a public HTTP entry point (`trustBoundary:
   "public"`, the default for both `@libo11y/workers` `instrument()` `fetch`
   handlers and `instrumentServe` whenever `tenantAttribute` is configured),
@@ -582,16 +584,22 @@ these behaviours yet.
   hops opt in explicitly (`trustBoundary: "internal"`, only safe when the
   Worker has no `workers.dev` URL, preview URL, or public route, or a
   `(request, env, ctx)` classifier checking a non-spoofable internal signal),
-  and Durable Object RPC, service-binding RPC, and detached queue carriers
-  preserve it.
+  and authenticated Durable Object RPC, service-binding RPC, and detached queue
+  carriers preserve it.
 - **Delta metrics without isolate identity:** when a Workers OTLP metric
-  exporter uses `delta` temporality (`exporter.temporalityPreference: "delta"`
-  or `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`), every
-  instrument (including `UpDownCounter` and `ObservableUpDownCounter`) exports
-  `DELTA` temporality and metric resources omit per-isolate identity
+  exporter sets `exporter.temporalityPreference: "delta"` explicitly (or sets
+  `stripIsolateIdentity: true` with delta temporality), every instrument
+  (including `UpDownCounter` and `ObservableUpDownCounter`) exports `DELTA`
+  temporality and metric resources omit per-isolate identity
   (`service.instance.id`, `faas.instance`, `isolate.id`, and `*.isolate.id`)
   to prevent isolate-churn cardinality explosion and cross-isolate collisions;
-  spans and logs keep `service.instance.id`.
+  spans and logs keep `service.instance.id`. Setting only
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
+  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
+  exported as `CUMULATIVE`). In isolate-stripped delta mode, `UpDownCounter` is
+  suitable for running totals but drifts for level-style values (a dead
+  isolate's last level remains in the sum) and a lost delta batch permanently
+  skews totals; use `Gauge` for level-style values.
 - **Dual export and retry failure counting:** `@libo11y/workers` supports
   `additionalExporters` alongside the primary `exporter`, each with its own
   endpoint, `fetch` binding, headers, protocol, and metric temporality (for

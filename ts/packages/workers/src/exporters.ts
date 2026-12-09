@@ -105,11 +105,24 @@ export interface WorkersExporterOptions {
   readonly protocol?: "http/protobuf" | "http/json";
   /**
    * Metrics aggregation temporality preference (`"cumulative"`, `"delta"`, or `"lowmemory"`).
-   * Beats OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE. In `"delta"` mode, metric resources
-   * omit per-isolate identity (`service.instance.id`, `faas.instance`, `*.isolate.id`) while spans
-   * and logs keep it. Default `"cumulative"`.
+   * Beats OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE. Setting
+   * `temporalityPreference: "delta"` explicitly defaults `stripIsolateIdentity` to `true`
+   * (omitting `service.instance.id`, `faas.instance`, and `*.isolate.id` from metric resources and
+   * exporting all instruments, including UpDownCounters, with DELTA temporality). Setting only
+   * `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OTel spec-compliant behavior
+   * (CUMULATIVE UpDownCounters and `service.instance.id` preserved) unless
+   * `stripIsolateIdentity: true` is also set. Default `"cumulative"`.
    */
   readonly temporalityPreference?: MetricsTemporalityPreference;
+  /**
+   * Omit per-isolate identity (`service.instance.id`, `faas.instance`, `isolate.id`, `*.isolate.id`)
+   * from metric resources and export every instrument (including UpDownCounters) with DELTA
+   * temporality so series from different isolates cannot collide. Defaults to `true` when
+   * `temporalityPreference: "delta"` is set explicitly in code, and `false` otherwise (keeping
+   * env-only `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` spec-compliant). Only valid
+   * with delta temporality.
+   */
+  readonly stripIsolateIdentity?: boolean;
 }
 
 /** The options buildExporters takes beside core's request. */
@@ -174,6 +187,13 @@ function validateExporterOptions(options: WorkersExporterOptions | undefined, la
     throw new O11yError(
       "UNSUPPORTED_PROTOCOL",
       `o11y: unsupported OTLP protocol ${JSON.stringify(proto)} on ${label}; must be http/protobuf or http/json`,
+    );
+  }
+  const strip: unknown = options.stripIsolateIdentity;
+  if (strip !== undefined && typeof strip !== "boolean") {
+    throw new O11yError(
+      "INVALID_OPTION",
+      `o11y: invalid ${label}.stripIsolateIdentity ${JSON.stringify(strip)}; must be a boolean`,
     );
   }
 }
@@ -609,36 +629,42 @@ export class FetchOtlpExporter<Internal> {
  */
 class FetchOtlpMetricExporter extends FetchOtlpExporter<ResourceMetrics> implements PushMetricExporter {
   private readonly preference: OtlpTemporalityPreference;
+  private readonly stripIdentity: boolean;
 
   constructor(
     settings: SignalExport,
     contentType: string,
     serializer: ISerializer<ResourceMetrics, unknown>,
     preference: OtlpTemporalityPreference,
+    stripIdentity: boolean,
     onFinalFailure?: (err: unknown) => void,
     isAdditional = false,
   ) {
     super(settings, contentType, serializer, "metrics", undefined, onFinalFailure, isAdditional);
     this.preference = preference;
+    this.stripIdentity = stripIdentity;
   }
 
   override export(items: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
-    super.export(this.preference === "delta" ? stripIsolateIdentity(items) : items, resultCallback);
+    super.export(this.stripIdentity ? stripIsolateIdentity(items) : items, resultCallback);
   }
 
   selectAggregationTemporality(instrumentType: InstrumentType): AggregationTemporality {
     if (this.preference === "cumulative") return AggregationTemporality.CUMULATIVE;
-    // In delta mode, every instrument (including UpDownCounter / ObservableUpDownCounter) exports
-    // DELTA temporality so stripping per-isolate service.instance.id can never cause cumulative
-    // series from different isolates to collide.
-    if (this.preference === "delta") return AggregationTemporality.DELTA;
-    // lowmemory: DELTA for monotonic counters and histograms; CUMULATIVE for up-down counters and
-    // gauges (lowmemory keeps service.instance.id on metric resources).
+    // When isolate identity is stripped in delta mode, every instrument (including UpDownCounter /
+    // ObservableUpDownCounter) exports DELTA temporality so series from different isolates can
+    // never collide without service.instance.id.
+    if (this.preference === "delta" && this.stripIdentity) return AggregationTemporality.DELTA;
+    // OTel spec table for OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta / lowmemory:
+    // UpDownCounters stay CUMULATIVE (and service.instance.id is preserved on metric resources).
     switch (instrumentType) {
       case InstrumentType.COUNTER:
       case InstrumentType.OBSERVABLE_COUNTER:
       case InstrumentType.HISTOGRAM:
         return AggregationTemporality.DELTA;
+      case InstrumentType.OBSERVABLE_GAUGE:
+      case InstrumentType.GAUGE:
+        return this.preference === "delta" ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
       default:
         return AggregationTemporality.CUMULATIVE;
     }
@@ -737,11 +763,23 @@ function buildOtlpMetricReader(
     const protocol = options?.protocol ?? req.config.protocol.metrics;
     const json = protocol === "http/json";
     const resolved = resolveExporterSettings("metrics", options, env, inheritEnv);
+    const preference = resolved.temporalityPreference ?? "cumulative";
+    const stripIdentity =
+      options?.stripIsolateIdentity !== undefined
+        ? options.stripIsolateIdentity
+        : options?.temporalityPreference === "delta";
+    if (stripIdentity && preference !== "delta") {
+      throw new O11yError(
+        "INVALID_OPTION",
+        `o11y: stripIsolateIdentity requires delta temporality (got ${JSON.stringify(preference)})`,
+      );
+    }
     const inner = new FetchOtlpMetricExporter(
       resolved,
       json ? JSON_TYPE : PROTOBUF,
       json ? OtlpJsonMetricsSerializer : OtlpProtobufMetricsSerializer,
-      resolved.temporalityPreference ?? "cumulative",
+      preference,
+      stripIdentity,
       (err) => recordFailure("metrics", name, err),
       !inheritEnv,
     );

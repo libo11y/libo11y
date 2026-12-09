@@ -38,22 +38,36 @@ stripping, delta metrics without isolate identity, and Workers dual export.
   the extracted context while preserving unrelated baggage entries.
   `instrument()` invokes a `(request, env, ctx)` classifier once per request
   and passes the resolved boundary down to `instrumentServe`.
-- `@libo11y/core/edge`, `@libo11y/workers`, `@libo11y/effect`: automatic
-  structured-cloneable RPC carrier propagation across Durable Object RPC calls
-  (`traceDurableObjectStub` <-> `traceDurableObjectMethod(s)`) and Cloudflare
-  Workers Service Binding RPC calls (`traceServiceBinding` <->
-  `traceRpcMethod(s)`), stripping the internal carrier envelope before user
-  methods see their arguments so trace context and tenant baggage survive RPC
-  hops without HTTP headers.
+- `@libo11y/core/edge`, `@libo11y/workers`, `@libo11y/effect`: opt-in
+  HMAC-SHA256-authenticated RPC carrier propagation across Durable Object RPC
+  calls (`traceDurableObjectStub` <-> `traceDurableObjectMethod(s)`) and
+  Cloudflare Workers Service Binding RPC calls (`traceServiceBinding` <->
+  `traceRpcMethod(s)`). Both `propagateRpcContext` and `acceptRpcCarrier`
+  default to `false` (leaving RPC arguments byte-identical to `0.9.0`). Roll
+  out callees with `acceptRpcCarrier: true` and a shared `rpcCarrierSecret`
+  from `env` before enabling `propagateRpcContext: true` on callers; unsigned
+  or forged envelopes are ignored with arguments untouched, and non-RPC methods
+  (`fetch`, `connect`, `queue`, `scheduled`, `tail`, `email`, `alarm`, `dup`,
+  `dispose`) never receive an envelope. In `@libo11y/effect`, the carrier is
+  captured inside the stub's `CLIENT` span while preserving dual
+  `Effect`/`Stream` return values.
 - `@libo11y/workers`: `WorkersExporterOptions.temporalityPreference`
   (`"cumulative" | "delta" | "lowmemory"`, beating
   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`),
-  `WorkersExporterOptions.protocol`, and `WorkersExporterOptions.name`. In
-  `"delta"` mode, every instrument (including `UpDownCounter` and
-  `ObservableUpDownCounter`) exports `DELTA` temporality and metric resources
-  omit per-isolate identity (`service.instance.id`, `faas.instance`,
-  `isolate.id`, and `*.isolate.id`) while spans and logs keep
-  `service.instance.id`.
+  `WorkersExporterOptions.stripIsolateIdentity`,
+  `WorkersExporterOptions.protocol`, and `WorkersExporterOptions.name`. Setting
+  `temporalityPreference: "delta"` explicitly (or `stripIsolateIdentity: true`
+  with delta temporality) omits per-isolate identity (`service.instance.id`,
+  `faas.instance`, `isolate.id`, and `*.isolate.id`) from metric resources and
+  exports every instrument (including `UpDownCounter` and
+  `ObservableUpDownCounter`) with `DELTA` temporality while spans and logs keep
+  `service.instance.id`; setting only
+  `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` keeps OpenTelemetry
+  spec-compliant behavior (`service.instance.id` preserved and `UpDownCounter`
+  as `CUMULATIVE`). In isolate-stripped delta mode, `UpDownCounter` suits
+  running totals but drifts for level-style values (a dead isolate's last level
+  stays in the sum) and a lost delta batch skews totals permanently; use
+  `Gauge` for level-style values.
 - `@libo11y/workers`: dual export via `WorkersOptions.additionalExporters`.
   Each additional exporter runs independently with its own endpoint, `fetch`
   binding, headers, compression, timeout, protocol, and metric temporality (for
