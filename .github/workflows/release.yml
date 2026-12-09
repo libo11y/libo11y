@@ -1151,7 +1151,10 @@ jobs:
           # publishes after the @libo11y/* packages it depends on.
           while IFS=$'\t' read -r action pkg file; do
             case "$action" in
-              publish) npm publish --provenance --access public --tag "$dist_tag" "$RUNNER_TEMP/packs/$file" </dev/null ;;
+              # --loglevel verbose prints npm's OIDC token exchange (npm verbose
+              # oidc ...), so a trusted publishing failure names its cause; npm
+              # redacts credentials in its log output.
+              publish) npm publish --loglevel verbose --provenance --access public --tag "$dist_tag" "$RUNNER_TEMP/packs/$file" </dev/null ;;
               present) echo "$pkg is already on the registry at this version; skipping it" ;;
               new) echo "$pkg is not on npm yet; skipping it" ;;
             esac
