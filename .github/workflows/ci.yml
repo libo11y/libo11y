@@ -14,9 +14,16 @@ concurrency:
   # Superseded pull request runs are canceled; pushes to main always finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Jobs run on Blacksmith runners: CI_RUNNER_LINUX (default
+# blacksmith-4vcpu-ubuntu-2404) and CI_RUNNER_MACOS (default
+# blacksmith-6vcpu-macos-latest). Set those repository variables to
+# ubuntu-latest and macos-latest to move every job back to GitHub-hosted
+# runners. release.yml stays on GitHub-hosted runners, because npm trusted
+# publishing and provenance need them.
+
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -37,7 +44,7 @@ jobs:
           working-directory: ${{ matrix.module }}
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -64,7 +71,7 @@ jobs:
       - run: make vet test tidy-check GO_TEST_P=4
 
   spec:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -80,9 +87,9 @@ jobs:
   # The ops pack: generator drift, the metric catalog from the gateway built
   # from this checkout, query lint, promtool checks and unit tests of the
   # alert rules, the promtool installer's own tests, the ops release check's
-  # own tests, and kustomize through kubectl, which ubuntu-latest ships.
+  # own tests, and kustomize through kubectl, which the Ubuntu runner image ships.
   ops:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -108,10 +115,10 @@ jobs:
   # a collector in Docker Compose (ops/test/compose.yaml), behind the gateway
   # built from this checkout. Every panel query runs through Grafana's query
   # API, Prometheus loads every rule, and headless Chrome (which
-  # ubuntu-latest ships) checks the session explorer's data link and Loki
+  # the Ubuntu runner image ships) checks the session explorer's data link and Loki
   # variable. The containers' logs are uploaded when it fails.
   ops-integration:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -134,7 +141,7 @@ jobs:
           if-no-files-found: ignore
 
   ts:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -163,7 +170,7 @@ jobs:
   # the TypeScript OTLP sink, under Node and Bun, and session replay recorded
   # in Chromium, read back through the read API and erased.
   rum-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -203,7 +210,7 @@ jobs:
   # serves /healthz from a read-only root filesystem. The release workflow
   # builds both platforms from the same Dockerfile.
   o11yrum-image:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -216,7 +223,7 @@ jobs:
   # version, fits the size budget, runs as a numeric non-root user and serves
   # /healthz and /readyz in read-only HTTP mode on a read-only root filesystem.
   o11ymcp-image:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -229,7 +236,7 @@ jobs:
   # with real React Native JavaScript, Metro exports for iOS and Android with
   # Hermes bytecode, and the Metro bundle budget.
   ts-react-native:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -255,7 +262,7 @@ jobs:
   # Libo11yNative), a Release build for the iOS simulator, and a simulator
   # run that checks the app found the module and sent app_load.
   ts-react-native-ios:
-    runs-on: macos-latest
+    runs-on: ${{ vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -278,7 +285,7 @@ jobs:
   # @libo11y/webext in headless Chromium, @libo11y/rum and its adapters in
   # headless Chromium, Firefox and WebKit.
   ts-browser:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -315,7 +322,7 @@ jobs:
 
   # The Rust workspace: fmt, clippy, tests and docs on the pinned toolchain.
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -336,7 +343,7 @@ jobs:
   # The workspace must build on its minimum supported Rust version
   # (rust-version in rust/Cargo.toml).
   rust-msrv:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -354,12 +361,12 @@ jobs:
   # The Zig package on Linux and macOS. The process metrics a later step
   # adds read different system interfaces on each.
   zig:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -373,12 +380,12 @@ jobs:
   # The C11 library (c/) on Linux and macOS: static/shared build, C11 test
   # suites, conformance vectors, wire tests, CLI check, and host C link check.
   c:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -392,7 +399,7 @@ jobs:
   # PostgreSQL 17 service container. Kept separate from the default `zig` job
   # so CI proves the default build works without enabling optional lazy deps.
   zig-integrations:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 25
     services:
       postgres:
@@ -422,12 +429,12 @@ jobs:
 
   # The Python package on Linux and macOS across Python 3.12, 3.13 and 3.14.
   python:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
         python: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
@@ -442,7 +449,7 @@ jobs:
 
   # Python DB-API integration against a live PostgreSQL 17 service container.
   python-integrations:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     services:
       postgres:
@@ -474,12 +481,12 @@ jobs:
 
   # The Ruby gem on Linux and macOS (Ruby 3.3 and 3.4).
   ruby:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
         ruby: ["3.3", "3.4"]
     steps:
       - uses: actions/checkout@v7
@@ -494,12 +501,12 @@ jobs:
 
   # The .NET solution on Linux and macOS (.NET 10).
   dotnet:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -511,12 +518,12 @@ jobs:
 
   # The Java Maven reactor on Linux and macOS (JDK 21, Spring Boot 4.2, Micrometer).
   java:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [linux, macos]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -530,7 +537,7 @@ jobs:
       - run: make java-check java-central-publish-test
 
   vuln:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -552,7 +559,7 @@ jobs:
       - run: make vuln
 
   release-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
