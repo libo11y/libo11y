@@ -174,7 +174,7 @@ Sources are in `swift/Sources/`, tests in `swift/Tests/` and examples in `swift/
 
 ### Setup and handle
 
-`Libo11y.setup(_:)` builds the pipeline, runs the startup canary and then makes the handle the process default. A second call throws `alreadySetup`. `Libo11y.make(_:)` builds a handle without a process default or a canary. Both throw `Libo11yError`, whose cases match Go's errors and messages. Both return a `Telemetry`, a `Sendable` final class. Calls on the hot path never throw and never trap.
+`Libo11y.setup(_:)` builds the pipeline, runs the startup canary and then makes the handle the process default. A second call throws `alreadySetup`. `Libo11y.make(_:)` builds a handle without a process default or a canary. Both throw `Libo11yError`, whose cases match Go's errors and messages. Both return a `Telemetry`, a `Sendable` final class. The other types nest in it, such as `Telemetry.Span`, because `Swift.Span` and `OpenTelemetryApi` have the same names. The type `Libo11y` hides the module of that name, so it has aliases for the types that other modules also have. Calls on the hot path never throw and never trap. An application that must run without telemetry goes on with `Telemetry.inert` when setup throws. That handle only writes logs to the console.
 
 State is guarded by one internal lock type, which wraps `OSAllocatedUnfairLock` on Apple platforms and a pthread mutex on Linux. Swift's own `Mutex` needs iOS 18, and Thread Sanitizer does not understand it on Linux.
 
@@ -215,7 +215,7 @@ libo11y implements the four standard samplers and the parent-based form, span li
 
 ### Logs
 
-The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then each leg classifies the record once, so `hash` mode never hashes a token again. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. swift-log drops a record below the logger's own level before any handler sees it, so events and audit records use `telemetry.event`, which has no such gate.
+The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then the policy classifies the record once for all legs, so `hash` mode never hashes a token again and a violation counts once. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. A logger asks its handler for the level at every call, so inside `telemetry.withForcedLogs` every level passes. `telemetry.event` has no level gate at all.
 
 The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.12, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled.
 
