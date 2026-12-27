@@ -19,14 +19,15 @@ everything is correlated and exported over OTLP.
 
 libo11y also has a second product, libo11y RUM, for real user monitoring of
 browsers, Manifest V3 extensions and React Native apps.
-[The RUM section](#libo11y-rum) lists its parts.
+[The RUM section](#libo11y-rum) lists its parts. Coding agents can use
+libo11y through [an MCP server and skills](#coding-agents).
 
 ## Languages
 
 | Language | Status | Location |
 |----------|--------|----------|
-| Go | Implemented | [`go/`](go/) |
-| TypeScript | Implemented for Bun, Node, browsers and Manifest V3 extensions. The browser packages first ship in `ts/v0.2.1`, browser RUM in `ts/v0.3.0`, and session replay and the React Native preview in `ts/v0.4.0`. Cloudflare Workers (`@libo11y/workers`) and the Effect 4 bridge (`@libo11y/effect`) in `ts/v0.8.0` | [`ts/`](ts/) |
+| Go | Implemented for Go 1.26+ (`go/v0.6.0`) | [`go/`](go/) |
+| TypeScript | Implemented for Bun, Node, browsers, Manifest V3 extensions and Cloudflare Workers, with a bridge for Effect 4 and a React Native preview (`ts/v0.10.0`) | [`ts/`](ts/) |
 | Zig | Implemented for Zig 0.17.1 (`zig/v0.2.0`) | [`zig/`](zig/) |
 | Python | Implemented for Python 3.12, 3.13, and 3.14 (`python/v0.1.0`) | [`python/`](python/) |
 | C | Implemented for C11 (`c/v0.2.0`, pure C11 ABI backed by `zig/`) | [`c/`](c/) |
@@ -34,6 +35,7 @@ browsers, Manifest V3 extensions and React Native apps.
 | Ruby | Implemented for Ruby 3.3 and 3.4 (`ruby/v0.3.0`) | [`ruby/`](ruby/) |
 | .NET | Implemented for .NET 10 (C#, `dotnet/v0.1.0`) | [`dotnet/`](dotnet/) |
 | Java | Implemented for Java 21+ (`java/v0.2.0`, OpenTelemetry, Micrometer, Spring Boot 4) | [`java/`](java/) |
+| Swift | In development for Swift 6.2.4+ on Apple platforms and Linux. Not released, and it does not export telemetry yet ([status](#swift)) | [`swift/`](swift/) |
 
 ## Design principles
 
@@ -138,7 +140,7 @@ telemetry.consent.grant();
 token for it. `@libo11y/rum`, its adapters, `@libo11y/rum-replay`, and
 `@libo11y/sourcemaps` install directly from npm (and are also attached as
 tarballs to the
-[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0)).
+[`ts/v0.10.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.10.0)).
 The gateway installs with `go install` or as the
 `ghcr.io/libo11y/o11yrum-gateway` image, as
 [Installation (Go)](#installation-go) shows. Every RUM group in the
@@ -159,14 +161,15 @@ validation tables the runtime and test harness share. See [`docs/SPEC.md`](docs/
 specification and [`docs/taxonomy/`](docs/taxonomy/) for the generated
 attribute tables.
 
-The registry generates Go, TypeScript, Rust, Zig, Python, C, Ruby, .NET, and Java outputs:
+The registry generates Go, TypeScript, Rust, Zig, Python, C, Ruby, .NET, Java, and Swift outputs:
 `go/spec` and `go/internal/spectables`, `@libo11y/spec` in
 [`ts/packages/spec`](ts/packages/spec), `rust/libo11y-spec/src/generated`,
 `zig/src/spec/generated`, `python/src/libo11y/spec/_generated`,
 [`c/include/o11y/spec.h`](c/include/o11y/spec.h),
 `ruby/lib/libo11y/spec/generated`,
-`dotnet/src/Libo11y.Spec/Generated`, and
-`java/libo11y-spec/src/main/java/ing/o11y/libo11y/spec/generated`.
+`dotnet/src/Libo11y.Spec/Generated`,
+`java/libo11y-spec/src/main/java/ing/o11y/libo11y/spec/generated`, and
+`swift/Sources/Libo11ySpec/Generated`.
 Spec 1.1.0 adds the conventions for libo11y RUM, the real-user-monitoring
 product, which [`docs/RUM.md`](docs/RUM.md) describes.
 
@@ -177,7 +180,34 @@ contract, [`docs/SPEC.md`](docs/SPEC.md) for the telemetry specification,
 [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) for naming, versioning, and
 configuration conventions, [`docs/PARITY.md`](docs/PARITY.md) for the
 feature-parity matrix across implementations, and [`docs/RUM.md`](docs/RUM.md)
-for libo11y RUM.
+for libo11y RUM. The site, [o11y.ing](https://o11y.ing), lists every release
+in its [changes feed](https://o11y.ing/changes/).
+
+## Coding agents
+
+`libo11y-mcp` is a Model Context Protocol server that holds the
+specification registry and this repository's documentation. A hosted,
+read-only copy answers specification and documentation lookups at
+`https://mcp.o11y.ing` over streamable HTTP, without authentication. The
+local server runs over stdio. It also diagnoses a project, validates an
+application registry or a RUM gateway configuration, and symbolicates
+stacks. Run it with npm, or install it with Go:
+
+```sh
+npx -y @libo11y/mcp@0.3.0
+go install github.com/libo11y/libo11y/go/o11ymcp/cmd/libo11y-mcp@v0.3.0
+```
+
+The Claude Code plugin in [`agents/`](agents/README.md) adds the local
+server and two skills, one for using libo11y and one for contributing to it:
+
+```sh
+claude plugin marketplace add libo11y/libo11y
+claude plugin install libo11y@libo11y
+```
+
+Agents without MCP can read [`llms.txt`](https://o11y.ing/llms.txt).
+[`go/o11ymcp/README.md`](go/o11ymcp/README.md) covers the server's modes.
 
 ## Installation (Go)
 
@@ -218,7 +248,7 @@ Grafana, provision them, or install the whole pack with kustomize from the
 
 The latest Go release, `go/v0.6.0`, implements spec 1.4.0 and stamps that
 version's schema URL on every resource; `go/o11yrum/v0.9.1` and the
-TypeScript `ts/v0.9.0` release implement spec 1.5.0 (`spec/v1.5.0`).
+TypeScript `ts/v0.10.0` release implement spec 1.5.0 (`spec/v1.5.0`).
 
 ## Quick start (Go)
 
@@ -322,9 +352,9 @@ that first ship in `ts/v0.6.0` (`ts/v0.5.0` was never published).
 `@libo11y/workers`, for Cloudflare Workers and Durable Objects on workerd,
 and `@libo11y/effect`, which reports Effect 4 programs through any of the
 platform packages, first ship in `ts/v0.8.0`.
-All seventeen packages are published on npm at `0.9.0` and also attached as
+All seventeen packages are published on npm at `0.10.0` and also attached as
 tarballs to the
-[`ts/v0.9.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.9.0).
+[`ts/v0.10.0` GitHub Release](https://github.com/libo11y/libo11y/releases/tag/ts/v0.10.0).
 
 ## Quick start (TypeScript)
 
@@ -743,6 +773,25 @@ opt-in. The starter attaches to Boot's `OpenTelemetry` bean and installs no
 process globals. See [`java/README.md`](java/README.md) for the full Java
 documentation.
 
+## Swift
+
+The Swift package is in development and has no release. `Package.swift` is at
+the repository root, because SwiftPM reads a manifest only there, and the
+sources are in [`swift/`](swift/). It needs Swift 6.2.4 or later. The core
+targets iOS 16, macOS 13 and Linux, and implements spec 1.5.0.
+
+`main` has setup, context propagation, traces, logs through swift-log, the
+sensitivity policy and the application registry reader. It does not export
+yet, so `Libo11y.setup` sends nothing to a collector. OTLP export, metrics,
+the test recorder, HTTP instrumentation, the OpenTelemetry and Swift server
+bridges, and RUM for iOS and iPadOS are planned before `swift/v0.1.0`. The
+products for the unfinished parts are already in `Package.swift` as
+placeholders.
+
+[The Swift design](docs/design/2026-12-26-libo11y-swift-design.md) lists the
+milestones, and [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md#swift-toolchain)
+covers building and testing the package.
+
 ## Versioning
 
 Each language library versions and releases independently with path-prefixed
@@ -826,6 +875,24 @@ smoke build against the registry, and creates a GitHub Release titled
 [`rust/CHANGELOG.md`](rust/CHANGELOG.md). `make release-check` (and
 `make rust-release-check`) validates lockstep versions, crates.io metadata,
 and package contents before tagging.
+
+The Ruby gem releases from a `ruby/vX.Y.Z` tag, starting at `ruby/v0.1.0`,
+to RubyGems.org through trusted publishing. The .NET packages release from a
+`dotnet/vX.Y.Z` tag, starting at `dotnet/v0.1.0`, to nuget.org through
+trusted publishing. The Java artifacts release from a `java/vX.Y.Z` tag,
+starting at `java/v0.1.0`, to Maven Central. Each release also attaches its
+packages and `SHA256SUMS` to a GitHub Release. The changes are listed in
+[`ruby/CHANGELOG.md`](ruby/CHANGELOG.md),
+[`dotnet/CHANGELOG.md`](dotnet/CHANGELOG.md) and
+[`java/CHANGELOG.md`](java/CHANGELOG.md). `make ruby-release-check`,
+`make dotnet-release-check` and `make java-release-check` each build the
+packages and run a consumer against them.
+
+The MCP server releases from a `go/o11ymcp/vX.Y.Z` tag on its own version
+line. Each release publishes the Go module, `@libo11y/mcp` and its platform
+packages on npm, the `ghcr.io/libo11y/libo11y-mcp` image, and prebuilt
+binaries on the GitHub Release.
+[`go/o11ymcp/CHANGELOG.md`](go/o11ymcp/CHANGELOG.md) lists the changes.
 
 The RUM ops pack releases from an `ops/vX.Y.Z` tag, starting at
 `ops/v0.1.0`, and records its changes in [`ops/CHANGELOG.md`](ops/CHANGELOG.md).
@@ -6958,13 +7025,15 @@ item is never renamed or removed without a major version bump.
   `make schema-published` fails unless the schema URL serves the generated
   file byte for byte, and it must pass before the tag is created.
 
-Status: spec 1.5.0 is not released yet. Spec 1.4.0 is released: its schema
-file is served at its schema URL, and the commit is tagged `spec/v1.4.0`. Spec
+Status: spec 1.5.0 is released: its schema file is served at its schema URL,
+and the commit is tagged `spec/v1.5.0`. Spec 1.4.0 is tagged `spec/v1.4.0`, spec
 1.3.0 is tagged `spec/v1.3.0`, spec 1.2.0 is tagged `spec/v1.2.0`, spec 1.1.0
 is tagged `spec/v1.1.0`, and spec 1.0.0 is tagged `spec/v1.0.0` together with
-`go/v0.1.0`. The Go modules implement spec 1.4.0 from `go/v0.6.0`. The
-TypeScript packages implement spec 1.4.0 from `ts/v0.7.0` and spec 1.3.0
-from `ts/v0.3.0` to `ts/v0.6.0`, and `ts/v0.2.1` implements spec 1.2.0.
+`go/v0.1.0`. The Go modules implement spec 1.4.0 from `go/v0.6.0`, and the RUM
+gateway implements spec 1.5.0 from `go/o11yrum/v0.9.0`. The TypeScript packages
+implement spec 1.5.0 from `ts/v0.9.0`, spec 1.4.0 in `ts/v0.7.0` and
+`ts/v0.8.0`, and spec 1.3.0 from `ts/v0.3.0` to `ts/v0.6.0`, and `ts/v0.2.1`
+implements spec 1.2.0.
 
 ## 8. Enforcement layers
 
@@ -11813,7 +11882,7 @@ Set `LIBO11Y_MCP_BINARY=/path/to/libo11y-mcp` to override the resolved binary pa
 `@libo11y/mcp` and its platform packages version independently of the lockstep `@libo11y/*` TypeScript libraries. They release together with `go/o11ymcp` from `go/o11ymcp/vX.Y.Z` tags, with tarballs also attached to each GitHub Release. You can also install directly with Go:
 
 ```sh
-go install github.com/libo11y/libo11y/go/o11ymcp/cmd/libo11y-mcp@v0.1.0
+go install github.com/libo11y/libo11y/go/o11ymcp/cmd/libo11y-mcp@v0.3.0
 ```
 
 ---
