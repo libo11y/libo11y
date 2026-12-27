@@ -4,7 +4,8 @@ import Testing
 
 @testable import Libo11y
 
-/// Keeps each export waiting until the test completes it.
+/// Keeps each export waiting until the test completes it. A test completes every one, because an export that
+/// never ends keeps its processor.
 private final class ManualExporter: TelemetryExporter {
   private struct State {
     var batches: [[Int]] = []
@@ -61,6 +62,7 @@ private func eventually(_ condition: () -> Bool) async throws {
     try await exporter.complete()
     try await exporter.complete()
     try await eventually { exporter.batches == [[1, 2], [3, 4], [5, 6]] }
+    try await exporter.complete()
   }
 
   @Test func exportsAfterTheDelay() async throws {
@@ -68,6 +70,7 @@ private func eventually(_ condition: () -> Bool) async throws {
     let processor = processor(exporter, delay: .milliseconds(20))
     processor.add(1, try #require(token))
     try await eventually { exporter.batches == [[1]] }
+    try await exporter.complete()
   }
 
   @Test func aFlushCoversWhatCameBeforeIt() async throws {
