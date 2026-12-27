@@ -67,8 +67,11 @@ modules.
   `kinfo_proc`), so `@libo11y/rum-react-native`'s `app_load` starts when
   the process did, unless iOS prewarmed the process. The context history
   records the start of every process, prewarmed or not.
-- It subscribes to MetricKit and keeps each crash and hang report on disk
-  while RUM records under consent, at most 32 and none older than 7 days,
+- It leaves MetricKit alone until RUM records under consent in the current
+  launch, so nothing is written while consent is pending, even when an
+  earlier launch had it. From then on it subscribes to MetricKit, reads the
+  reports MetricKit delivered earlier, and keeps each crash and hang report
+  on disk while RUM records under consent, at most 32 and none older than 7 days,
   until `@libo11y/rum-react-native`'s `errors()` turns it into a record.
   It keeps a report only when the report names its process (iOS 17 and
   later) and that process wrote context by the time the report's payload
@@ -79,7 +82,7 @@ modules.
   two identical hangs, are kept apart by where they are in MetricKit's
   payloads.
 - A report keeps only the stack of the thread MetricKit attributes it to.
-  MetricKit's earlier payloads are read off the module's creating thread,
+  MetricKit's earlier payloads are read on the store's own queue,
   and JavaScript reads the reports and the history through async
   functions, at most 512 KiB of reports at a time, so the JavaScript
   thread never waits on the disk.

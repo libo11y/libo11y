@@ -270,8 +270,8 @@
       "path": "docs/CONVENTIONS.md",
       "title": "libo11y conventions",
       "category": "docs",
-      "sha256": "5a94dac64b43e875c0da5506ad1aaacf241b443450e53fc7605519fca4216e53",
-      "bytes": 61101
+      "sha256": "16042cb255e725ae7e037bd37f8ae45fe406eb8051c5ab2587975d34e258d537",
+      "bytes": 61200
     },
     {
       "path": "docs/DESIGN.md",
@@ -291,8 +291,8 @@
       "path": "docs/RUM.md",
       "title": "libo11y RUM",
       "category": "docs",
-      "sha256": "6e6b3e7750a28cb2d6333ed02dd7e794a9130336c419b5f386747678eca65aaf",
-      "bytes": 55820
+      "sha256": "847538b11e5cd928f6301e3e5834cdb8e58e4d5d73f113ff1073a3b46f5d630a",
+      "bytes": 55963
     },
     {
       "path": "docs/SPEC.md",
@@ -459,8 +459,8 @@
       "path": "ts/packages/react-native/README.md",
       "title": "@libo11y/react-native",
       "category": "readme",
-      "sha256": "3b0b5b3a615e215b286f7b6a4cb27219d11a0ea326a46dfb22e15a3111f84113",
-      "bytes": 5327
+      "sha256": "41b27f4f777008dcfcce0e203a231b753c7756d64bb97d9b1f87088af4fa3c59",
+      "bytes": 5551
     },
     {
       "path": "ts/packages/rum-connect/README.md",

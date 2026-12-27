@@ -2,13 +2,22 @@ import CryptoKit
 import Foundation
 import MetricKit
 
+/// What the store needs of MetricKit, so a test can stand in for it.
+protocol Libo11yDiagnosticsSource: AnyObject {
+  func add(_ subscriber: MXMetricManagerSubscriber)
+  var pastDiagnosticPayloads: [MXDiagnosticPayload] { get }
+}
+
+extension MXMetricManager: Libo11yDiagnosticsSource {}
+
 /// Keeps MetricKit's crash and hang reports, and the history of what JavaScript said was current,
 /// under Application Support/libo11y:
 ///
 /// - `recording`: present while RUM records under consent, holding when recording was switched on
 ///   (epoch milliseconds). Without it, reports are dropped as they arrive, and so is a report whose
-///   payload ended before that time. A report is kept only when it names its process (iOS 17 and
-///   later) and `context.json` holds an entry that process wrote at or before the payload began,
+///   payload ended before that time. Every launch switches recording on again, and until it does the
+///   store does not subscribe to MetricKit, read its earlier payloads or write anything. A report
+///   is kept only when it names its process (iOS 17 and later) and `context.json` holds an entry that process wrote at or before the payload began,
 ///   which it does only while RUM records under consent; any other report is dropped, because
 ///   nothing shows its process had consent for the whole window it may have happened in. Switching it off also deletes the reports, the history and the tombstones.
 /// - `acknowledged.json`: the IDs of the reports JavaScript acknowledged in the last 8 days, so a
@@ -25,7 +34,7 @@ import MetricKit
 ///
 /// Every file operation runs on one serial queue, and none of them on the JavaScript thread.
 final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
-  static let shared = Libo11yDiagnostics()
+  static let shared = Libo11yDiagnostics(source: MXMetricManager.shared)
 
   private static let maxReports = 32
   private static let maxHistory = 64
@@ -39,8 +48,12 @@ final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
   /// At most this many bytes of reports go to JavaScript in one call; the rest wait for the next.
   private static let maxBatchBytes = 512 * 1024
 
+  private let source: Libo11yDiagnosticsSource
   private let queue = DispatchQueue(label: "ing.o11y.libo11y.diagnostics")
-  private var started = false
+  private var subscribed = false
+  /// Set by setRecording(true) in this process. The flag on disk outlasts a launch, so on its own it
+  /// does not say that this launch has consent.
+  private var granted = false
   /// Set by setRecording(false): this process keeps nothing more, even when deleting the flag
   /// failed. A later setRecording(true) clears it.
   private var off = false
@@ -60,19 +73,26 @@ final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
   /// keeps nothing, reads nothing back, and cannot be switched on before the cleanup succeeds.
   private var cleanupFile: URL? { root?.appendingPathComponent("cleanup-pending", isDirectory: false) }
 
-  /// Subscribes to MetricKit once per process and keeps the reports it delivered before this.
-  func start() {
-    let first: Bool = queue.sync {
-      if started { return false }
-      started = true
-      return true
-    }
-    guard first else { return }
-    MXMetricManager.shared.add(self)
-    // Reading the payloads MetricKit delivered earlier parses them, so it runs on the queue, not on
-    // the thread that creates the module.
+  init(source: Libo11yDiagnosticsSource) {
+    self.source = source
+    super.init()
+  }
+
+  /// Waits for the work queued so far. For tests.
+  func settle() {
+    queue.sync {}
+  }
+
+  /// Subscribes to MetricKit once per process and keeps the reports it delivered before this. Runs on
+  /// the queue, when recording is switched on: until then nothing shows that this launch has consent,
+  /// and the flag an earlier launch left must not make it write.
+  private func subscribeOnQueue() {
+    guard !subscribed else { return }
+    subscribed = true
+    source.add(self)
+    // Reading the earlier payloads parses them, so it does not hold up the caller.
     queue.async { [self] in
-      storeOnQueue(MXMetricManager.shared.pastDiagnosticPayloads)
+      storeOnQueue(source.pastDiagnosticPayloads)
     }
   }
 
@@ -95,6 +115,7 @@ final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
         // Recording that a failed delete left behind is not this consent's: finish deleting first.
         if off || cleanupPending() || flagInvalid() { try cleanUp() }
         off = false
+        granted = true
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         // Telemetry that waits on this device is not for a restored backup of it.
         var dir = root
@@ -105,8 +126,10 @@ final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
           let since = String(Date().timeIntervalSince1970 * 1000)
           fm.createFile(atPath: flag.path, contents: since.data(using: .utf8))
         }
+        subscribeOnQueue()
       } else {
         off = true
+        granted = false
         consentSince = nil
         try cleanUp()
       }
@@ -235,9 +258,10 @@ final class Libo11yDiagnostics: NSObject, MXMetricManagerSubscriber {
     recordingSince() != nil
   }
 
-  /// When recording was switched on, epoch milliseconds; nil when it is off.
+  /// When recording was switched on, epoch milliseconds; nil when it is off or this launch has not
+  /// switched it on.
   private func recordingSince() -> Double? {
-    guard !off, !cleanupPending() else { return nil }
+    guard granted, !off, !cleanupPending() else { return nil }
     return flagSince()
   }
 

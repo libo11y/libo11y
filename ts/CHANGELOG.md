@@ -11,6 +11,15 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `@libo11y/react-native`: on iOS the native module no longer writes a crash
+  or hang report to the device while consent is pending. It subscribed to
+  MetricKit as soon as it was created, and an earlier launch that had consent
+  was enough for it to keep a report. It now waits until RUM records under
+  consent in the current launch, then reads the reports MetricKit already
+  delivered. No report was sent before consent.
+
 ## [0.10.0] - 2026-12-08
 
 Adds experimental baggage attributes, public-edge baggage stripping, W3C context over JS RPC, spec-compliant Workers metric temporality, and multiple Workers exporters.

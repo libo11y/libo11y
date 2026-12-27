@@ -471,7 +471,9 @@ in-memory per-context fallback if a storage operation fails).
 On iOS, `@libo11y/react-native` ships an Expo module, `Libo11yNative`,
 which keeps the crash and hang reports MetricKit delivers on the next
 launch. `@libo11y/rum-react-native`'s `errors()` turns each into an
-`o11y.rum.error` record (spec 1.4.0):
+`o11y.rum.error` record (spec 1.4.0). The module subscribes to MetricKit
+only once RUM records under consent in the current launch, so it writes no
+report while consent is pending:
 
 - the source is `crash` or `hang`;
 - `exception.type` is the Objective-C or Swift exception name, else the

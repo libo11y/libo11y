@@ -1,8 +1,8 @@
 import ExpoModulesCore
 
 /// The libo11y native module, ABI 1: the process start time from the kernel, and the crash and hang
-/// reports MetricKit delivers, kept on disk until JavaScript acknowledges them. The JavaScript side is
-/// src/native.ts in @libo11y/react-native, which finds the module through
+/// reports MetricKit delivers, kept on disk until JavaScript acknowledges them. MetricKit is left
+/// alone until setRecording(true). The JavaScript side is src/native.ts in @libo11y/react-native, which finds the module through
 /// globalThis.expo.modules.Libo11yNative and works without it.
 ///
 /// setRecording, recordContext and the two reads, contextHistory and pendingDiagnostics, are async
@@ -12,10 +12,6 @@ import ExpoModulesCore
 public final class Libo11yNativeModule: Module {
   public func definition() -> ModuleDefinition {
     Name("Libo11yNative")
-
-    OnCreate {
-      Libo11yDiagnostics.shared.start()
-    }
 
     Function("abi") { () -> Int in
       return 1
