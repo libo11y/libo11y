@@ -41,31 +41,36 @@ struct SpanLimits: Sendable, Equatable {
   var attributesPerLink = 128
 
   init(_ variables: [String: String] = [:]) {
-    /// The first variable that is set decides. A negative number means no limit, and text that is not a
-    /// number has no effect.
-    func read(_ names: String..., into limit: inout Int) {
-      guard let text = names.lazy.compactMap({ variables[$0] }).first, let value = Int(trimmed(text)) else { return }
-      limit = value < 0 ? .max : value
-    }
-    read(
+    variables.readLimit(
       "OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", into: &attributeValueLength)
-    read("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "OTEL_ATTRIBUTE_COUNT_LIMIT", into: &attributeCount)
-    read("OTEL_SPAN_EVENT_COUNT_LIMIT", into: &eventCount)
-    read("OTEL_SPAN_LINK_COUNT_LIMIT", into: &linkCount)
-    read("OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT", into: &attributesPerEvent)
-    read("OTEL_LINK_ATTRIBUTE_COUNT_LIMIT", into: &attributesPerLink)
+    variables.readLimit("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "OTEL_ATTRIBUTE_COUNT_LIMIT", into: &attributeCount)
+    variables.readLimit("OTEL_SPAN_EVENT_COUNT_LIMIT", into: &eventCount)
+    variables.readLimit("OTEL_SPAN_LINK_COUNT_LIMIT", into: &linkCount)
+    variables.readLimit("OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT", into: &attributesPerEvent)
+    variables.readLimit("OTEL_LINK_ATTRIBUTE_COUNT_LIMIT", into: &attributesPerLink)
+  }
+}
+
+extension Dictionary where Key == String, Value == String {
+  /// Reads a limit from the first of these variables that is set. A negative number means no limit, and text
+  /// that is not a number has no effect.
+  func readLimit(_ names: String..., into limit: inout Int) {
+    guard let text = names.lazy.compactMap({ self[$0] }).first, let value = Int(trimmed(text)) else { return }
+    limit = value < 0 ? .max : value
   }
 }
 
 extension AttributeValue {
-  /// The value with each text in it cut to `length` characters of Unicode.
+  /// The value with each text in it cut to `length` characters of Unicode, and bytes to `length` bytes.
   func truncated(to length: Int) -> AttributeValue {
     guard length < .max else { return self }
     switch self {
     case .string(let text):
       guard text.utf8.count > length else { return self }
       return .string(String(String.UnicodeScalarView(text.unicodeScalars.prefix(length))))
+    case .bytes(let bytes): return .bytes(Array(bytes.prefix(length)))
     case .array(let elements): return .array(elements.map { $0.truncated(to: length) })
+    case .map(let members): return .map(members.mapValues { $0.truncated(to: length) })
     default: return self
     }
   }

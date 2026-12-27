@@ -2,7 +2,8 @@ extension Telemetry {
   /// What a request to another service carries: the active span and the baggage.
   public var propagation: Propagation {
     let context = currentContext
-    return Propagation(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())
+    return Propagation(
+      spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage(), token: context?.token)
   }
 
   /// The baggage of the work that is running now.
@@ -34,25 +35,44 @@ extension Telemetry {
     try await carrier.withStorage(storage { $0.baggage = baggage }, body)
   }
 
-  /// Returns `body` with the current span and baggage bound to it.
+  /// Returns `body` with the current span and baggage of this handle bound to it.
   ///
   /// A `Task` takes them along by itself. A dispatch queue, a thread and a completion handler do not:
   ///
   /// ```swift
   /// queue.async(execute: telemetry.wrap { save(order) })
   /// ```
-  public func wrap<each Argument, Result>(
-    _ body: @escaping @Sendable (repeat each Argument) -> Result
-  ) -> @Sendable (repeat each Argument) -> Result {
-    let (carrier, storage) = (carrier, carrier.storage)
+  public func wrap<each Argument, Output>(
+    _ body: @escaping @Sendable (repeat each Argument) -> Output
+  ) -> @Sendable (repeat each Argument) -> Output {
+    let (carrier, id, context) = (carrier, id, carrier.storage[id])
     return { (argument: repeat each Argument) in
-      carrier.withStorage(storage) { body(repeat each argument) }
+      carrier.withStorage(carrier.storage.with(context, for: id)) { body(repeat each argument) }
+    }
+  }
+
+  // One function with a typed `throws` would do, but Swift 6.2 crashes on a call to it.
+  /// Returns a closure that throws what `body` throws, and otherwise does the same.
+  public func wrap<each Argument, Output>(
+    _ body: @escaping @Sendable (repeat each Argument) throws -> Output
+  ) -> @Sendable (repeat each Argument) throws -> Output {
+    let (carrier, id, context) = (carrier, id, carrier.storage[id])
+    return { (argument: repeat each Argument) in
+      try carrier.withStorage(carrier.storage.with(context, for: id)) { try body(repeat each argument) }
     }
   }
 
   /// Calls `set` with the name and the value of each header that continues this work in another service.
+  /// While nothing may be recorded there is none.
   public func inject(_ set: (_ field: String, _ value: String) -> Void) {
-    propagators.inject(propagation, set: set)
+    let context = currentContext
+    guard let token = context?.token ?? gate.token else { return }
+    var headers: [(String, String)] = []
+    propagators.inject(.init(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())) {
+      headers.append(($0, $1))
+    }
+    // The propagators can be code of the application, and take a while.
+    for (field, value) in headers where !token.isRetired { set(field, value) }
   }
 
   /// Reads what a request carries. `get` returns every value of a header, whatever the case of its name.
@@ -62,25 +82,27 @@ extension Telemetry {
     return propagation
   }
 
-  var currentContext: Context? { carrier.storage[ObjectIdentifier(self)] }
+  var currentContext: Context? { carrier.storage[id] }
 
   /// The current contexts with a change to this handle's. While the gate is closed, this handle has none.
   func storage(_ change: (inout Context) -> Void) -> ContextStorage {
     var storage = carrier.storage
-    let handle = ObjectIdentifier(self)
-    // A context can only outlive its token's gate as an empty one.
-    guard var context = storage[handle] ?? gate.token.map({ Context(token: $0) }) else {
-      storage[handle] = nil
+    guard var context = storage[id] ?? gate.token.map({ Context(token: $0) }) else {
+      storage[id] = nil
       return storage
     }
     change(&context)
-    storage[handle] = context
+    storage[id] = context
     return storage
   }
 }
 
 extension Context {
   fileprivate mutating func adopt(_ propagation: Telemetry.Propagation) {
+    guard !propagation.provenance.isRetired else {
+      (spanContext, span, baggage) = (nil, nil, .init())
+      return
+    }
     spanContext = propagation.spanContext
     span = nil
     baggage = propagation.baggage

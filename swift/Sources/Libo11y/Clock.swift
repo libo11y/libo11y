@@ -4,8 +4,9 @@ import Foundation
 func nanoseconds(_ date: Date) -> UInt64 {
   // A `Double` cannot hold today's date in nanoseconds, so the second and its fraction go separately.
   let second = date.timeIntervalSince1970.rounded(.down)
-  guard second >= 0, let whole = UInt64(exactly: second), whole < 1 << 33 else { return second > 0 ? .max : 0 }
-  return whole * 1_000_000_000 + UInt64((date.timeIntervalSince1970 - second) * 1e9)
+  // The largest `UInt64` is 18,446,744,073.7 seconds, in the year 2554.
+  guard second >= 0, second < 18_446_744_073 else { return second > 0 ? .max : 0 }
+  return UInt64(second) * 1_000_000_000 + UInt64((date.timeIntervalSince1970 - second) * 1e9)
 }
 
 /// Reads the system's clocks in nanoseconds.

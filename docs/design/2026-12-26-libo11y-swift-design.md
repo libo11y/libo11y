@@ -190,6 +190,7 @@ Opening the gate creates a new recording token. Closing it retires that token.
 - Work that starts while the gate is closed gets no token and never records, even if the gate opens before it ends.
 - A span, record, measurement or request keeps the token it started with. The pipeline checks the token under the lock that commits the work: in an instrument, in a queue, before a file is written and before each send. Work with a retired token is discarded.
 - The task-local context holds a token. If the token is retired, the context reads as empty, so a suspended task cannot pass an old trace, baggage or session into a new grant.
+- A value that the application keeps, such as a `SpanContext`, a `Propagation` or a `Record`, remembers the token it came from. Under a later grant it is no parent, no link and no baggage, and the record takes nothing more. A value read from a header or built by the application has no token and always counts.
 - Closing the gate clears series, observable baselines, exemplars and queues, and cancels sends.
 - On a RUM handle, an observable counter series without a baseline only sets one, and that value is never exported. This covers the first value after a grant, a series that appears late, one that stops and comes back, and a callback that was stuck. The cost is the first value of a new series. An observable up-down counter reports a level, so a RUM handle refuses it like a gauge.
 - A recording made inside an observable callback uses the token the callback started with.
@@ -205,19 +206,19 @@ The exporter variables accept `otlp` and `none`, and any other name fails setup.
 
 ### Context
 
-The active span, baggage, record and force-emit marker live in one task-local value. `withSpan` runs a closure with a span active and keeps the caller's actor isolation, using `nonisolated(nonsending)`. `startSpan` returns a span that is not active, for callback code. There is no call that sets the active span without a closure, because Swift cannot scope one safely across `await`. A task-local value does not follow a `DispatchQueue`, so `telemetry.wrap` returns a closure that carries it into a queue. It is a method of the handle because the handle decides where its context lives.
+The active span, baggage, record and force-emit marker live in one task-local value. `withSpan` runs a closure with a span active and keeps the caller's actor isolation, using `nonisolated(nonsending)`. `startSpan` returns a span that is not active, for callback code. There is no call that sets the active span without a closure, because Swift cannot scope one safely across `await`. A task-local value does not follow a `DispatchQueue`, so `telemetry.wrap` returns a closure that carries it into a queue. It is a method of the handle because the handle decides where its context lives, and it carries the context of that handle only. Any other handle has the context of the caller.
 
 This works the same from `setup`, `make` and the recorder, and no handle depends on a process global.
 
 ### Traces
 
-libo11y implements the four standard samplers and the parent-based form, span limits, events, links, status and exception recording. A batch processor keeps finished spans in a bounded queue and counts what it drops. The policy runs once, before a span enters the queue or reaches an injected processor.
+libo11y implements the four standard samplers and the parent-based form, span limits, events, links, status and exception recording. A batch processor keeps finished spans in a bounded queue and counts what it drops. The policy runs once, before a span enters the queue or reaches an injected processor. A span that ends with an error keeps an error status that the application set, and its own text with it.
 
 ### Logs
 
-The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then the policy classifies the record once for all legs, so `hash` mode never hashes a token again and a violation counts once. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. A logger asks its handler for the level at every call, so inside `telemetry.withForcedLogs` every level passes. `telemetry.event` has no level gate at all.
+The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, never sees a key that libo11y writes and cannot make one, and then the policy classifies the record once for all legs, so `hash` mode never hashes a token again and a violation counts once. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. A logger asks its handler for the level at every call, so inside `telemetry.withForcedLogs` every level passes. `telemetry.event` has no level gate at all.
 
-The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.12, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled.
+The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.12, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled. A closed pipe never stops the program. A pipe that nobody reads holds a thread for at most 100 ms once, and then lines are left out until somebody reads again.
 
 ### Metrics
 
@@ -316,7 +317,7 @@ The `OpenTelemetryApi` bridge supports closure-based context in both directions.
 - **Resource.** The detectors cover the host, process runtime, telemetry SDK and, on Linux, the container ID. Swift packages carry no version control data, so build information comes from an option.
 - **Propagation.** W3C trace context and baggage by default, or the application's own propagators. An egress filter for baggage wraps every propagator and detached carrier capture, with an option to set it. libo11y has its own ordered baggage codec, which the detached carrier vectors require.
 - **Hashing.** SHA-1 and HMAC-SHA256 come from CryptoKit on Apple platforms and from a small implementation in the core on Linux, checked against the shared vectors. swift-crypto would be downloaded by every iOS app.
-- **Records.** A `Record` is a locked reference in the task-local context, so child tasks add to the same wide event.
+- **Records.** A `Record` is a locked reference in the task-local context, so child tasks add to the same wide event. It belongs to the handle and the grant that made it, and `record.emit(as:)` writes it.
 - **Effective configuration.** `telemetry.effectiveConfig` returns the values the canary reports.
 - **Redaction.** `Secret` and `Masked` are value types. A `@Redacted` macro is out of scope for 0.1.0, because it would add swift-syntax to every consumer's build.
 - **Application registry.** `Libo11yRegistry` ports the Zig YAML reader, about 2,700 lines, which follows yaml.v3. M1 compared it with Go on 1.2 million files with random edits. Swift refuses some files that Go accepts or names differently: one with a character YAML does not allow after the point where Go stopped, one that crashes Go's parser, a second byte order mark, `!!binary` data that is not UTF-8 text, and one where aliases or tag prefixes add more than a mebibyte of text. A list of broken rules also ends after a mebibyte, because each message can repeat a long name. An `AppRegistry` can also be declared in code, and the same rules validate it.

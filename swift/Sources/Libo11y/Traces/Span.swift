@@ -31,6 +31,17 @@ extension Telemetry {
       case error(_ description: String = "")
     }
 
+    /// A span that also caused this one, such as the sender of one message in a batch.
+    public struct Link: Sendable, Hashable {
+      public var context: SpanContext
+      public var attributes: [String: AttributeValue]
+
+      public init(to context: SpanContext, attributes: [String: AttributeValue] = [:]) {
+        self.context = context
+        self.attributes = attributes
+      }
+    }
+
     /// What starts a span.
     @nonexhaustive
     public enum Parent: Sendable {
@@ -48,7 +59,15 @@ extension Telemetry {
       var data: SpanData
       let telemetry: Telemetry
       let token: RecordingToken
-      let monotonicStart: UInt64
+      /// nil when the caller gave the start, which this process did not measure.
+      let monotonicStart: UInt64?
+
+      /// The time now. It comes from a clock that nobody sets, so a span keeps its length and its events in
+      /// order when the time of day changes.
+      var now: UInt64 {
+        guard let monotonicStart else { return Clock.now() }
+        return data.startTime &+ (Clock.monotonic() &- monotonicStart)
+      }
 
       mutating func change(_ change: (inout SpanData, SpanLimits) -> Void) {
         change(&data, telemetry.spanLimits)
@@ -64,14 +83,17 @@ extension Telemetry {
       recording = Lock(nil)
     }
 
-    init(_ data: SpanData, _ telemetry: Telemetry, _ token: RecordingToken) {
+    init(_ data: SpanData, _ telemetry: Telemetry, _ token: RecordingToken, startsNow: Bool) {
       context = data.context
       recording = Lock(
-        Recording(data: data, telemetry: telemetry, token: token, monotonicStart: Clock.monotonic()))
+        Recording(
+          data: data, telemetry: telemetry, token: token, monotonicStart: startsNow ? Clock.monotonic() : nil))
     }
 
     /// Whether what you add to the span is kept. Check it before work that only fills in a span.
     public var isRecording: Bool { recording.withLock { $0 != nil } }
+
+    var hasStatus: Bool { recording.withLock { $0.map { $0.data.status != .unset } ?? false } }
 
     private func change(_ change: (inout SpanData, SpanLimits) -> Void) {
       recording.withLock { $0?.change(change) }
@@ -105,18 +127,22 @@ extension Telemetry {
 
     /// Adds something that happened at one moment.
     public func addEvent(_ name: String, attributes: [String: AttributeValue] = [:], at time: Date? = nil) {
-      let time = time.map(nanoseconds) ?? Clock.now()
-      change { data, limits in
-        var kept: [String: AttributeValue] = [:]
-        let dropped = kept.add(attributes, limit: limits.attributesPerEvent)
-        let event = SpanData.Event(name: name, time: time, attributes: kept, droppedAttributeCount: dropped)
-        data.droppedEventCount += data.events.appendEvicting(event, limit: limits.eventCount)
+      recording.withLock { recording in
+        guard let now = recording?.now else { return }
+        recording?.change { data, limits in
+          var kept: [String: AttributeValue] = [:]
+          let dropped = kept.add(
+            attributes, limit: limits.attributesPerEvent, valueLength: limits.attributeValueLength)
+          let event = SpanData.Event(
+            name: name, time: time.map(nanoseconds) ?? now, attributes: kept, droppedAttributeCount: dropped)
+          data.droppedEventCount += data.events.appendEvicting(event, limit: limits.eventCount)
+        }
       }
     }
 
-    /// Links the span to one that also caused it, such as the sender of one message in a batch.
-    public func addLink(to context: SpanContext, attributes: [String: AttributeValue] = [:]) {
-      change { $0.addLink(context, attributes, limits: $1) }
+    /// Links the span to one that also caused it.
+    public func addLink(_ link: Link) {
+      change { $0.addLink(link, limits: $1) }
     }
 
     /// Adds an error as an `exception` event. It does not change the status.
@@ -133,22 +159,31 @@ extension Telemetry {
     /// Ends the span. Later calls do nothing.
     public func end(at time: Date? = nil) {
       guard var ended = recording.withLock({ $0.take() }) else { return }
-      // The length comes from a clock that nobody sets, so it is right when the time of day changes.
-      let length = Clock.monotonic() - ended.monotonicStart
-      ended.data.endTime = max(time.map(nanoseconds) ?? ended.data.startTime + length, ended.data.startTime)
+      ended.data.endTime = max(time.map(nanoseconds) ?? ended.now, ended.data.startTime)
       ended.telemetry.finish(&ended.data, ended.token)
     }
   }
 }
 
 extension SpanData {
-  mutating func addLink(_ context: Telemetry.SpanContext, _ added: [String: AttributeValue], limits: SpanLimits) {
+  /// Adds a link, unless its span belongs to a grant that has ended.
+  mutating func addLink(_ added: Telemetry.Span.Link, limits: SpanLimits) {
+    guard !added.context.provenance.isRetired else { return }
     var kept: [String: AttributeValue] = [:]
-    let dropped = kept.add(added, limit: limits.attributesPerLink)
-    let link = Link(context: context, attributes: kept, droppedAttributeCount: dropped)
+    let dropped = kept.add(added.attributes, limit: limits.attributesPerLink, valueLength: limits.attributeValueLength)
+    let link = Link(context: added.context, attributes: kept, droppedAttributeCount: dropped)
     droppedLinkCount += links.appendEvicting(link, limit: limits.linkCount)
   }
 }
 
-/// The name of an error's type with its module, such as `Foundation.URLError`.
-func typeName(of error: any Error) -> String { String(reflecting: type(of: error)) }
+/// The name of an error's type with its module, such as `Foundation.URLError`. The name of a private type has
+/// a place in memory from Swift, which differs in each process, and that part is left out.
+func typeName(of error: any Error) -> String {
+  var name = String(reflecting: type(of: error))
+  while let start = name.range(of: "(unknown context at "),
+    let end = name.range(of: ").", range: start.upperBound..<name.endIndex)
+  {
+    name.removeSubrange(start.lowerBound..<end.upperBound)
+  }
+  return name
+}

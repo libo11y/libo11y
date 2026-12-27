@@ -17,8 +17,7 @@ extension Telemetry {
       switch self {
       case .alwaysOn: "AlwaysOnSampler"
       case .alwaysOff: "AlwaysOffSampler"
-      case .ratio(let ratio) where ratio >= 1: "AlwaysOnSampler"
-      case .ratio(let ratio): "TraceIDRatioBased{\(ratio > 0 ? goFloat(ratio) : "0")}"
+      case .ratio(let ratio): "TraceIDRatioBased{\(ratio > 0 ? goFloat(min(ratio, 1)) : "0")}"
       case .parentBased(let root):
         "ParentBased{root:\(root),remoteParentSampled:AlwaysOnSampler,"
           + "remoteParentNotSampled:AlwaysOffSampler,localParentSampled:AlwaysOnSampler,"

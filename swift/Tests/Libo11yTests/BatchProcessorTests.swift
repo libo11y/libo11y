@@ -9,18 +9,23 @@ import Testing
 private final class ManualExporter: TelemetryExporter {
   private struct State {
     var batches: [[Int]] = []
+    var tokens: [RecordingToken] = []
     var completions: [@Sendable (Result<Void, any Error>) -> Void] = []
   }
   private let state = Lock(State())
 
-  func export(_ batch: [Int], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
+  func export(
+    _ batch: [Int], _ token: RecordingToken, completion: @escaping @Sendable (Result<Void, any Error>) -> Void
+  ) {
     state.withLock {
+      $0.tokens.append(token)
       $0.batches.append(batch)
       $0.completions.append(completion)
     }
   }
 
   var batches: [[Int]] { state.withLock { $0.batches } }
+  var tokens: [RecordingToken] { state.withLock { $0.tokens } }
 
   /// Completes the oldest export once there is one.
   func complete(_ result: Result<Void, any Error> = .success(())) async throws {
@@ -71,6 +76,84 @@ private func eventually(_ condition: () -> Bool) async throws {
     processor.add(1, try #require(token))
     try await eventually { exporter.batches == [[1]] }
     try await exporter.complete()
+  }
+
+  @Test func aDelayThatEndsDuringAnExportStillCounts() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, delay: .milliseconds(20))
+    let token = try #require(token)
+    for item in 1...3 { processor.add(item, token) }
+    try await eventually { exporter.batches == [[1, 2]] }
+    try await Task.sleep(nanoseconds: 60_000_000)
+    try await exporter.complete()
+    try await exporter.complete()
+    #expect(exporter.batches == [[1, 2], [3]])
+  }
+
+  /// What is discarded behind an export does not end a wait for that export.
+  @Test func discardingDoesNotEndAFlushEarly() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let exporter = ManualExporter()
+    let processor = processor(exporter)
+    let token = try #require(gate.token)
+    for item in 1...2 { processor.add(item, token) }
+    try await eventually { exporter.batches == [[1, 2]] }
+    let results = Lock<[Bool]>([])
+    processor.flush { ok in results.withLock { $0.append(ok) } }
+    for item in 3...4 { processor.add(item, token) }
+    processor.flush { ok in results.withLock { $0.append(ok) } }
+    gate.close()
+    processor.discard()
+    processor.queue.sync {}
+    #expect(results.withLock { $0 }.isEmpty)
+    try await exporter.complete(.failure(Failed()))
+    try await eventually { results.withLock { $0 } == [false, false] }
+  }
+
+  /// The gate can open again before the processor forgets what was stored.
+  @Test func onlyRetiredItemsAreForgotten() async throws {
+    let gate = RecordingGate.closed()
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10, batch: 2)
+    gate.open()
+    let old = try #require(gate.token)
+    for item in 1...2 { processor.add(item, old) }
+    try await eventually { exporter.batches == [[1, 2]] }
+    for item in 3...4 { processor.add(item, old) }
+    gate.close()
+    gate.open()
+    processor.add(5, try #require(gate.token))
+    // Two retired items make a batch of nothing, and the flush goes on behind them.
+    let flushed = Lock(false)
+    processor.flush { _ in flushed.withLock { $0 = true } }
+    try await exporter.complete()
+    try await exporter.complete()
+    try await eventually { flushed.withLock { $0 } }
+    #expect(exporter.batches == [[1, 2], [5]])
+    processor.add(6, try #require(gate.token))
+    processor.discard()
+    processor.flush { _ in }
+    try await exporter.complete()
+    #expect(exporter.batches.last == [6])
+  }
+
+  /// The exporter gets the token, so it can still refuse when the gate closes after the batch is taken.
+  @Test func theExporterGetsTheTokenOfItsBatch() async throws {
+    let gate = RecordingGate.closed()
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10, batch: 10)
+    for item in 1...2 {
+      gate.open()
+      processor.add(item, try #require(gate.token))
+      if item == 1 { gate.close() }
+    }
+    let token = try #require(gate.token)
+    processor.flush { _ in }
+    try await exporter.complete()
+    #expect(exporter.batches == [[2]] && exporter.tokens.first === token)
+    gate.close()
+    #expect(exporter.tokens.first?.isRetired == true)
   }
 
   @Test func aFlushCoversWhatCameBeforeIt() async throws {

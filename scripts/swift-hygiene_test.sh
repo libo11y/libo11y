@@ -51,10 +51,15 @@ expect "after ??" 1 "a.swift:1: fatalError in library code" 'let f = g ?? fatalE
 expect "in backticks" 1 "a.swift:1: print in library code" '`print`(1)'
 expect "write to standard error" 1 "a.swift:1: write in library code" '_ = write(STDERR_FILENO, "x", 1)'
 mkdir -p "$tmp/one/Libo11y/LogPipeline" "$tmp/one/Libo11y/Other"
-echo 'print(1)' >"$tmp/one/Libo11y/LogPipeline/Console.swift"
-echo 'print(1)' >"$tmp/one/Libo11y/Other/Console.swift"
-if out="$("$script" "$tmp/one" 2>&1)" || [[ "$out" != *"/Other/Console.swift:1: print in library code" ]]; then
-	echo "FAIL one file may write: $out" >&2
+for place in LogPipeline Other; do
+	printf 'let a = STDOUT_FILENO\nfunc f() { fatalError("x") }\n' >"$tmp/one/Libo11y/$place/Console.swift"
+done
+out="$("$script" "$tmp/one" 2>&1 | sed "s|$tmp/one/Libo11y/||")" || true
+want='LogPipeline/Console.swift:2: fatalError in library code
+Other/Console.swift:1: STDOUT_FILENO in library code
+Other/Console.swift:2: fatalError in library code'
+if [[ "$out" != "$want" ]]; then
+	echo "FAIL one file may name the output: $out" >&2
 	failures=$((failures + 1))
 fi
 expect "write through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(STDERR_FILENO, "x", 1)'

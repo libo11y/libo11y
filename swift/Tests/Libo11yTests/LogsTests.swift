@@ -72,8 +72,7 @@ private struct TestLogs {
     let attributes = try test.last().attributes
     #expect(attributes["exception.message"] == "mine")
     #expect(attributes["error.type"] == attributes["exception.type"])
-    guard case .string(let type) = attributes["error.type"] else { return #expect(Bool(false)) }
-    #expect(type.hasSuffix("Broken"))
+    #expect(attributes["error.type"] == "Libo11yTests.Broken")
   }
 
   @Test func forcedLogsPassEveryLevel() async throws {
@@ -154,6 +153,25 @@ private struct TestLogs {
     #expect(seen.withLock { $0 } == ["address", "drop", "fake", "list", "m/drop", "m/x"])
   }
 
+  @Test func theReplacerSavesNoReservedKeyAndStarvesNoOther() throws {
+    let calls = Lock(0)
+    let test = try TestLogs {
+      $0.logs.replace = { attribute in
+        if attribute.path == ["a"] { calls.withLock { $0 += 1 } }
+        var attribute = attribute
+        if attribute.key == "trace_id" { attribute.key = "forged" }
+        if attribute.key == "empty" { attribute.key = "" }
+        return attribute
+      }
+    }
+    let large = Dictionary(uniqueKeysWithValues: (0..<3_000).map { ("k\($0)", AttributeValue.int($0)) })
+    test.telemetry.event("e", attributes: ["trace_id": "x", "a": .map(large), "m": ["empty": 1, "b": 2], "z": 1])
+    let attributes = try test.last().attributes
+    #expect(attributes["forged"] == nil && attributes["m"] == ["b": 2] && attributes["z"] == 1)
+    // The map itself takes one of the 2,048.
+    #expect(calls.withLock { $0 } == 2_047)
+  }
+
   @Test func onlyLibo11yWritesTheReservedKeys() throws {
     let test = try TestLogs()
     let forged: [String: AttributeValue] = ["trace_id": "x", "span_id": "x", "event.name": "x", "": 1, "a": 1]
@@ -171,7 +189,9 @@ private struct TestLogs {
     }
     test.telemetry.event("e")
     #expect(test.records.count == 1 && test.exported.items.count == 1 && errors.withLock { $0 } == 1)
-    #expect(throws: Broken.self) { try test.telemetry.write(.info, "m", [:], eventName: nil) }
+    #expect(throws: Broken.self) {
+      try test.telemetry.write(.info, "m", [:], eventName: nil, test.telemetry.currentPermission)
+    }
   }
 
   @Test func exportKeepsItsLimits() throws {
@@ -183,6 +203,14 @@ private struct TestLogs {
     test.telemetry.event("e", attributes: ["a": "long", "b": 1])
     #expect(try test.last().attributes.count == 2)
     #expect(test.exported.items[0].attributes == ["a": "lo"] && test.exported.items[0].droppedAttributeCount == 1)
+  }
+
+  @Test func aGeneralLimitCountsWithoutItsOwn() {
+    let general = ["OTEL_ATTRIBUTE_COUNT_LIMIT": "2", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "4"]
+    var limits = LogLimits(general)
+    #expect(limits.attributeCount == 2 && limits.attributeValueLength == 4)
+    limits = LogLimits(general.merging(["OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT": "9"]) { _, new in new })
+    #expect(limits.attributeCount == 9 && limits.attributeValueLength == 4)
   }
 
   @Test func aDisabledHandleStillLogs() throws {
@@ -206,6 +234,67 @@ private struct TestLogs {
     #expect(test.records.map(\.message) == ["during"] && test.exported.items.isEmpty)
   }
 
+  @Test func aRecordEndsWithItsGrant() throws {
+    let gate = RecordingGate.closed()
+    let test = try TestLogs { $0.gate = gate }
+    let pending = test.telemetry.withRecord { $0 }
+    gate.open()
+    let old = test.telemetry.withRecord { $0 }
+    old.set("a", 1)
+    test.telemetry.stopRecording()
+    gate.open()
+    pending.emit(as: "pending")
+    old.emit(as: "old", attributes: ["b": 2])
+    #expect(test.records.isEmpty && test.exported.items.isEmpty)
+  }
+
+  /// Its text closes the gate and opens it again.
+  private struct Reopening: CustomStringConvertible, Sendable {
+    let gate: RecordingGate
+    var description: String {
+      gate.close()
+      gate.open()
+      return "x"
+    }
+  }
+
+  @Test func aLogTakesItsPermissionBeforeItsMetadata() throws {
+    let gate = RecordingGate.closed()
+    let test = try TestLogs { $0.gate = gate }
+    let logger = test.telemetry.logger(label: "x")
+    // The first starts while the gate is closed, and the second under a grant that ends meanwhile.
+    for _ in 0..<2 {
+      logger.info("m", metadata: ["a": .stringConvertible(Reopening(gate: gate)), "host.ip": "1"])
+      gate.open()
+    }
+    #expect(test.records.isEmpty && test.telemetry.violations.totals.isEmpty)
+    test.telemetry.event("e", attributes: ["host.ip": "1"])
+    let pii = ViolationCounter.Key(signal: .logs, rule: "pii_attribute")
+    #expect(test.telemetry.violations.totals == [pii: 1])
+    gate.close()
+    #expect(test.telemetry.violations.totals.isEmpty)
+    gate.open()
+    test.telemetry.event("e", attributes: ["host.ip": "1"])
+    #expect(test.telemetry.violations.totals == [pii: 1], "a new grant counts from zero")
+    test.telemetry.stopRecording()
+    #expect(test.telemetry.violations.totals.isEmpty)
+  }
+
+  @Test func aGrantThatEndsInTheReplacerStoresNothing() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let test = try TestLogs {
+      $0.gate = gate
+      $0.logs.replace = { attribute in
+        gate.close()
+        gate.open()
+        return attribute
+      }
+    }
+    test.telemetry.event("e", attributes: ["host.ip": "1"])
+    #expect(test.records.isEmpty && test.exported.items.isEmpty && test.telemetry.violations.totals.isEmpty)
+  }
+
   @Test func aRecordCollectsFromParallelWork() async throws {
     let test = try TestLogs()
     let telemetry = test.telemetry
@@ -221,13 +310,13 @@ private struct TestLogs {
       }
       record.max(.nan, for: "slowest")
       record.set("outcome", "failure")
-      telemetry.emit(record, as: "o11y.request.summary", attributes: ["outcome": "success"])
+      record.emit(as: "o11y.request.summary", attributes: ["outcome": "success"])
     }
     #expect(try test.last().attributes == ["queries": 100, "slowest": 100.0, "outcome": "success"])
   }
 
-  @Test func aCountStopsAtItsLimit() {
-    let record = Telemetry.Record()
+  @Test func aCountStopsAtItsLimit() throws {
+    let record = try TestLogs().telemetry.withRecord { $0 }
     record.set("n", .int(.max))
     record.add(to: "n")
     record.set("m", .int(.min))
@@ -293,5 +382,54 @@ private struct TestLogs {
 
   @Test func writesWhatJSONHasNoNumberFor() {
     #expect(line(["a": .double(.nan), "b": .double(-.infinity)]).hasSuffix(#","a":"NaN","b":"-Inf"}"# + "\n"))
+  }
+}
+
+@Suite(.serialized) struct LineWriterTests {
+  private func pipe() throws -> (read: Int32, write: Int32) {
+    var ends: [Int32] = [0, 0]
+    #if canImport(Darwin)
+      try #require(Darwin.pipe(&ends) == 0)
+    #else
+      try #require(Glibc.pipe(&ends) == 0)
+    #endif
+    return (ends[0], ends[1])
+  }
+
+  /// The signal would stop the whole test run.
+  @Test func aClosedPipeGivesAnError() throws {
+    let handler = signal(SIGPIPE, SIG_DFL)
+    defer { signal(SIGPIPE, handler) }
+    let ends = try pipe()
+    close(ends.read)
+    defer { close(ends.write) }
+    for _ in 0..<2 {
+      let error = #expect(throws: LineWriter.Failure.self) { try LineWriter(ends.write).write(Array("x\n".utf8)) }
+      #expect(error?.code == EPIPE)
+    }
+  }
+
+  @Test func aPipeThatNobodyReadsHoldsAThreadOnce() throws {
+    let ends = try pipe()
+    defer {
+      close(ends.read)
+      close(ends.write)
+    }
+    let writer = LineWriter(ends.write)
+    let long = [UInt8](repeating: UInt8(ascii: "x"), count: 1_000_000) + [UInt8(ascii: "\n")]
+    let start = Clock.monotonic()
+    #expect(throws: LineWriter.Failure.self) { try writer.write(long) }
+    let first = Clock.monotonic()
+    #expect(first - start < 2_000_000_000)
+    for _ in 0..<20 { #expect(throws: LineWriter.Failure.self) { try writer.write(long) } }
+    #expect(Clock.monotonic() - first < 1_000_000_000, "later lines do not wait")
+
+    // Somebody reads again. The next line starts on its own.
+    var buffer = [UInt8](repeating: 0, count: 1 << 20)
+    let count = read(ends.read, &buffer, buffer.count)
+    #expect(count > 0)
+    try writer.write(Array("after\n".utf8))
+    let rest = read(ends.read, &buffer, buffer.count)
+    #expect(String(decoding: buffer.prefix(rest), as: UTF8.self) == "\nafter\n")
   }
 }

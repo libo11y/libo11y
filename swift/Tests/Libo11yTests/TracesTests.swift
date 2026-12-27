@@ -55,6 +55,26 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     #expect(try test.span("root").endTime == 12_000_000_000)
   }
 
+  @Test func givenTimesNeverStopTheProgram() throws {
+    let test = try TestTelemetry()
+    for (name, start) in [
+      ("future", Date.distantFuture), ("past", .distantPast), ("nan", Date(timeIntervalSince1970: .nan)),
+    ] {
+      let span = test.telemetry.startSpan(name, at: start)
+      span.addEvent("e")
+      span.end()
+      #expect(try test.span(name).endTime >= test.span(name).startTime)
+    }
+    let before = Clock.now()
+    let span = test.telemetry.startSpan("late", at: Date(timeIntervalSinceNow: -60))
+    span.addEvent("e")
+    span.end()
+    let late = try test.span("late")
+    #expect(late.endTime >= before && late.endTime - late.startTime > 59_000_000_000)
+    #expect(
+      late.events[0].time <= late.endTime && nanoseconds(Date(timeIntervalSince1970: 9e9)) == 9_000_000_000_000_000_000)
+  }
+
   @Test func recordsErrors() async throws {
     let test = try TestTelemetry()
     #expect(throws: Broken.self) { try test.telemetry.withSpan("a") { _ in throw Broken() } }
@@ -69,6 +89,31 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     #expect(failed.events.map(\.name) == ["exception"])
     #expect(failed.events[0].attributes["exception.message"] == "broken")
     #expect(try test.span("b").status == .unset && test.span("b").events.count == 1)
+  }
+
+  @Test func anErrorKeepsTheStatusThatTheBodySet() throws {
+    let test = try TestTelemetry()
+    #expect(throws: Broken.self) {
+      try test.telemetry.withSpan("a") { span in
+        span.setStatus(.error("card declined"))
+        throw Broken()
+      }
+    }
+    #expect(try test.span("a").status == .error("card declined"))
+    // Swift's own name for this type has an address in it.
+    #expect(try test.span("a").events[0].attributes["exception.type"] == "Libo11yTests.Broken")
+  }
+
+  @Test func limitsTheLengthOfEveryValue() throws {
+    let test = try TestTelemetry { $0.spanLimits = SpanLimits(["OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "2"]) }
+    let other = try #require(test.telemetry.startSpan("other").context)
+    let long: [String: AttributeValue] = ["a": ["k": "long", "b": .bytes([1, 2, 3]), "n": 12345]]
+    let short: [String: AttributeValue] = ["a": ["k": "lo", "b": .bytes([1, 2]), "n": 12345]]
+    test.telemetry.withSpan("a", attributes: long, links: [.init(to: other, attributes: long)]) {
+      $0.addEvent("e", attributes: long)
+    }
+    let span = try test.span("a")
+    #expect(span.attributes == short && span.events[0].attributes == short && span.links[0].attributes == short)
   }
 
   @Test func anOkStatusIsFinal() throws {
@@ -94,7 +139,7 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
       span.setAttribute("a", "\u{1F600}\u{1F600}\u{1F600}\u{1F600}")
       span.setAttribute("d", 4)
       for name in ["1", "2", "3"] { span.addEvent(name, attributes: ["y": 1, "x": 2]) }
-      if let context = span.context { span.addLink(to: context) }
+      if let context = span.context { span.addLink(.init(to: context)) }
     }
     let span = try test.span("a")
     #expect(span.attributes == ["a": "\u{1F600}\u{1F600}\u{1F600}", "b": "caf"] && span.droppedAttributeCount == 3)
@@ -110,7 +155,7 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     let other = try #require(test.telemetry.startSpan("other").context)
     test.telemetry.withSpan("a", attributes: ["host.ip": "10.0.0.1", "x": 1]) { span in
       span.addEvent("e", attributes: ["http.request.header.authorization": "Bearer x", "x": 1])
-      span.addLink(to: other, attributes: ["host.ip": "10.0.0.1", "x": 1])
+      span.addLink(.init(to: other, attributes: ["host.ip": "10.0.0.1", "x": 1]))
     }
     let span = try test.span("a")
     #expect(span.attributes == ["x": 1] && span.events[0].attributes == ["x": 1])
@@ -147,7 +192,7 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
       (nil, nil, "ParentBased{root:AlwaysOnSampler", 0), ("always_off", nil, "AlwaysOffSampler", 0),
       (" TraceIDRatio ", "0.25", "TraceIDRatioBased{0.25}", 0),
       ("traceidratio", "0.00001", "TraceIDRatioBased{1e-05}", 0),
-      ("traceidratio", "x", "AlwaysOnSampler", 1), ("traceidratio", "nan", "AlwaysOnSampler", 1),
+      ("traceidratio", "x", "TraceIDRatioBased{1}", 1), ("traceidratio", "nan", "TraceIDRatioBased{1}", 1),
       ("parentbased_traceidratio", "0.1", "ParentBased{root:TraceIDRatioBased{0.1}", 0),
       ("xray", nil, "ParentBased{root:AlwaysOnSampler", 1),
     ] as [(String?, String?, String, Int)])
@@ -253,6 +298,23 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     }
   }
 
+  @Test func aWrappedClosureLeavesOtherHandlesAlone() throws {
+    let (first, second) = (try TestTelemetry().telemetry, try TestTelemetry().telemetry)
+    let (check, a) = first.withSpan("a") { a in
+      (
+        first.wrap { () throws -> Telemetry.Span? in
+          #expect(first.activeSpan === a)
+          if second.activeSpan == nil { throw Broken() }
+          return second.activeSpan
+        }, a
+      )
+    }
+    let (found, b) = try second.withSpan("b") { b in (try check(), b) }
+    #expect(found === b)
+    #expect(throws: Broken.self) { try check() }
+    #expect(first.activeSpan == nil && !a.isRecording)
+  }
+
   @Test func twoHandlesDoNotHideEachOther() throws {
     let (first, second) = (try TestTelemetry(), try TestTelemetry())
     first.telemetry.withSpan("a") { a in
@@ -263,6 +325,20 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     }
     #expect(try first.span("c").parent == first.span("a").context)
     #expect(try second.span("b").parent == nil && second.spans.items.count == 1)
+  }
+
+  /// A closure can outlive the handle whose context it carries. The context keeps the identity of that handle
+  /// alive, so no new handle can have the same one.
+  @Test func aStoredContextKeepsTheIdentityOfItsHandle() throws {
+    let token = try #require(RecordingGate.alwaysOpen().token)
+    var storage = ContextStorage()
+    var id: HandleID? = HandleID()
+    weak let kept = id
+    if let id { storage[id] = Context(token: token) }
+    id = nil
+    #expect(kept != nil)
+    #expect(storage[HandleID()] == nil)
+    if let kept { #expect(storage[kept] != nil) }
   }
 
   @Test func continuesTheTraceOfAnotherService() async throws {
@@ -348,5 +424,123 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     }
     #expect(test.spans.items.map(\.name) == ["new"])
     #expect(try test.span("new").parent == nil)
+  }
+
+  /// Everything a handle gave out before the gate closed is worth nothing after it.
+  @Test func nothingThatWasKeptPassesIntoANewGrant() throws {
+    let gate = RecordingGate.closed()
+    let test = try TestTelemetry { $0.gate = gate }
+    let telemetry = test.telemetry
+    let pending = telemetry.withRecord { $0 }
+    pending.set("a", "before")
+    gate.open()
+    var baggage = Telemetry.Baggage()
+    baggage["user"] = "1"
+    let (kept, record, context) = telemetry.withBaggage(baggage) {
+      telemetry.withRecord { record in
+        record.set("a", "old")
+        return telemetry.withSpan("old") { (telemetry.propagation, record, $0.context) }
+      }
+    }
+    #expect(kept.baggage["user"] == "1" && kept.spanContext == context)
+    telemetry.stopRecording()
+    gate.open()
+    record.set("a", "new")
+    #expect(record.snapshot.isEmpty && pending.snapshot.isEmpty)
+
+    let old = try #require(context)
+    telemetry.withPropagation(kept) {
+      #expect(telemetry.propagation == .init())
+      telemetry.withSpan("a", links: [.init(to: old)]) { $0.addLink(.init(to: old)) }
+    }
+    telemetry.startSpan("b", parent: .context(old)).end()
+    #expect(test.spans.items.count == 2)
+    #expect(test.spans.items.allSatisfy { $0.parent == nil && $0.links.isEmpty && $0.context.traceID != old.traceID })
+  }
+
+  /// A carrier that closes and opens the gate before a later reading of the context, as another thread could.
+  private struct ReopeningCarrier: ContextCarrier {
+    let inner = TaskLocalCarrier()
+    let gate: RecordingGate
+    /// The number of the reading that finds the gate opened again, counted down.
+    let reading: Lock<Int>
+
+    var storage: ContextStorage {
+      if reading.withLock({
+        $0 -= 1; return $0 == 0
+      }) {
+        gate.close()
+        gate.open()
+      }
+      return inner.storage
+    }
+
+    func withStorage<Result>(_ storage: ContextStorage, _ body: () throws -> Result) rethrows -> Result {
+      try inner.withStorage(storage, body)
+    }
+
+    nonisolated(nonsending) func withStorage<Result>(
+      _ storage: ContextStorage, _ body: nonisolated(nonsending) () async throws -> Result
+    ) async rethrows -> Result {
+      try await inner.withStorage(storage, body)
+    }
+  }
+
+  @Test func aSpanTakesItsParentAndItsTokenTogether() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let reading = Lock(0)
+    let test = try TestTelemetry {
+      $0.gate = gate
+      $0.carrier = ReopeningCarrier(gate: gate, reading: reading)
+    }
+    let telemetry = test.telemetry
+    let starts: [() -> Void] = [{ telemetry.startSpan("a").end() }, { telemetry.withSpan("a") { _ in } }]
+    for start in starts {
+      telemetry.withSpan("old") { _ in
+        let before = gate.token
+        reading.withLock { $0 = 2 }
+        start()
+        reading.withLock { $0 = 0 }
+        // A span may have the old parent only when it also belongs to the old grant.
+        #expect(gate.token === before || test.spans.items.allSatisfy { $0.parent == nil })
+      }
+      gate.close()
+      test.spans.discard()
+      gate.open()
+    }
+  }
+
+  private struct FixedPropagator: Telemetry.Propagator {
+    var fields: [String] { ["custom"] }
+    func inject(_ propagation: Telemetry.Propagation, set: (String, String) -> Void) { set("custom", "fixed") }
+    func extract(_ get: (String) -> [String], into propagation: inout Telemetry.Propagation) {}
+  }
+
+  @Test func aClosedGateSendsNoHeader() throws {
+    let gate = RecordingGate.closed()
+    let closes = Lock(false)
+    let test = try TestTelemetry {
+      $0.gate = gate
+      $0.propagators = Propagators([FixedPropagator(), Telemetry.TraceContextPropagator()]) { _ in
+        if closes.withLock({ $0 }) {
+          gate.close()
+          gate.open()
+        }
+        return true
+      }
+    }
+    let telemetry = test.telemetry
+    var sent: [String] = []
+    telemetry.inject { sent.append($0 + $1) }
+    #expect(sent.isEmpty)
+    gate.open()
+    telemetry.withBaggage(.init(header: "a=1")) {
+      telemetry.inject { sent.append($0 + $1) }
+      #expect(sent == ["customfixed"])
+      closes.withLock { $0 = true }
+      telemetry.inject { sent.append($0 + $1) }
+      #expect(sent == ["customfixed"])
+    }
   }
 }

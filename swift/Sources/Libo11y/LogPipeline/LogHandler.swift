@@ -28,6 +28,8 @@ extension Telemetry {
     }
 
     public func log(event: LogEvent) {
+      // Metadata can run code of the application, so the permission comes first.
+      guard let permission = telemetry.currentPermission else { return }
       var attributes: [String: AttributeValue] = [:]
       // A later source wins.
       for metadata in [metadata, metadataProvider?.get(), event.metadata] {
@@ -42,7 +44,7 @@ extension Telemetry {
       }
       telemetry.log(
         event.level, event.message.description, attributes, logger: label,
-        source: .init(file: event.file, function: event.function, line: event.line))
+        source: .init(file: event.file, function: event.function, line: event.line), permission)
     }
   }
 

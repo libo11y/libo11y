@@ -14,6 +14,18 @@ package final class RecordingToken: Sendable {
   fileprivate func retire() { retired?.withLock { $0 = true } }
 }
 
+/// The permission that a value was made with. It is not part of the value, so it never makes two values
+/// differ.
+struct Provenance: Sendable, Hashable {
+  let token: RecordingToken?
+
+  /// Whether the permission has ended. A value from another service has none, and never ends.
+  var isRetired: Bool { token?.isRetired ?? false }
+
+  static func == (left: Provenance, right: Provenance) -> Bool { true }
+  func hash(into hasher: inout Hasher) {}
+}
+
 /// Whether a handle may record. The gate of a server is always open. The gate of an app with RUM is open
 /// while the person consents.
 package final class RecordingGate: Sendable {

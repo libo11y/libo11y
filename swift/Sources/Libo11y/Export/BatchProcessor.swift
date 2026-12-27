@@ -7,7 +7,7 @@ package protocol TelemetryProcessor<Item>: Sendable {
   /// Stores `item`, unless `token` is retired.
   func add(_ item: Item, _ token: RecordingToken)
 
-  /// Forgets everything that is stored. The gate has closed.
+  /// Forgets what is stored with a retired token. The gate has closed, and may be open again.
   func discard()
 }
 
@@ -15,9 +15,11 @@ package protocol TelemetryProcessor<Item>: Sendable {
 package protocol TelemetryExporter<Item>: Sendable {
   associatedtype Item: Sendable
 
-  /// Sends `batch` and calls `completion` once, on any thread. It must return soon. The processor starts no
-  /// second export before the first has completed.
-  func export(_ batch: [Item], completion: @escaping @Sendable (Result<Void, any Error>) -> Void)
+  /// Sends `batch` and calls `completion` once, on any thread. It must return soon. It checks `token` where
+  /// it commits the send, because the gate can close until then. The processor starts no second export
+  /// before the first has completed.
+  func export(
+    _ batch: [Item], _ token: RecordingToken, completion: @escaping @Sendable (Result<Void, any Error>) -> Void)
 }
 
 /// Keeps items in a bounded queue and exports them in batches.
@@ -44,17 +46,19 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 
   fileprivate struct State {
     var queue: [(item: Item, token: RecordingToken)] = []
-    /// How many items were ever queued, and how many of those are done: exported, failed or discarded.
+    /// How many items were ever queued.
     var added = 0
-    var done = 0
+    /// While an export is on its way, how many items came before its first one.
+    var exportStart: Int?
     var dropped = 0
     var failures = 0
-    var isExporting = false
     var hasTimer = false
+    /// Whether the delay has passed for what is in the queue.
+    var isDue = false
     var flushes: [Flush] = []
   }
 
-  /// Someone waits until `target` items are done.
+  /// Someone waits until the first `target` items are done.
   fileprivate struct Flush {
     let target: Int
     let failuresBefore: Int
@@ -78,10 +82,8 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   /// How many items did not fit in the queue.
   var droppedCount: Int { state.withLock { $0.dropped } }
 
-  private enum AfterAdding { case nothing, export, wait }
-
   package func add(_ item: Item, _ token: RecordingToken) {
-    let next: AfterAdding = state.withLock { state in
+    let step: Step = state.withLock { state in
       // Closing the gate retires the token before it clears the queue, so this check under the lock decides.
       guard !token.isRetired else { return .nothing }
       guard state.queue.count < limits.queueSize else {
@@ -90,26 +92,14 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       }
       state.queue.append((item, token))
       state.added += 1
-      if state.queue.count >= limits.batchSize { return state.isExporting ? .nothing : .export }
-      guard !state.hasTimer else { return .nothing }
-      state.hasTimer = true
-      return .wait
+      return state.nextStep(limits)
     }
-    switch next {
-    case .nothing: break
-    case .export: queue.async { self.exportNext() }
-    case .wait:
-      queue.asyncAfter(deadline: .now() + limits.delay) { [weak self] in
-        self?.state.withLock { $0.hasTimer = false }
-        self?.exportNext()
-      }
-    }
+    take(step)
   }
 
   package func discard() {
     let finished = state.withLock { state in
-      state.done += state.queue.count
-      state.queue = []
+      state.queue.removeAll { $0.token.isRetired }
       return state.takeFinishedFlushes()
     }
     for flush in finished { flush() }
@@ -118,47 +108,86 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   /// Calls `completion` once everything that was added before this call is done, with whether every export
   /// in that time succeeded.
   func flush(completion: @escaping @Sendable (_ succeeded: Bool) -> Void) {
-    let finished = state.withLock { state in
+    let (finished, step) = state.withLock { state in
       state.flushes.append(Flush(target: state.added, failuresBefore: state.failures, completion: completion))
-      return state.takeFinishedFlushes()
+      return (state.takeFinishedFlushes(), state.nextStep(limits))
     }
+    take(step)
     for flush in finished { flush() }
-    queue.async { self.exportNext() }
+  }
+
+  fileprivate enum Step { case nothing, export, wait }
+
+  private func take(_ step: Step) {
+    switch step {
+    case .nothing: break
+    case .export: queue.async { self.exportNext() }
+    case .wait:
+      queue.asyncAfter(deadline: .now() + limits.delay) { [weak self] in
+        guard let self else { return }
+        self.take(
+          self.state.withLock { state in
+            state.hasTimer = false
+            state.isDue = !state.queue.isEmpty
+            return state.nextStep(self.limits)
+          })
+      }
+    }
   }
 
   /// Exports one batch, when none is on its way.
   private func exportNext() {
-    let (batch, finished): ([Item], [() -> Void]) = state.withLock { state in
-      guard !state.isExporting else { return ([], []) }
+    let (batch, token, finished): ([Item], RecordingToken?, [() -> Void]) = state.withLock { state in
+      guard state.exportStart == nil else { return ([], nil, []) }
+      let start = state.finishedCount
       let taken = state.queue.prefix(limits.batchSize)
       state.queue.removeFirst(taken.count)
-      let kept = taken.filter { !$0.token.isRetired }.map(\.item)
-      state.done += taken.count - kept.count
-      state.isExporting = !kept.isEmpty
-      return (kept, state.takeFinishedFlushes())
+      state.isDue = false
+      // A gate has one token at a time, so everything that may still be sent has the same one.
+      let live = taken.filter { !$0.token.isRetired }
+      if !live.isEmpty { state.exportStart = start }
+      return (live.map(\.item), live.first?.token, state.takeFinishedFlushes())
+    }
+    if let token {
+      exporter.export(batch, token) { self.finish($0) }
+    } else {
+      take(state.withLock { $0.nextStep(limits) })
     }
     for flush in finished { flush() }
-    guard !batch.isEmpty else { return }
-    exporter.export(batch) { result in
-      if case .failure(let error) = result { self.report(error) }
-      let (finished, continues) = self.state.withLock { state in
-        state.isExporting = false
-        state.done += batch.count
-        if case .failure = result { state.failures += 1 }
-        let continues = state.queue.count >= self.limits.batchSize || !state.flushes.isEmpty
-        return (state.takeFinishedFlushes(), continues)
-      }
-      for flush in finished { flush() }
-      if continues { self.queue.async { self.exportNext() } }
+  }
+
+  private func finish(_ result: Result<Void, any Error>) {
+    let (finished, step) = state.withLock { state in
+      state.exportStart = nil
+      if case .failure = result { state.failures += 1 }
+      return (state.takeFinishedFlushes(), state.nextStep(limits))
     }
+    take(step)
+    if case .failure(let error) = result { report(error) }
+    for flush in finished { flush() }
   }
 }
 
 extension BatchProcessor.State {
+  /// How many of the first items are done, which means exported, failed or discarded. What is discarded
+  /// behind an export counts only after that export.
+  fileprivate var finishedCount: Int { exportStart ?? added - queue.count }
+
+  /// What to do now. Unless an export is on its way, items in the queue always have a timer or an export
+  /// that is about to start.
+  fileprivate mutating func nextStep(_ limits: BatchProcessor.Limits) -> BatchProcessor.Step {
+    guard exportStart == nil, !queue.isEmpty else { return .nothing }
+    if queue.count >= limits.batchSize || isDue || !flushes.isEmpty { return .export }
+    guard !hasTimer else { return .nothing }
+    hasTimer = true
+    return .wait
+  }
+
   /// Removes the flushes that are done, and returns what completes them.
   fileprivate mutating func takeFinishedFlushes() -> [() -> Void] {
-    let finished = flushes.filter { $0.target <= done }
-    flushes.removeAll { $0.target <= done }
+    let count = finishedCount
+    let finished = flushes.filter { $0.target <= count }
+    flushes.removeAll { $0.target <= count }
     return finished.map { flush in
       let succeeded = failures == flush.failuresBefore
       return { flush.completion(succeeded) }
@@ -168,15 +197,15 @@ extension BatchProcessor.State {
 
 /// Keeps everything in memory, for tests.
 package final class MemoryProcessor<Item: Sendable>: TelemetryProcessor {
-  private let state = Lock<[Item]>([])
+  private let state = Lock<[(item: Item, token: RecordingToken)]>([])
 
   package init() {}
 
-  package var items: [Item] { state.withLock { $0 } }
+  package var items: [Item] { state.withLock { $0.map(\.item) } }
 
   package func add(_ item: Item, _ token: RecordingToken) {
-    state.withLock { if !token.isRetired { $0.append(item) } }
+    state.withLock { if !token.isRetired { $0.append((item, token)) } }
   }
 
-  package func discard() { state.withLock { $0 = [] } }
+  package func discard() { state.withLock { $0.removeAll { $0.token.isRetired } } }
 }

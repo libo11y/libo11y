@@ -43,6 +43,12 @@ extension Telemetry {
     public var value: AttributeValue
     /// The keys of the maps around it, outermost first.
     public let path: [String]
+
+    public init(key: String, value: AttributeValue, path: [String] = []) {
+      self.key = key
+      self.value = value
+      self.path = path
+    }
   }
 }
 
@@ -69,12 +75,11 @@ struct LogLimits: Sendable, Equatable {
   var attributeValueLength = Int.max
 
   init(_ variables: [String: String] = [:]) {
-    func read(_ name: String, into limit: inout Int) {
-      guard let value = variables[name].flatMap({ Int(trimmed($0)) }) else { return }
-      limit = value < 0 ? .max : value
-    }
-    read("OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT", into: &attributeCount)
-    read("OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT", into: &attributeValueLength)
+    variables.readLimit(
+      "OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT", "OTEL_ATTRIBUTE_COUNT_LIMIT", into: &attributeCount)
+    variables.readLimit(
+      "OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT",
+      into: &attributeValueLength)
   }
 
   func apply(to record: inout Telemetry.LogRecord) {

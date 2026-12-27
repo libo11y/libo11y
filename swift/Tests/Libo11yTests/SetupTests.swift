@@ -40,6 +40,11 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
       try Libo11y.setup(options(sinks: [nested, failing]))
     }
     #expect(nested.records.withLock { $0.count } == 1 && Libo11y.current === Telemetry.inert)
+    var rejected = options(sinks: [failing])
+    let exported = MemoryProcessor<Telemetry.LogRecord>()
+    rejected.logProcessors = [exported]
+    #expect(throws: Libo11yError.startupSummaryRejected(reason: "broken")) { try Libo11y.setup(rejected) }
+    #expect(exported.items.isEmpty, "a pipeline that failed exports nothing")
 
     let sink = Sink()
     let telemetry = try Libo11y.setup(options(["OTEL_PROPAGATORS": "baggage"], sinks: [sink]))
@@ -94,6 +99,16 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     #expect(throws: error) { try Libo11y.make(options(variables)) }
   }
 
+  /// A name that nothing would use cannot stop the kill switch, or a processor from the options.
+  @Test func anExporterThatIsNotUsedIsNotChecked() throws {
+    _ = try Libo11y.make(options(["OTEL_SDK_DISABLED": "true", "OTEL_TRACES_EXPORTER": "zipkin"]))
+    var injected = options(["OTEL_TRACES_EXPORTER": "zipkin"])
+    injected.spanProcessors = [MemoryProcessor()]
+    #expect(try Libo11y.make(injected).effectiveConfiguration["o11y.config.traces"] == "injected")
+    injected.propagators = []
+    #expect(try Libo11y.make(injected).effectiveConfiguration["o11y.config.propagators"] == "none")
+  }
+
   @Test func refusesABadPolicy() throws {
     var options = options()
     options.piiMode = .hash(key: .init([1, 2, 3]))
@@ -142,5 +157,13 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     #expect(try Libo11y.make(options).effectiveConfiguration["o11y.config.traces"] == "none")
     #expect(Libo11y.Environment.hermetic.variables.isEmpty)
     #expect(Libo11y.Environment.values(["A": "", "B": "1"]).variables == ["B": "1"])
+  }
+}
+
+/// An application can have a type of this name, and names libo11y's through `Libo11y`.
+private enum Shadow {
+  struct Telemetry {}
+  static func make(_ options: Libo11y.Options) throws(Libo11yError) -> Libo11y.Telemetry {
+    try Libo11y.make(options)
   }
 }

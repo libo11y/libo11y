@@ -21,6 +21,7 @@ public final class Telemetry: Sendable {
     var report: @Sendable (any Error) -> Void = { _ in }
   }
 
+  let id = HandleID()
   let resource: Resource
   /// The configuration that this handle works with, as `o11y.config.*` attributes. The startup summary has
   /// the same.

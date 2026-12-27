@@ -107,7 +107,7 @@ extension Libo11y {
 
     var configuration = [
       "console": options.writesLogsToConsole ? "json" : "off", "level": options.logLevel.severityText,
-      "sampler": samplerName(options, variables), "propagators": propagatorSummary(parts.propagators, options),
+      "sampler": samplerName(options, variables), "propagators": propagatorSummary(parts.propagators),
     ]
     for signal in ["traces", "metrics", "logs"] {
       configuration[signal] = try exporterName(signal, options, variables, isDisabled: parts.isDisabled)
@@ -121,8 +121,8 @@ extension Libo11y {
     parts.configuration = .init(uniqueKeysWithValues: configuration.map { ("\(Spec.Attr.config).\($0)", $1) })
 
     let telemetry = Telemetry(parts)
-    telemetry.violations.add(parts.resource.violations, on: .resource)
-    for rule in parts.resource.identityViolations { telemetry.violations.add(rule, on: .resource) }
+    for (rule, count) in parts.resource.violations.byRule { telemetry.violations.add(resourceRule: rule, count) }
+    for rule in parts.resource.identityViolations { telemetry.violations.add(resourceRule: rule) }
     return telemetry
   }
 
@@ -142,9 +142,9 @@ extension Libo11y {
     }
   }
 
-  private static func propagatorSummary(_ propagators: Propagators, _ options: Options) -> String {
+  private static func propagatorSummary(_ propagators: Propagators) -> String {
     if !propagators.fields.isEmpty { return propagators.fields.joined(separator: ",") }
-    return options.propagators == nil ? "none" : "custom"
+    return propagators.propagators.isEmpty ? "none" : "custom"
   }
 
   /// The name of the sampler as `OTEL_TRACES_SAMPLER` spells it, or the description of the option.
@@ -161,14 +161,14 @@ extension Libo11y {
   private static func exporterName(
     _ signal: String, _ options: Options, _ variables: [String: String], isDisabled: Bool
   ) throws(Libo11yError) -> String {
-    let variable = "OTEL_\(signal.uppercased())_EXPORTER"
-    let name = trimmed(variables[variable] ?? "")
-    guard ["", "otlp", "none"].contains(name) else { throw .unknownExporter(variable: variable, name: name) }
     if isDisabled { return "none" }
     let isInjected =
       signal == "traces" && !options.spanProcessors.isEmpty || signal == "logs" && !options.logProcessors.isEmpty
     if isInjected { return "injected" }
     if case .hermetic = options.environment { return "none" }
+    let variable = "OTEL_\(signal.uppercased())_EXPORTER"
+    let name = trimmed(variables[variable] ?? "")
+    guard ["", "otlp", "none"].contains(name) else { throw .unknownExporter(variable: variable, name: name) }
     return name.isEmpty ? "otlp" : name
   }
 }
@@ -191,7 +191,8 @@ extension Telemetry {
     var attributes = effectiveConfiguration.mapValues { AttributeValue.string($0) }
     for key in ["service.name", "service.version"] { attributes[key] = resource.attributes[key] }
     do {
-      try write(.info, Spec.Event.telemetryConfigured, attributes, eventName: Spec.Event.telemetryConfigured)
+      let name = Spec.Event.telemetryConfigured
+      try write(.info, name, attributes, eventName: name, currentPermission, exportsRejected: false)
     } catch {
       throw .startupSummaryRejected(reason: String(describing: error))
     }
