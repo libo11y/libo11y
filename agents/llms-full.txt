@@ -11721,6 +11721,7 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   carries each key listed in `baggageAttributes`, and outgoing HTTP calls
   (`httpClientLayer`) and detached `Carrier`s (`captureContext`) propagate
   it. An `undefined` or `""` value removes that key within the scope.
+  `entries` is read once, when the scope starts.
   `withTenant(key, tenant)` (or `withTenant(effect, key, tenant)`) and
   `currentTenant(key)` are thin one-key helpers over them. Keep listed values
   bounded, since each is a metric attribute.
