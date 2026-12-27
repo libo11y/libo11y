@@ -45,8 +45,12 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private var current: Export?
   /// The number of the request or wait that counts, over all exports. An answer to an earlier one says nothing.
   private var step = 0
-  /// The deadline of the shutdown.
-  private var end: DispatchTime?
+  /// Ends the timer of the wait for the next try.
+  private var endWait: (@Sendable () -> Void)?
+  /// Ends the timers of the shutdown.
+  private var endTimers: [@Sendable () -> Void] = []
+  /// The deadline of the shutdown. Whoever sets it does not wait for `queue`, which can be busy with encoding.
+  private let shutdownDeadline = Lock<DispatchTime?>(nil)
   /// The last failure of the current export, for any thread.
   private let lastProblem = Lock("")
 
@@ -63,35 +67,50 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
 
   func export(_ batch: [Recorded<Item>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
     queue.async { [self] in
-      let deadline = DispatchTime.now() + .nanoseconds(Int(configuration.timeout))
       // The gate of another handle tells only this.
       let forget = RecordingToken.whenRetired(batch.lazy.map(\.token)) { [weak self] in self?.discard() }
       current = Export(
-        batch: batch, deadline: min(deadline, end ?? deadline), completion: completion, interval: retry.first,
-        forget: forget)
+        batch: batch, deadline: .now() + .nanoseconds(Int(configuration.timeout)), completion: completion,
+        interval: retry.first, forget: forget)
       send()
     }
   }
 
   func discard() {
     queue.async { [self] in
-      guard var export = current, export.batch.contains(where: \.token.isRetired) else { return }
-      export.batch.removeAll(where: \.token.isRetired)
-      export.body = nil
-      current = export
-      if let cancel = export.cancel {
+      guard forgetRetired() else { return }
+      if let cancel = current?.cancel {
         // Its answer comes as `cancelled`, and then the rest of the batch goes out.
         cancel()
-      } else if export.batch.isEmpty {
+      } else if current?.batch.isEmpty == true {
         finish(.success(()))
       }
     }
   }
 
-  func stop(by deadline: DispatchTime) {
+  /// Removes the items that have lost their permission from the export, and says whether there were any.
+  private func forgetRetired() -> Bool {
+    guard let batch = current?.batch, batch.contains(where: \.token.isRetired) else { return false }
+    current?.batch = batch.filter { !$0.token.isRetired }
+    current?.body = nil
+    return true
+  }
+
+  /// When `export` has to be over.
+  private func deadline(of export: Export) -> DispatchTime {
+    min(export.deadline, shutdownDeadline.withLock { $0 } ?? export.deadline)
+  }
+
+  func stop(by deadline: DispatchTime, latest: DispatchTime) {
+    shutdownDeadline.withLock { $0 = deadline }
     queue.async { [self] in
-      end = deadline
-      queue.async(atDeadline: deadline) { [weak self] in self?.giveUp() }
+      endTimers += [
+        queue.async(atDeadline: deadline) { [weak self] in self?.current?.cancel?() },
+        // The answer of the transport can still be that the collector has decided, but nobody waits longer.
+        queue.async(atDeadline: latest) { [weak self] in
+          if let self { finish(.failure(timedOut)) }
+        },
+      ]
       // There is no time left for a long wait, unless the collector asked for it.
       guard let export = current, export.cancel == nil else { return }
       let earliest = export.earliest ?? .now()
@@ -99,20 +118,13 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     }
   }
 
-  /// Ends what is on its way. The answer of the transport can still be that the collector has decided.
-  private func giveUp() {
-    guard let cancel = current?.cancel else { return finish(.failure(timedOut)) }
-    cancel()
-    queue.async(atDeadline: .now() + .milliseconds(20)) { [weak self, step] in
-      if let self, step == self.step { finish(.failure(timedOut)) }
-    }
-  }
-
   func abandon() {
+    shutdownDeadline.withLock { $0 = .now() }
     queue.async { [self] in
-      end = .now()
       current?.cancel?()
       finish(.failure(timedOut))
+      for end in endTimers { end() }
+      endTimers = []
     }
   }
 
@@ -126,21 +138,22 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     guard let export = current else { return }
     current = nil
     step += 1
+    endWait?()
+    endWait = nil
     lastProblem.withLock { $0 = "" }
     export.forget()
     export.completion(result.mapError { $0 })
   }
 
   private func send() {
+    _ = forgetRetired()
     guard var export = current else { return }
-    if export.batch.contains(where: \.token.isRetired) {
-      export.batch.removeAll(where: \.token.isRetired)
-      export.body = nil
-    }
     guard !export.batch.isEmpty else { return finish(.success(())) }
-    let deadline = min(export.deadline, end ?? export.deadline)
+    guard DispatchTime.now() < deadline(of: export) else { return finish(.failure(timedOut)) }
     let body = export.body ?? self.body(export.batch)
     export.body = body
+    // Encoding takes time, and a shutdown can have begun meanwhile.
+    let deadline = deadline(of: export)
     guard DispatchTime.now() < deadline else { return finish(.failure(timedOut)) }
     step += 1
     let tokens = export.batch.map(\.token).filter(\.canRetire)
@@ -175,16 +188,19 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private func receive(_ outcome: HTTPOutcome, _ step: Int) {
     guard step == self.step else { return }
     current?.cancel = nil
+    _ = forgetRetired()
+    // Nothing is left to be sent again, whatever the collector says.
+    if current?.batch.isEmpty == true { return finish(.success(())) }
     switch outcome {
     case .reply(let reply) where (200..<300).contains(reply.status):
       // What the collector refuses is lost, so it is a failure, but trying again would only repeat the rest.
       guard !reply.isCut, let partial = PartialSuccess(reply.body) else { return finish(.success(())) }
-      let error = Telemetry.ExportError.partiallyRejected(count: partial.rejected, message: shortened(partial.message))
+      let error = Telemetry.ExportError.partiallyRejected(count: partial.rejected, message: shown(partial.message))
       if partial.rejected > 0 { return finish(.failure(error)) }
       report(error)
       finish(.success(()))
     case .reply(let reply):
-      let failure = Telemetry.ExportError.rejected(status: reply.status, message: message(in: reply))
+      let failure = Telemetry.ExportError.rejected(status: reply.status, message: shown(message(in: reply)))
       guard [408, 429, 502, 503, 504].contains(reply.status) else { return finish(.failure(failure)) }
       waitAndSend(after: failure, throttle: reply.retryAfter.flatMap { retryAfter($0, now: Date()) })
     case .failed(let reason): waitAndSend(after: .unreachable(reason: reason), throttle: nil)
@@ -193,11 +209,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     case .cancelled:
       // A grant has ended, and the rest of the batch goes out without it. Nothing else cancels a request
       // that still counts, except a transport that has stopped.
-      if current?.batch.contains(where: \.token.isRetired) == true || current?.body == nil {
-        send()
-      } else {
-        finish(.failure(timedOut))
-      }
+      if current?.body == nil { send() } else { finish(.failure(timedOut)) }
     }
   }
 
@@ -211,14 +223,14 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     let time = DispatchTime.now() + min(wait, 31_536_000)
     export.earliest = throttle.map { .now() + min($0, 31_536_000) }
     current = export
-    let deadline = min(export.deadline, end ?? export.deadline)
-    guard time < deadline else { return finish(.failure(failure)) }
+    guard time < deadline(of: export) else { return finish(.failure(failure)) }
     send(at: time)
   }
 
   private func send(at time: DispatchTime) {
     step += 1
-    queue.asyncAfter(deadline: time) { [weak self, step] in if let self, step == self.step { send() } }
+    endWait?()
+    endWait = queue.async(atDeadline: time) { [weak self, step] in if let self, step == self.step { send() } }
   }
 }
 
@@ -247,12 +259,16 @@ private func message(in reply: HTTPReply) -> String {
     while let (field, value) = try reader.next() {
       if field == 2, case .bytes(let text) = value { message = String(decoding: text, as: UTF8.self) }
     }
-    return shortened(message)
-  } catch { return shortened(String(decoding: reply.body.prefix(2048), as: UTF8.self)) }
+    return message
+  } catch { return String(decoding: reply.body, as: UTF8.self) }
 }
 
-/// The first 256 characters, on one line and without control characters.
-private func shortened(_ text: String) -> String {
-  let visible = text.unicodeScalars.lazy.map { $0.properties.generalCategory == .control ? " " : $0 }
-  return trimmed(String(String.UnicodeScalarView(visible.prefix(256))))
+extension OTLPExporter {
+  /// What an error shows of the text of a collector: the first 256 characters, on one line and without control
+  /// characters. A collector can repeat the request, so a text with a part of a secret is not shown.
+  private func shown(_ text: String) -> String {
+    if configuration.secrets.contains(where: text.contains) { return "the answer repeats a secret and is not shown" }
+    let visible = text.unicodeScalars.lazy.map { $0.properties.generalCategory == .control ? " " : $0 }
+    return trimmed(String(String.UnicodeScalarView(visible.prefix(256))))
+  }
 }

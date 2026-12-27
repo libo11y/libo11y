@@ -28,7 +28,7 @@ private final class ManualExporter: TelemetryExporter {
   }
 
   func discard() { state.withLock { $0.discards += 1 } }
-  func stop(by deadline: DispatchTime) {
+  func stop(by deadline: DispatchTime, latest: DispatchTime) {
     state.withLock { $0.end = deadline }
     if failsOnStop { state.withLock { $0.completions.removeFirst() }(.failure(Failed())) }
   }
@@ -52,6 +52,19 @@ private final class ManualExporter: TelemetryExporter {
 
 private struct Failed: Error {
   var number = 0
+}
+
+extension FlushableProcessor {
+  /// Gives what failed until everything was done.
+  func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+    let window = FailureWindow()
+    flush(by: deadline, window) { completion(window.failures) }
+  }
+
+  func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+    let window = FailureWindow()
+    shutdown(by: deadline, latest: deadline + .milliseconds(100), window) { completion(window.failures) }
+  }
 }
 
 /// Waits up to 2 minutes for `condition`, because a machine can be very busy under a sanitizer.
@@ -138,7 +151,7 @@ func eventually(_ condition: () -> Bool) async throws {
         completion(.success(()))
       }
       func discard() {}
-      func stop(by deadline: DispatchTime) {}
+      func stop(by deadline: DispatchTime, latest: DispatchTime) {}
       func abandon() {}
       let problem = ""
     }
@@ -447,6 +460,22 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches == [[1, 2]] && reported.withLock { $0 } == 1)
   }
 
+  /// The export that is on its way ends at the deadline, and nothing comes after it.
+  @Test(arguments: [false, true]) func aShutdownStartsNothingAfterItsDeadline(_ succeeds: Bool) async throws {
+    let (exporter, reported) = (ManualExporter(), Lock(0))
+    let processor = processor(exporter, size: 10, batch: 1) { _ in reported.withLock { $0 += 1 } }
+    let token = try #require(token)
+    for item in 1...5 { processor.add(item, token) }
+    try await eventually { exporter.batches.count == 1 }
+    let window = FailureWindow()
+    let isDone = Lock(false)
+    processor.shutdown(by: .now(), latest: .now() + 600, window) { isDone.withLock { $0 = true } }
+    try await exporter.complete(succeeds ? .success(()) : .failure(Failed()))
+    try await eventually { isDone.withLock { $0 } }
+    #expect(exporter.batches.count == 1 && window.failures.summary.count == 1, "\(window.failures)")
+    #expect(reported.withLock { $0 } == (succeeds ? 0 : 1))
+  }
+
   @Test func aProcessorWithoutAHandleSaysWhatIsLost() async throws {
     let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
     let processor = processor(exporter, size: 10) { error in
@@ -462,6 +491,39 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches.count == 1 && reported.withLock { $0.count } == 1)
     processor.abandon()
     #expect(reported.withLock { $0.count } == 1, "there is nothing left")
+  }
+
+  /// The report of the shutdown has said it.
+  @Test func aHandleThatWasShutDownIsNotCalledAbandoned() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock(0))
+    let processor = processor(exporter, size: 10) { _ in reported.withLock { $0 += 1 } }
+    let token = try #require(token)
+    for item in 1...4 { processor.add(item, token) }
+    try await eventually { exporter.batches.count == 1 }
+    let isDone = Lock(false)
+    processor.shutdown(by: .now()) { _ in isDone.withLock { $0 = true } }
+    try await eventually { isDone.withLock { $0 } }
+    processor.abandon()
+    #expect(reported.withLock { $0 } == 0)
+    try await exporter.complete()
+  }
+
+  /// Another signal can still be on its way when this one is done, and the call lasts until then.
+  @Test func aWindowHearsOfFailuresUntilItCloses() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, batch: 1)
+    let (window, isDone) = (FailureWindow(), Lock(false))
+    processor.flush(by: .now() + 600, window) { isDone.withLock { $0 = true } }
+    #expect(isDone.withLock { $0 }, "nothing was waiting")
+    let token = try #require(token)
+    processor.add(1, token)
+    try await exporter.complete(.failure(Failed(number: 1)))
+    try await eventually { window.failures.errors.count == 1 }
+    window.close()
+    processor.add(2, token)
+    try await exporter.complete(.failure(Failed(number: 2)))
+    processor.queue.sync {}
+    #expect(window.failures.errors.compactMap { ($0 as? Failed)?.number } == [1])
   }
 
   @Test func theExporterHearsOfAClosedGate() {

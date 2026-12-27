@@ -41,6 +41,19 @@ private let key = """
 
   """
 
+/// As `openssl ecparam -genkey` writes it, with the name of the curve before the key.
+private let curveKey = """
+  -----BEGIN EC PARAMETERS-----
+  BggqhkjOPQMBBw==
+  -----END EC PARAMETERS-----
+  -----BEGIN EC PRIVATE KEY-----
+  MHcCAQEEIJdbTaKu9QpeA8mnFCr69kxy/BgDUxgrY2m+MLQjEro6oAoGCCqGSM49
+  AwEHoUQDQgAEaFxOtLAHuJqApP81qPv1dA+ryqP1PJlNtb0L7ekhCDI0OOMl9QIo
+  fsD7eibHC52/HB2FejnJCYZzSD0utEbjeg==
+  -----END EC PRIVATE KEY-----
+
+  """
+
 private let lockedKey = """
   -----BEGIN ENCRYPTED PRIVATE KEY-----
   MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBA6kVf1/i0ai3Bpin40
@@ -110,7 +123,7 @@ private let lockedKey = """
 
   @Test(arguments: [
     "novalue", "=1", "a b=1", "é=1", "a:b=1", "k=a%0D%0AX: 1", "k=%00", "k=%zz", "k=é", "Content-Type=x",
-    "user-agent=x", "HOST=x", "Transfer-Encoding=chunked", "k=%7F",
+    "user-agent=x", "HOST=x", "Transfer-Encoding=chunked", "k=%7F", "accept-encoding=br",
   ])
   func leavesOutWhatIsNoHeader(_ list: String) throws {
     #expect(try configuration(["HEADERS": list], reports: 1).headers.isEmpty)
@@ -150,7 +163,15 @@ private let lockedKey = """
     let broken = "-----BEGIN CERTIFICATE-----\nnot a cert\n-----END CERTIFICATE-----\n"
     try Data(broken.utf8).write(to: URL(fileURLWithPath: bad))
     let other = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
-    for text in ["nothing", "", other, certificate + broken, String(certificate.dropLast(40)), key] {
+    // A sequence of DER that is no certificate.
+    let sequence = "-----BEGIN CERTIFICATE-----\nMAMCAQE=\n-----END CERTIFICATE-----\n"
+    let first = certificate.split(separator: "\n").prefix(2).joined(separator: "\n")
+    let commented = first + "\nnot: this\n" + certificate.split(separator: "\n").dropFirst(2).joined(separator: "\n")
+    for text in [
+      "nothing", "", other, sequence, commented, certificate + sequence, certificate + broken,
+      String(certificate.dropLast(40)),
+      key,
+    ] {
       let path = directory.appendingPathComponent("c.pem").path
       try Data(text.utf8).write(to: URL(fileURLWithPath: path))
       #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CERTIFICATE", path: path)) {
@@ -182,6 +203,10 @@ private let lockedKey = """
       #expect(throws: Libo11yError.unsupportedClientCertificate(variable: variable)) { try configuration(both) }
     #else
       #expect(try configuration(both).clientCertificate == .init(certificate: good, key: goodKey))
+      let curve = directory.appendingPathComponent("ec.pem").path
+      try Data((curveKey + certificate).utf8).write(to: URL(fileURLWithPath: curve))
+      let one = with(["CLIENT_CERTIFICATE": curve, "CLIENT_KEY": curve, "CERTIFICATE": curve])
+      #expect(try configuration(one).clientCertificate == .init(certificate: curve, key: curve))
       for path in [bad, good, locked] {
         #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CLIENT_KEY", path: path)) {
           try configuration(both.merging(["CLIENT_KEY": path]) { $1 })

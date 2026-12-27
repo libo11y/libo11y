@@ -105,28 +105,29 @@ extension Telemetry {
 
   /// Calls `completion` once, by `deadline`.
   func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
-    gather(by: deadline.reserved(1), until: deadline, completion) { processor, step, done in
-      processor.flush(by: step, completion: done)
+    let step = deadline.reserved(1)
+    gather(until: deadline, completion) { processor, window, done in
+      processor.flush(by: step, window, completion: done)
     }
   }
 
-  /// Runs `start` for every processor and joins what they report until `end`. The processors get the deadline
-  /// `step`, which is a little earlier, so one that runs out of time can still say what went wrong.
+  /// Runs `start` for every processor and joins what they report until `end`. The processors get a deadline that is
+  /// a little earlier, so one that runs out of time can still say what went wrong.
   @discardableResult
   private func gather(
-    by step: DispatchTime, until end: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void,
-    _ start:
-      @escaping @Sendable (any FlushableProcessor, DispatchTime, @escaping @Sendable (ExportFailures) -> Void) -> Void
+    until end: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void,
+    _ start: @escaping @Sendable (any FlushableProcessor, FailureWindow, @escaping @Sendable () -> Void) -> Void
   ) -> Gathering {
     let processors =
       spanProcessors.map { (Signal.traces, $0 as any FlushableProcessor) }
       + logs.processors.map { (Signal.logs, $0 as any FlushableProcessor) }
     let gathering = Gathering(processors.map(\.0), completion)
     for (index, (_, processor)) in processors.enumerated() {
+      let window = gathering.windows[index]
       if processor.isQuick {
-        start(processor, step) { gathering.finish(index, $0) }
+        start(processor, window) { gathering.finish(index) }
       } else {
-        processorQueues[index].async { start(processor, step) { gathering.finish(index, $0) } }
+        processorQueues[index].async { start(processor, window) { gathering.finish(index) } }
       }
     }
     gathering.end(at: end)
@@ -137,34 +138,36 @@ extension Telemetry {
 /// Collects what each processor reports, until all have or time runs out.
 final class Gathering: Sendable {
   private struct State {
-    /// The signals of the processors that have not reported, by their number.
-    var waiting: [Int: Signal]
-    var report = Telemetry.ExportReport()
+    /// The numbers of the processors that have not reported.
+    var waiting: Set<Int>
     var completion: (@Sendable (Telemetry.ExportReport) -> Void)?
     var endTimer: (@Sendable () -> Void)?
+    /// Whether time ran out.
+    var isOver = false
   }
 
+  private let signals: [Signal]
+  /// What fails in each processor until the last one has finished.
+  let windows: [FailureWindow]
   private let state: Lock<State>
 
+  /// `signals` has the signal of each processor.
   init(_ signals: [Signal], _ completion: @escaping @Sendable (Telemetry.ExportReport) -> Void) {
-    state = Lock(
-      State(waiting: .init(uniqueKeysWithValues: zip(signals.indices, signals)), completion: completion))
+    self.signals = signals
+    windows = signals.map { _ in FailureWindow() }
+    state = Lock(State(waiting: Set(signals.indices), completion: completion))
   }
 
-  func finish(_ number: Int, _ failures: ExportFailures) {
-    complete { state in
-      guard let signal = state.waiting.removeValue(forKey: number) else { return }
-      state.report[signal] += failures.summary
-    }
-  }
+  func finish(_ number: Int) { complete { $0.waiting.remove(number) } }
 
   /// What is known now.
-  var partialReport: Telemetry.ExportReport {
-    state.withLock { state in
-      var report = state.report
-      report.add(unfinished: state.waiting.values)
-      return report
-    }
+  var partialReport: Telemetry.ExportReport { report(unfinished: state.withLock { $0.waiting }) }
+
+  private func report(unfinished: Set<Int>) -> Telemetry.ExportReport {
+    var report = Telemetry.ExportReport()
+    for (index, signal) in signals.enumerated() { report[signal] += windows[index].failures.summary }
+    report.add(unfinished: unfinished.map { signals[$0] })
+    return report
   }
 
   func end(at deadline: DispatchTime) {
@@ -172,10 +175,7 @@ final class Gathering: Sendable {
     complete { _ in }
     if state.withLock({ $0.completion == nil }) { return }
     let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { [self] in
-      complete { state in
-        state.report.add(unfinished: state.waiting.values)
-        state.waiting = [:]
-      }
+      complete { $0.isOver = true }
     }
     let isWaiting = state.withLock { state in
       state.endTimer = endTimer
@@ -187,10 +187,11 @@ final class Gathering: Sendable {
   private func complete(_ change: (inout State) -> Void) {
     let finished: (() -> Void)? = state.withLock { state in
       change(&state)
-      guard state.waiting.isEmpty, let completion = state.completion.take() else { return nil }
-      return { [report = state.report, endTimer = state.endTimer] in
+      guard state.waiting.isEmpty || state.isOver, let completion = state.completion.take() else { return nil }
+      return { [self, unfinished = state.waiting, endTimer = state.endTimer] in
         endTimer?()
-        completion(report)
+        for window in windows { window.close() }
+        completion(report(unfinished: unfinished))
       }
     }
     finished?()
@@ -233,7 +234,14 @@ enum Lifecycle {
 extension Telemetry {
   /// Calls `completion` once, by `deadline`.
   func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
+    /// What ends the timer, and whether the caller has gone on and needs none.
+    let timer = Lock((end: (@Sendable () -> Void)?.none, isDone: false))
     let once = callingOnce { (report: ExportReport) in
+      let end = timer.withLock { timer in
+        timer.isDone = true
+        return timer.end.take()
+      }
+      end?()
       // Whoever has waited for this may set libo11y up again.
       Libo11y.release(self)
       completion(report)
@@ -250,25 +258,38 @@ extension Telemetry {
       case .stopped(let report): return .done(report)
       }
     }
-    if case .done(let report) = step { return once(report) }
-    DispatchQueue.timers.async(atDeadline: deadline) { [weak self, signals] in
+    switch step {
+    case .done(let report): return once(report)
+    case .start: endExports(by: deadline, once)
+    case .wait: break
+    }
+    // The timer comes last, so it finds what the exports have said, also when there is no time at all.
+    let end = DispatchQueue.timers.async(atDeadline: deadline) { [weak self, signals] in
       // A handle that is gone by then has reported.
       let progress = self?.shutdownProgress.withLock { $0 }
       once(progress?.partialReport ?? ExportReport(unfinished: signals))
     }
-    guard case .start = step else { return }
+    let isDone = timer.withLock { timer in
+      timer.end = end
+      return timer.isDone
+    }
+    if isDone { end() }
+  }
+
+  private func endExports(by deadline: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void) {
     // A log sink may block, so what follows the exports has a queue of its own.
     let queue = DispatchQueue(label: "ing.o11y.libo11y.shutdown", qos: .userInitiated)
-    // What comes after the exports needs a little time too.
+    // Each step ends a little before the one that waits for it, and what comes after the exports needs time too.
+    let (step, latest) = (deadline.reserved(1), deadline.reserved(0.7))
     let progress = gather(
-      by: deadline.reserved(1), until: deadline.reserved(0.5),
+      until: deadline.reserved(0.5),
       { report in
         queue.async {
           self.finishShutdown(report, by: deadline)
-          once(report)
+          completion(report)
         }
       }
-    ) { processor, step, done in processor.shutdown(by: step, completion: done) }
+    ) { processor, window, done in processor.shutdown(by: step, latest: latest, window, completion: done) }
     shutdownProgress.withLock { $0 = progress }
   }
 
@@ -297,7 +318,7 @@ extension Telemetry {
         let attributes: [String: AttributeValue] = [
           Spec.Attr.signal: .string(signal.rawValue), "error.type": .string(typeName(of: error)),
         ]
-        log(.info, name, attributes, eventName: name, LogPermission(context: nil, token: token))
+        log(.info, name, attributes, eventName: name, LogPermission(context: nil, token: token), isExported: false)
       }
     }
     if logs.sinks.contains(where: { $0 is ConsoleSink }) { ConsoleSink.drain(by: deadline) }

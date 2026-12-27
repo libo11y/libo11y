@@ -1,3 +1,4 @@
+import CLibo11yCurl
 import Foundation
 
 /// A kind of telemetry.
@@ -35,6 +36,17 @@ struct ExporterConfiguration: Sendable, Equatable {
 
   init(url: String) { self.url = url }
 
+  /// How the secrets in the headers and in the query of the URL begin. One that is shorter than four characters is
+  /// none.
+  var secrets: [String] {
+    let query = url.split(separator: "?", maxSplits: 1).dropFirst().joined()
+    let values = query.split(separator: "&").map { String($0.split(separator: "=", maxSplits: 1).last ?? "") }
+    // Such as `Bearer` and what follows it.
+    let words = (headers.map(\.value) + values + values.compactMap(\.removingPercentEncoding))
+      .flatMap { $0.split(separator: " ") }
+    return words.filter { $0.count >= 4 && !["bearer", "basic"].contains($0.lowercased()) }.map { String($0.prefix(8)) }
+  }
+
   init(_ signal: Signal, _ variables: [String: String], report: (String) -> Void) throws(Libo11yError) {
     let reader = Reader(signal: signal, variables: variables)
     if let (variable, name) = reader.value("PROTOCOL"), name != "http/protobuf" {
@@ -60,7 +72,7 @@ struct ExporterConfiguration: Sendable, Equatable {
     // Nothing reads the files for an endpoint without TLS, which another signal may have.
     guard endpoint.isSecure else { return }
     if let (variable, path) = reader.value("CERTIFICATE") {
-      let blocks = try Self.blocks(variable, path) { $0.label.hasSuffix("CERTIFICATE") }
+      let blocks = try Self.certificates(variable, path)
       #if canImport(Darwin)
         guard let anchors = Anchors(blocks) else { throw .invalidCertificate(variable: variable, path: path) }
         self.anchors = anchors
@@ -74,12 +86,25 @@ struct ExporterConfiguration: Sendable, Equatable {
         // No public API makes an identity from such files.
         throw .unsupportedClientCertificate(variable: certificate.variable)
       #else
-        _ = try Self.blocks(certificate.variable, certificate.value) { $0.label.hasSuffix("CERTIFICATE") }
+        _ = try Self.certificates(certificate.variable, certificate.value)
         // OpenSSL would ask for the password of a key on the terminal.
-        _ = try Self.blocks(key.variable, key.value) { $0.label.hasSuffix("PRIVATE KEY") && !$0.isEncrypted }
+        let keys = try Self.blocks(key.variable, key.value) { $0.label.hasSuffix("PRIVATE KEY") && !$0.isEncrypted }
+        guard keys.allSatisfy({ $0.isReadable(libo11y_is_private_key) }) else {
+          throw .invalidCertificate(variable: key.variable, path: key.value)
+        }
         clientCertificate = .init(certificate: certificate.value, key: key.value)
       #endif
     }
+  }
+
+  private static func certificates(_ variable: String, _ path: String) throws(Libo11yError) -> [PEMBlock] {
+    let blocks = try blocks(variable, path) { $0.label.hasSuffix("CERTIFICATE") }
+    #if os(Linux)
+      guard blocks.allSatisfy({ $0.isReadable(libo11y_is_certificate) }) else {
+        throw .invalidCertificate(variable: variable, path: path)
+      }
+    #endif
+    return blocks
   }
 
   /// The blocks of the file that `isWanted` picks. It throws when there is none.
@@ -87,13 +112,14 @@ struct ExporterConfiguration: Sendable, Equatable {
     _ variable: String, _ path: String, _ isWanted: (PEMBlock) -> Bool
   ) throws(Libo11yError) -> [PEMBlock] {
     let blocks = PEMBlock.read(path)?.filter(isWanted) ?? []
-    if blocks.isEmpty { throw .invalidCertificate(variable: variable, path: path) }
+    if blocks.isEmpty || !blocks.allSatisfy(\.isSequence) { throw .invalidCertificate(variable: variable, path: path) }
     return blocks
   }
 
   /// Headers that belong to the request itself.
   private static let ownHeaders: Set = [
-    "connection", "content-encoding", "content-length", "content-type", "expect", "host", "transfer-encoding",
+    "accept-encoding", "connection", "content-encoding", "content-length", "content-type", "expect", "host",
+    "transfer-encoding",
     "user-agent",
   ]
 

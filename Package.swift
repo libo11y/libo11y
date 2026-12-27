@@ -59,7 +59,9 @@ let package = Package(
     // libcurl, which exports on Linux. It is empty elsewhere.
     .target(
       name: "CLibo11yCurl", path: "swift/Sources/CLibo11yCurl", cSettings: cSettings,
-      linkerSettings: [.linkedLibrary("curl", .when(platforms: [.linux]))]),
+      linkerSettings: [
+        .linkedLibrary("curl", .when(platforms: [.linux])), .linkedLibrary("dl", .when(platforms: [.linux])),
+      ]),
     // The signal handler of a shutdown. Swift code cannot run in one.
     .target(name: "CLibo11ySignal", path: "swift/Sources/CLibo11ySignal", cSettings: cSettings),
     .target(

@@ -35,12 +35,15 @@ int libo11y_signal_pipe(void) {
 // This interrupts a thread anywhere, so it calls only what POSIX allows in a signal handler.
 static void notify(int signal) {
   int saved = errno;
-  // The next signal does again what it did before, however busy the process is.
-  sigaction(signal, &before_catch[signal], NULL);
+  // The next signal does again what it did before, however busy the process is. A handler that the host has set
+  // since, and that calls this one, stays.
+  bool is_released = libo11y_signal_release(signal);
   if (getpid() != owner) {
     // A forked child has the same pipe, and its signals are not the parent's. This one comes again after this
     // handler has returned.
-    raise(signal);
+    if (is_released) {
+      raise(signal);
+    }
   } else {
     unsigned char number = (unsigned char)signal;
     ssize_t written = write(ends[1], &number, 1);
@@ -70,9 +73,8 @@ bool libo11y_signal_catch(int signal) {
   return sigaction(signal, &action, NULL) == 0;
 }
 
-void libo11y_signal_release(int signal) {
+bool libo11y_signal_release(int signal) {
   struct sigaction now;
-  if (sigaction(signal, NULL, &now) == 0 && now.sa_handler == notify) {
-    sigaction(signal, &before_catch[signal], NULL);
-  }
+  return sigaction(signal, NULL, &now) == 0 && now.sa_handler == notify &&
+         sigaction(signal, &before_catch[signal], NULL) == 0;
 }

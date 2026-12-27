@@ -246,7 +246,7 @@ libo11y encodes OTLP protobuf itself. The encoder writes the message types that 
 The settings come from the `OTEL_EXPORTER_OTLP_*` variables, where the variable of a signal wins over the general one. `Options.environment` can give them in code.
 
 - The default endpoint is `http://localhost:4318`, as OpenTelemetry specifies. A general endpoint gets `/v1/traces` or `/v1/logs` added to its path, and one of a signal is used as it is. The query stays, because some collectors take their key there.
-- Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate or key file with nothing usable in it, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header.
+- Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate or key file with nothing usable in it, for which libo11y asks the OpenSSL that libcurl uses, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header. The text of a collector that repeats one of them is not shown either.
 - User information in an endpoint is not sent, which is reported. Nobody can replace the headers that belong to the request itself.
 
 The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure.
@@ -280,13 +280,13 @@ Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variab
 
 ### Flush and shutdown
 
-`await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return an `ExportReport`. It has the errors of each signal, the first five that differ and a count of the others. Neither throws, because an application has nothing to do about it. Cancelling the task that waits ends neither, because a program often shuts down when it is cancelled.
+`await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return an `ExportReport`. It has each export that failed until the call was over, by signal: the first five errors that differ and a count of the others. Neither throws, because an application has nothing to do about it. Cancelling the task that waits ends neither, because a program often shuts down when it is cancelled.
 
 - A flush covers everything recorded before the call, including a batch that is already being sent. Overlapping flushes each report on their own boundary.
 - Both collect metrics before exporting.
 - The caller resumes at the deadline whatever is still running. libo11y does not wait for it in a task group, because a group waits for children that ignore cancellation.
 - An export belongs to its processor and has its own timeout. A caller that reaches its deadline stops waiting and does not cancel an export that another caller may be waiting for. If the export succeeds later, its batch is still marked as sent.
-- The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. A retry wait ends when shutdown begins, or at the time that the collector asked for. Each processor or callback may have one stuck operation. One that can block runs on a queue of its own, so it holds up neither the caller nor another signal.
+- The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. What is still in the queue then is forgotten. A retry wait ends when shutdown begins, or at the time that the collector asked for. Each processor or callback may have one stuck operation. One that can block runs on a queue of its own, so it holds up neither the caller nor another signal.
 - Shutdown runs once, and later callers get the same report or their own timeout.
 - When a signal fails, shutdown emits `o11y.telemetry.dropped` to the console and the extra sinks. The export of logs has ended by then, as in Go.
 - After that it drains the console, whose queue can hold lines that nobody has read yet, and ends the export threads.
@@ -295,7 +295,7 @@ Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variab
 
 `forceFlushAndWait` and `shutdownAndWait` block the caller's thread, for programs without an async `main`. The compiler refuses them in asynchronous code.
 
-`shutdownOnSignals()` exists on macOS and Linux. It waits for SIGINT or SIGTERM with a signal handler that writes to a pipe. A signal source of Dispatch is not enough: it hears of a signal before a thread has taken it, and giving the signal back then ended the process in tests. The handler itself lets its signal do again what it did before, so a second one ends a program at once, however busy that is, unless the host has set a handler meanwhile. In a forked child a signal does what it did before from the first one on.
+`shutdownOnSignals()` exists on macOS and Linux. It waits for SIGINT or SIGTERM with a signal handler that writes to a pipe. A signal source of Dispatch is not enough: it hears of a signal before a thread has taken it, and giving the signal back then ended the process in tests. The handler itself lets its signal do again what it did before, so the same signal ends a program the second time, however busy that is, unless the host has set a handler meanwhile. The other signals follow when the shutdown begins. In a forked child a signal does what it did before from the first one on.
 
 ### HTTP client
 

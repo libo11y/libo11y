@@ -50,6 +50,10 @@ final class ManualTransport: HTTPTransport {
   func stop(by deadline: DispatchTime, completion: @escaping @Sendable (Bool) -> Void) { completion(true) }
 }
 
+extension OTLPExporter {
+  fileprivate func end(by deadline: DispatchTime) { stop(by: deadline, latest: deadline + .milliseconds(100)) }
+}
+
 private let ok = HTTPOutcome.reply(.init(status: 200))
 
 private func reply(_ status: Int, _ body: String = "", retryAfter: String? = nil) -> HTTPOutcome {
@@ -338,6 +342,50 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     #expect(try await waiting.result() == nil)
   }
 
+  /// A shutdown or the end of the handle does not wait until the exporter has time to listen.
+  @Test(arguments: [false, true]) func endsWhileItEncodes(_ isAbandoned: Bool) async throws {
+    let subject = Subject(ManualTransport(ok), encodingTime: 500_000)
+    subject.export([1], token)
+    usleep(100_000)
+    if isAbandoned { subject.exporter.abandon() } else { subject.exporter.end(by: .now() + 0.05) }
+    #expect(try await subject.result() == .timedOut(reason: ""))
+    #expect(subject.bodies.isEmpty)
+  }
+
+  /// Nothing is left to be sent again.
+  @Test func aBusyCollectorDoesNotKeepAnEmptyBatch() async throws {
+    let (gate, mine) = try openGate()
+    let subject = Subject(ManualTransport())
+    subject.export([1], mine)
+    try await eventually { subject.bodies.count == 1 }
+    gate.close()
+    subject.transport.answer(reply(503, retryAfter: "500"))
+    #expect(try await subject.result() == nil)
+  }
+
+  /// A collector can repeat the request in its answer.
+  @Test(arguments: [
+    "POST /v1/traces?key=exampleVALUE HTTP/1.1", "bad token abcd1234", "the key was exampl",
+    "caf\u{e9} \u{e9}t\u{e9} secret",
+  ])
+  func showsNoSecretOfTheRequest(_ text: String) async throws {
+    var partial = ProtobufWriter()
+    partial.message(1) {
+      $0.varint(1, 1)
+      $0.string(2, text)
+    }
+    let answers = [reply(400, text), reply(503, text), .reply(.init(status: 200, body: partial.bytes))]
+    for answer in answers {
+      let subject = Subject(ManualTransport(answer), first: 1_000_000) {
+        $0.url = "http://c/v1/traces?key=exampleVALUE&n=1&k=caf%C3%A9%20%C3%A9t%C3%A9%20secret"
+        $0.headers = [.init(name: "Authorization", value: "Bearer abcd1234efgh"), .init(name: "x", value: "bad")]
+      }
+      subject.export([1], token)
+      let error = try #require(try await subject.result())
+      #expect("\(error)".contains("is not shown") == (text != "the key was exampl"), "\(error)")
+    }
+  }
+
   /// Encoding takes time too.
   @Test func sendsNothingAfterItsDeadline() async throws {
     let subject = Subject(ManualTransport(ok), encodingTime: 100_000) { $0.timeout = 50_000_000 }
@@ -367,9 +415,42 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
       result.withLock { if case .success = found { $0 = true } else { $0 = false } }
     }
     try await eventually { transport.isSent.withLock { $0 } }
-    exporter.stop(by: .now() + 0.05)
+    exporter.end(by: .now() + 0.05)
     try await eventually { result.withLock { $0 != nil } }
     #expect(result.withLock { $0 } == true)
+  }
+
+  /// A transport that cannot end a request, such as one that waits for a name server, hides no reason.
+  @Test func aTransportThatDoesNotAnswerHidesNothing() async throws {
+    final class Deaf: HTTPTransport {
+      let sent = Lock(0)
+      func send(_: HTTPRequest, completion: @escaping @Sendable (HTTPOutcome) -> Void) -> @Sendable () -> Void {
+        let isFirst = sent.withLock { count in
+          count += 1
+          return count == 1
+        }
+        if isFirst { completion(reply(503, "busy", retryAfter: "0")) }
+        return {}
+      }
+      func stop(by deadline: DispatchTime, completion: @escaping @Sendable (Bool) -> Void) { completion(false) }
+    }
+    let (transport, result) = (Deaf(), Lock<(any Error)?>(nil))
+    var retry = OTLPExporter<UInt8>.Retry()
+    retry.first = 0.01
+    let exporter = OTLPExporter<UInt8>(ExporterConfiguration(url: "http://c"), transport, retry: retry) { _ in
+    } encode: {
+      $0
+    }
+    exporter.export([.init(item: 1, token: token)]) { found in
+      if case .failure(let error) = found { result.withLock { $0 = error } }
+    }
+    try await eventually { transport.sent.withLock { $0 } == 2 }
+    let latest = DispatchTime.now() + 0.2
+    exporter.stop(by: .now(), latest: latest)
+    try await eventually { result.withLock { $0 != nil } }
+    #expect(DispatchTime.now() >= latest)
+    let want = Telemetry.ExportError.timedOut(reason: "the collector answered 503: busy")
+    #expect(result.withLock { $0 } as? Telemetry.ExportError == want)
   }
 
   /// `Retry-After` is the least that the collector wants, and libo11y's own wait has no point any more.
@@ -377,7 +458,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     let subject = Subject(ManualTransport(reply(503, retryAfter: "0"), ok), first: 600)
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
-    subject.exporter.stop(by: .now() + 600)
+    subject.exporter.end(by: .now() + 600)
     #expect(try await subject.result() == nil)
     #expect(subject.bodies.count == 2)
   }
@@ -387,7 +468,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
     let start = Clock.monotonic()
-    subject.exporter.stop(by: .now() + 0.2)
+    subject.exporter.end(by: .now() + 0.2)
     #expect(try await subject.result() == .timedOut(reason: ""))
     #expect(Clock.monotonic() - start >= 200_000_000 && subject.transport.cancelled == 1)
     subject.export([2], token)
@@ -401,7 +482,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
     let end = DispatchTime.now() + 600
-    subject.exporter.stop(by: end)
+    subject.exporter.end(by: end)
     #expect(try await subject.result() == nil)
     #expect(subject.transport.sent.last?.request.deadline == end && subject.bodies.count == 2)
 
@@ -409,7 +490,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     let throttled = Subject(ManualTransport(reply(503, retryAfter: "5000"), ok))
     throttled.export([1], token)
     try await eventually { throttled.bodies.count == 1 }
-    throttled.exporter.stop(by: .now() + 600)
+    throttled.exporter.end(by: .now() + 600)
     #expect(try await throttled.result() == .timedOut(reason: "the collector answered 503"))
     #expect(throttled.bodies.count == 1)
   }
@@ -417,7 +498,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   @Test func aRequestOfAShutdownHasItsDeadline() async throws {
     let subject = Subject(ManualTransport(ok))
     let end = DispatchTime.now() + 3
-    subject.exporter.stop(by: end)
+    subject.exporter.end(by: end)
     subject.export([1], token)
     #expect(try await subject.result() == nil)
     #expect(subject.transport.sent.first?.request.deadline == end)

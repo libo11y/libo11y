@@ -19,6 +19,7 @@
 #endif
 #include <curl/curl.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -95,6 +96,40 @@ bool libo11y_curl_quits_quickly(void) {
   bool result = quit_quickly(easy) == CURLE_OK;
   curl_easy_cleanup(easy);
   return result;
+}
+
+// The functions are found by name in the library that libcurl uses, because the headers of OpenSSL are no
+// requirement of libo11y.
+static bool can_read(const char *reader, const char *release, const uint8_t *bytes, size_t length) {
+  void *(*read)(void **, const unsigned char **, long) = NULL;
+  void (*free_object)(void *) = NULL;
+  int (*mark)(void) = NULL;
+  int (*forget)(void) = NULL;
+  // POSIX says that this form works, which a cast between the types does not promise.
+  *(void **)&read = dlsym(RTLD_DEFAULT, reader);
+  *(void **)&free_object = dlsym(RTLD_DEFAULT, release);
+  *(void **)&mark = dlsym(RTLD_DEFAULT, "ERR_set_mark");
+  *(void **)&forget = dlsym(RTLD_DEFAULT, "ERR_pop_to_mark");
+  if (read == NULL || free_object == NULL || mark == NULL || forget == NULL) {
+    return true;
+  }
+  // The host may use OpenSSL on this thread, and must not find an error of ours.
+  mark();
+  void *object = read(NULL, &bytes, (long)length);
+  forget();
+  if (object == NULL) {
+    return false;
+  }
+  free_object(object);
+  return true;
+}
+
+bool libo11y_is_certificate(const uint8_t *bytes, size_t length) {
+  return can_read("d2i_X509", "X509_free", bytes, length);
+}
+
+bool libo11y_is_private_key(const uint8_t *bytes, size_t length) {
+  return can_read("d2i_AutoPrivateKey", "EVP_PKEY_free", bytes, length);
 }
 
 struct libo11y_curl_loop {
@@ -267,6 +302,8 @@ static bool configure(libo11y_curl_transfer_t *transfer, const libo11y_curl_requ
   SET(CURLOPT_TIMEOUT_MS, request->timeout_ms);
   SET(CURLOPT_NOSIGNAL, 1L);
   SET(CURLOPT_FOLLOWLOCATION, 0L);
+  // Asks for every encoding that libcurl can undo. The limit counts what comes out.
+  SET(CURLOPT_ACCEPT_ENCODING, "");
   // Unset, both would come from the environment.
   SET(CURLOPT_PROXY, request->proxy != NULL ? request->proxy : "");
   SET(CURLOPT_NOPROXY, "");

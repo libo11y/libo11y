@@ -98,6 +98,50 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #expect(try !received(server).contains("o11y.telemetry.dropped"), "the export of logs has ended by then")
   }
 
+  /// A flush waits for the logs, and meanwhile a span that came after it fails.
+  @Test func reportsEveryFailureDuringTheCall() async throws {
+    let answer = DispatchSemaphore(value: 0)
+    let server = try TestServer { _, request in
+      request.head.contains("logs") ? [.wait(answer), .send(TestServer.reply(200))] : [.send(TestServer.reply(400))]
+    }
+    defer { server.stop() }
+    let errors = Lock(0)
+    let telemetry = try make(server, ["OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "1", "OTEL_EXPORTER_OTLP_TIMEOUT": "600000"]) {
+      _ in errors.withLock { $0 += 1 }
+    }
+    telemetry.event("e")
+    async let flushed = telemetry.forceFlush(timeout: .seconds(600))
+    try await eventually { server.requests.count == 1 }
+    telemetry.startSpan("later").end()
+    try await eventually { errors.withLock { $0 } == 1 }
+    answer.signal()
+    let report = await flushed
+    #expect(report.traces as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")] && report.logs.isEmpty)
+  }
+
+  /// What a new grant records does not wait for a collector that was busy during the one before.
+  @Test func aBusyCollectorHoldsNoNewGrantUp() async throws {
+    let busy = "HTTP/1.1 503 X\r\nContent-Type: a/b\r\nRetry-After: 500\r\nContent-Length: 100\r\n\r\nabc"
+    let server = try TestServer { index, _ in
+      index == 0 ? [.send(Array(busy.utf8)), .hang] : [.send(TestServer.reply(200))]
+    }
+    defer { server.stop() }
+    let gate = RecordingGate.closed()
+    gate.open()
+    let telemetry = try make(
+      server, ["OTEL_LOGS_EXPORTER": "none", "OTEL_EXPORTER_OTLP_TIMEOUT": "600000"], gate: gate)
+    telemetry.startSpan("old").end()
+    async let old = telemetry.forceFlush(timeout: .seconds(600))
+    try await eventually { server.requests.count == 1 }
+    try await Task.sleep(nanoseconds: 500_000_000)
+    telemetry.stopRecording()
+    #expect(await old.isComplete)
+    gate.open()
+    telemetry.startSpan("new").end()
+    #expect(await telemetry.forceFlush(timeout: .seconds(60)).isComplete)
+    #expect(try received(server) == ["old", "new"])
+  }
+
   /// The report must not say that all is well.
   @Test func reportsWhatTheCollectorTookOnlyInPart() async throws {
     var answer = ProtobufWriter()
@@ -111,6 +155,21 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let report = await telemetry.shutdown()
     #expect(report.traces as? [Telemetry.ExportError] == [.partiallyRejected(count: 2, message: "")])
     #expect(sink.dropped.count == 1 && server.requests.count == 1)
+  }
+
+  /// A collector or a proxy before it may compress its answer.
+  @Test func readsACompressedAnswer() async throws {
+    var answer = ProtobufWriter()
+    answer.message(1) { $0.varint(1, 2) }
+    let body = try #require(Gzip.compress(answer.bytes))
+    let head = "HTTP/1.1 200 X\r\nContent-Encoding: gzip\r\nContent-Length: \(body.count)\r\n\r\n"
+    let server = try TestServer { _, _ in [.send(Array(head.utf8) + body)] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"])
+    telemetry.startSpan("a").end()
+    #expect(
+      await telemetry.shutdown().traces as? [Telemetry.ExportError] == [.partiallyRejected(count: 2, message: "")])
+    #expect(server.requests.first?.header("Accept-Encoding")?.contains("gzip") == true)
   }
 
   @Test func aFlushEndsInTimeAndItsExportGoesOn() async throws {
@@ -177,6 +236,30 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #expect(server.requests.count == 1)
   }
 
+  /// There is nothing to wait for, so the report has no fault.
+  @Test func aShutdownWithoutTimeFindsNothingToSend() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    for _ in 0..<50 { #expect(try await make(server).shutdown(timeout: .zero).isComplete) }
+  }
+
+  /// The export of logs has ended, also for a processor that would still take a record.
+  @Test func theDroppedEventIsNotExported() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    defer { server.stop() }
+    let (exported, sink) = (MemoryProcessor<Telemetry.LogRecord>(), Sink())
+    var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
+    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url])
+    options.writesLogsToConsole = false
+    options.logSinks = [sink]
+    options.errorHandler = { _ in }
+    options.logProcessors = [exported]
+    let telemetry = try Libo11y.make(options)
+    telemetry.startSpan("a").end()
+    #expect(await telemetry.shutdown().traces.count == 1)
+    #expect(sink.dropped.count == 1 && exported.items.isEmpty)
+  }
+
   /// Nothing that an application does in a log sink holds a caller longer than it wants.
   @Test func aBlockedSinkHoldsNoCaller() async throws {
     let server = try TestServer { _, _ in [.pause(0.5), .send(TestServer.reply(400))] }
@@ -199,13 +282,44 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     leave.signal()
   }
 
+  /// The report can be ready before the call has set its timer.
+  @Test func aBlockedSinkHoldsNoCallerWhenTheReportComesAtOnce() async throws {
+    final class Failing: TelemetryProcessor {
+      let isQuick = true
+      func add(_ item: SpanData, _ token: RecordingToken) {}
+      func discard() {}
+      func flush(by: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void) { completion() }
+      func shutdown(
+        by: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+      ) {
+        window.add(Telemetry.ExportError.unreachable(reason: "x"))
+        completion()
+      }
+    }
+    let leave = DispatchSemaphore(value: 0)
+    let returned = Lock(0)
+    let count = 200
+    for _ in 0..<count {
+      var parts = Telemetry.Parts(policy: .standard)
+      parts.spanProcessors = [Failing()]
+      parts.logs.sinks = [Sink { _ in leave.wait() }]
+      Telemetry(parts).shutdown(by: .now() + 0.2) { report in
+        returned.withLock { $0 += report.traces.count == 1 ? 1 : 0 }
+      }
+    }
+    defer { for _ in 0..<count { leave.signal() } }
+    try await eventually { returned.withLock { $0 } == count }
+  }
+
   /// A processor that never answers hides nothing of what another one says.
   @Test func aStuckProcessorHoldsNobody() async throws {
     final class Stuck: TelemetryProcessor {
       func add(_ item: SpanData, _ token: RecordingToken) {}
       func discard() {}
-      func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {}
-      func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {}
+      func flush(by: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void) {}
+      func shutdown(
+        by: DispatchTime, latest: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void
+      ) {}
     }
     let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
     defer { server.stop() }
@@ -279,12 +393,15 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       let calls = Lock(0)
       func add(_ item: SpanData, _ token: RecordingToken) {}
       func discard() {}
-      func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+      func flush(by: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void) {
         calls.withLock { $0 += 1 }
         leave.wait()
       }
-      func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
-        flush(by: deadline, completion: completion)
+      func shutdown(
+        by step: DispatchTime, latest: DispatchTime, _ window: FailureWindow,
+        completion: @escaping @Sendable () -> Void
+      ) {
+        flush(by: step, window, completion: completion)
       }
     }
     let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
@@ -420,6 +537,9 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #endif
   }()
 
+  /// Only one test changes it, before the signal that reads it.
+  nonisolated(unsafe) private var previousHandler: (@convention(c) (Int32) -> Void)?
+
   @Suite(.serialized, .enabled(if: canExport)) struct SignalTests {
     /// The address of the handler, which is 0 for what the system does.
     private func handler(_ signal: Int32) -> Int {
@@ -461,6 +581,29 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       task.cancel()
       #expect(await task.value.isComplete && !action(SIGUSR2))
       signal(SIGUSR2, SIG_DFL)
+    }
+
+    /// A host can set a handler later that also calls the one from before.
+    @Test(.enabled(if: signalsArrive)) func aHandlerThatCallsOursStays() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      let telemetry = try make(server)
+      let task = Task { await telemetry.shutdownOnSignals([SIGUSR2]) }
+      try await eventually { !action(SIGUSR2) }
+      defer { signal(SIGUSR2, SIG_DFL) }
+      var ours = sigaction()
+      #if canImport(Darwin)
+        sigaction(SIGUSR2, nil, &ours)
+        previousHandler = ours.__sigaction_u.__sa_handler
+      #else
+        sigaction(SIGUSR2, nil, &ours)
+        previousHandler = ours.__sigaction_handler.sa_handler
+      #endif
+      signal(SIGUSR2) { previousHandler?($0) }
+      let theirs = handler(SIGUSR2)
+      kill(getpid(), SIGUSR2)
+      #expect(await task.value.isComplete)
+      #expect(handler(SIGUSR2) == theirs)
     }
 
     /// Whoever sends a signal twice means it, however busy the process is.

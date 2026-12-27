@@ -112,6 +112,10 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     (["OTEL_PROPAGATORS": "none,B3"], .unknownPropagator("B3")),
     (["OTEL_TRACES_EXPORTER": "zipkin"], .unknownExporter(variable: "OTEL_TRACES_EXPORTER", name: "zipkin")),
     (
+      ["OTEL_METRICS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "grpc"],
+      .unsupportedProtocol(variable: "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", name: "grpc")
+    ),
+    (
       ["OTEL_LOGS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"],
       .unsupportedProtocol(variable: "OTEL_EXPORTER_OTLP_PROTOCOL", name: "grpc")
     ),

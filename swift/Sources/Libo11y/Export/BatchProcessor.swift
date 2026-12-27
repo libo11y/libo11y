@@ -17,13 +17,16 @@ package protocol FlushableProcessor: Sendable {
   /// again.
   func discard()
 
-  /// Calls `completion` once everything that was added before this call is done, with what failed until then, or
-  /// at `deadline`. What is on its way then goes on.
-  func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void)
+  /// Calls `completion` once everything that was added before this call is done, or at `deadline`. What is on its
+  /// way then goes on. Every export that fails until `window` closes is in it, also one that `completion` did not
+  /// wait for.
+  func flush(by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void)
 
-  /// Takes no more items, and calls `completion` once all others are done, or at `deadline`. Nothing is sent
-  /// after that.
-  func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void)
+  /// Takes no more items, and calls `completion` once all others are done. Nothing is sent after `deadline`, and
+  /// `completion` is called by `latest`, a moment later, so it can still hear of what ended at the deadline.
+  func shutdown(
+    by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  )
 
   /// The handle is gone. Nobody waits for anything any more.
   func abandon()
@@ -32,6 +35,19 @@ package protocol FlushableProcessor: Sendable {
 extension FlushableProcessor {
   package var isQuick: Bool { false }
   package func abandon() {}
+}
+
+/// Collects the exports that fail while a flush or a shutdown lasts.
+package final class FailureWindow: Sendable {
+  private let state = Lock((failures: ExportFailures(), isClosed: false))
+
+  package init() {}
+
+  package var failures: ExportFailures { state.withLock { $0.failures } }
+  var isClosed: Bool { state.withLock { $0.isClosed } }
+
+  package func add(_ error: any Error) { state.withLock { if !$0.isClosed { $0.failures.add(error) } } }
+  package func close() { state.withLock { $0.isClosed = true } }
 }
 
 /// The failed exports of a flush. Many batches can fail in one way, so only the first five errors that differ
@@ -77,8 +93,8 @@ package protocol TelemetryExporter<Item>: Sendable {
   /// Stops sending items with a retired token. Others in the same batch still go out.
   func discard()
 
-  /// Completes the export that is on its way, and every later one, by `deadline`.
-  func stop(by deadline: DispatchTime)
+  /// Ends the export that is on its way, and every later one, at `deadline`, and completes it by `latest`.
+  func stop(by deadline: DispatchTime, latest: DispatchTime)
 
   /// Ends everything at once.
   func abandon()
@@ -124,6 +140,8 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     var reportedDropped = 0
     /// Whether it takes no more items.
     var isClosed = false
+    /// When a shutdown ends.
+    var end: DispatchTime?
     /// Whether nobody is left to hear of a failure.
     var isAbandoned = false
     var hasTimer = false
@@ -132,6 +150,8 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     /// Whether the delay has passed for what is in the queue.
     var isDue = false
     var flushes: [Flush] = []
+    /// Who wants to hear of a failure.
+    var windows: [FailureWindow] = []
     /// How many flushes there were.
     var flushCount = 0
   }
@@ -140,8 +160,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   fileprivate struct Flush {
     let number: Int
     let target: Int
-    var failures = ExportFailures()
-    let completion: @Sendable (ExportFailures) -> Void
+    let completion: @Sendable () -> Void
     /// Ends the timer of its deadline.
     var endTimer: (@Sendable () -> Void)?
   }
@@ -191,17 +210,22 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 
   package var isQuick: Bool { true }
 
-  package func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
-    state.withLock { $0.isClosed = true }
-    // The flush comes first, so it hears of what the exporter gives up at once. It ends a moment later, so it also
-    // hears of what the exporter gives up at the deadline.
-    flush(by: deadline + .milliseconds(30), isLast: true, completion)
-    exporter.stop(by: deadline)
+  package func shutdown(
+    by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow,
+    completion: @escaping @Sendable () -> Void
+  ) {
+    state.withLock { ($0.isClosed, $0.end) = (true, deadline) }
+    // The flush comes first, so it hears of what the exporter gives up at once. The exporter has half of the time
+    // after the deadline, so the flush also hears of what it gives up then.
+    flush(by: latest, isLast: true, window, completion)
+    let between = latest.uptimeNanoseconds - min(deadline, latest).uptimeNanoseconds
+    exporter.stop(by: deadline, latest: DispatchTime(uptimeNanoseconds: latest.uptimeNanoseconds - between / 2))
   }
 
   package func abandon() {
     let (finished, count) = state.withLock { state in
-      let count = state.added - state.finishedCount
+      // After a shutdown the report has said it.
+      let count = state.isClosed ? 0 : state.added - state.finishedCount
       (state.isClosed, state.isAbandoned) = (true, true)
       state.forgetQueue()
       return (state.takeFinishedFlushes(), count)
@@ -211,15 +235,17 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     for flush in finished { flush() }
   }
 
-  package func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
-    flush(by: deadline, isLast: false, completion)
-  }
+  package func flush(
+    by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  ) { flush(by: deadline, isLast: false, window, completion) }
 
   /// After the last flush nothing is sent any more.
   private func flush(
-    by deadline: DispatchTime, isLast: Bool, _ completion: @escaping @Sendable (ExportFailures) -> Void
+    by deadline: DispatchTime, isLast: Bool, _ window: FailureWindow, _ completion: @escaping @Sendable () -> Void
   ) {
     let (number, finished, isWaiting, step) = state.withLock { state in
+      state.windows.removeAll(where: \.isClosed)
+      state.windows.append(window)
       state.flushCount += 1
       let number = state.flushCount
       state.flushes.append(Flush(number: number, target: state.added, completion: completion))
@@ -237,9 +263,9 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
         guard let index = state.flushes.firstIndex(where: { $0.number == number }) else { return nil }
         return state.flushes.remove(at: index)
       }
-      guard var late else { return }
-      late.failures.add(Telemetry.ExportError.timedOut(reason: exporter.problem))
-      late.completion(late.failures)
+      guard let late else { return }
+      window.add(Telemetry.ExportError.timedOut(reason: exporter.problem))
+      late.completion()
     }
     let isStillWaiting = state.withLock { state in
       guard let index = state.flushes.firstIndex(where: { $0.number == number }) else { return false }
@@ -290,8 +316,14 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   private func finish(_ result: Result<Void, any Error>) {
     let (finished, step, dropped, isAbandoned) = state.withLock { state in
       state.exportStart = nil
-      if case .failure(let error) = result {
-        for index in state.flushes.indices { state.flushes[index].failures.add(error) }
+      state.windows.removeAll(where: \.isClosed)
+      if case .failure(let error) = result { for window in state.windows { window.add(error) } }
+      if let end = state.end, end <= .now(), !state.queue.isEmpty {
+        // One error says enough for all that is left.
+        if case .success = result {
+          for window in state.windows { window.add(Telemetry.ExportError.timedOut(reason: "")) }
+        }
+        state.forgetQueue()
       }
       let dropped = state.dropped - state.reportedDropped
       state.reportedDropped = state.dropped
@@ -351,7 +383,7 @@ extension BatchProcessor.State {
     return finished.map { flush in
       {
         flush.endTimer?()
-        flush.completion(flush.failures)
+        flush.completion()
       }
     }
   }
@@ -378,11 +410,12 @@ package final class MemoryProcessor<Item: Sendable>: TelemetryProcessor {
 
   package var isQuick: Bool { true }
 
-  package func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
-    completion(ExportFailures())
-  }
+  package func flush(
+    by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  ) { completion() }
 
-  package func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
-    completion(ExportFailures())
-  }
+  package func shutdown(
+    by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow,
+    completion: @escaping @Sendable () -> Void
+  ) { completion() }
 }

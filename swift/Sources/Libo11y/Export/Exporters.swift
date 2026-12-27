@@ -9,14 +9,15 @@ enum Exporters {
     // Signals share the general variables, and each problem in one is reported once.
     var problems: [String] = []
     var configurations: [(signal: Signal, configuration: ExporterConfiguration)] = []
-    // Metrics follow with their pipeline.
-    for signal in signals where signal != .metrics {
+    for signal in signals {
       let configuration = try ExporterConfiguration(signal, variables) {
         if !problems.contains($0) { problems.append($0) }
       }
       configurations.append((signal, configuration))
     }
     for problem in problems { report(problem) }
+    // Metrics follow with their pipeline. Until then only their variables are checked.
+    configurations.removeAll { $0.signal == .metrics }
 
     let transports = try transports(for: configurations.map(\.configuration))
     parts.transports = transports

@@ -12,8 +12,8 @@
     /// await telemetry.shutdownOnSignals()
     /// ```
     ///
-    /// From the first signal on, all of them do again what they did before. So a second one ends a program that has
-    /// no handler of its own at once.
+    /// After the first signal they do again what they did before. The same signal does so at once, and the others a
+    /// moment later. So a second one ends a program that has no handler of its own.
     @discardableResult
     public func shutdownOnSignals(
       _ signals: [Int32] = [SIGINT, SIGTERM], timeout: Duration = .seconds(5)
@@ -82,7 +82,7 @@
         while read(pipe, &number, 1) == 1 {
           let ended = waits.withLock { waits in
             // Somebody can have come since the signal, which had taken the handler away.
-            libo11y_signal_release(Int32(number))
+            _ = libo11y_signal_release(Int32(number))
             return waits.removeValue(forKey: Int32(number)) ?? []
           }
           for wait in ended { wait.end() }
@@ -105,7 +105,7 @@
         guard var others = waits[signal] else { return }
         others.removeAll { $0 === wait }
         waits[signal] = others.isEmpty ? nil : others
-        if others.isEmpty { libo11y_signal_release(signal) }
+        if others.isEmpty { _ = libo11y_signal_release(signal) }
       }
     }
   }

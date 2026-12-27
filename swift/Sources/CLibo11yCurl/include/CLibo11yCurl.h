@@ -36,6 +36,11 @@ libo11y_curl_state_t libo11y_curl_start(void);
 /// DNS server that does not answer when a request ends. Call it after libo11y_curl_start.
 bool libo11y_curl_quits_quickly(void);
 
+/// Whether the OpenSSL of libcurl can read `bytes`, in DER form, as a certificate or as a key. True when there is
+/// no OpenSSL to ask.
+bool libo11y_is_certificate(const uint8_t *bytes, size_t length);
+bool libo11y_is_private_key(const uint8_t *bytes, size_t length);
+
 /// Many requests at once on one thread. Only libo11y_curl_wake may be called from another one.
 typedef struct libo11y_curl_loop libo11y_curl_loop_t;
 

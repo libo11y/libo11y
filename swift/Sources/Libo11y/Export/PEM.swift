@@ -16,7 +16,9 @@ struct PEMBlock {
     guard let data = try? FileHandle(forReadingAtPath: path)?.readToEnd() else { return nil }
     var blocks: [PEMBlock] = []
     var open: (label: String, lines: [String])?
-    for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+    for line in String(decoding: data, as: UTF8.self).split(
+      omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    {
       let text = trimmed(String(line))
       if let block = open {
         if text == "-----END \(block.label)-----" {
@@ -34,18 +36,23 @@ struct PEMBlock {
   }
 
   private init?(_ label: String, _ lines: [String]) {
-    // An older form of an encrypted key has headers, such as `Proc-Type: 4,ENCRYPTED`.
-    let headers = lines.filter { $0.contains(":") }
-    isEncrypted = label.hasPrefix("ENCRYPTED ") || headers.contains { $0.contains("ENCRYPTED") }
     self.label = label
-    let text = lines.filter { !$0.contains(":") }.joined()
-    guard let content = Data(base64Encoded: text), isEncrypted || Self.isSequence([UInt8](content)) else { return nil }
+    // An older form of a key can begin with headers, such as `Proc-Type: 4,ENCRYPTED`, and an empty line.
+    let count = lines.first?.contains(":") == true ? lines.firstIndex(of: "") ?? lines.count : 0
+    isEncrypted = label.hasPrefix("ENCRYPTED ") || lines[..<count].contains { $0.contains("ENCRYPTED") }
+    guard let content = Data(base64Encoded: lines[count...].joined()) else { return nil }
     self.content = content
   }
 
-  /// Whether `bytes` start with a whole sequence of DER, as every certificate and key does. OpenSSL adds more to
-  /// a `TRUSTED CERTIFICATE`.
-  private static func isSequence(_ bytes: [UInt8]) -> Bool {
+  /// Whether `reader` takes the content.
+  func isReadable(_ reader: (UnsafePointer<UInt8>?, Int) -> Bool) -> Bool {
+    Array(content).withUnsafeBufferPointer { reader($0.baseAddress, $0.count) }
+  }
+
+  /// Whether the content starts with a whole sequence of DER, as every certificate and key does. OpenSSL adds more
+  /// to a `TRUSTED CERTIFICATE`, and writes other blocks before a key.
+  var isSequence: Bool {
+    let bytes = [UInt8](content)
     guard bytes.count > 2, bytes[0] == 0x30 else { return false }
     let first = Int(bytes[1])
     if first < 0x80 { return bytes.count >= 2 + first }

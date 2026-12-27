@@ -125,8 +125,11 @@
       queue.async { [self] in
         if isInvalid { return completion(true) }
         let once = callingOnce(completion)
-        waiting.append(once)
-        queue.async(atDeadline: deadline) { once(false) }
+        let endTimer = queue.async(atDeadline: deadline) { once(false) }
+        waiting.append { hasEnded in
+          endTimer()
+          once(hasEnded)
+        }
       }
     }
 

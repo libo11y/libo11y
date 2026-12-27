@@ -10,7 +10,8 @@ int libo11y_signal_pipe(void);
 /// Sends the next `signal` to the pipe. The one after it does again what it did until now.
 bool libo11y_signal_catch(int signal);
 
-/// Lets `signal` do again what it did before, unless the host has given it another handler since.
-void libo11y_signal_release(int signal);
+/// Lets `signal` do again what it did before, unless the host has given it another handler since. Returns whether
+/// it did.
+bool libo11y_signal_release(int signal);
 
 #endif
