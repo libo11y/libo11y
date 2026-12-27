@@ -15,10 +15,10 @@ enum Gzip {
     defer { deflateEnd(&stream) }
 
     guard let capacity = uInt(exactly: deflateBound(&stream, uLong(length))) else { return nil }
-    var input = input
     let output = [UInt8](unsafeUninitializedCapacity: Int(capacity)) { target, count in
-      let status = input.withUnsafeMutableBufferPointer { source in
-        stream.next_in = source.baseAddress
+      let status = input.withUnsafeBufferPointer { source in
+        // zlib reads the input and never writes it. Its type predates const.
+        stream.next_in = UnsafeMutablePointer(mutating: source.baseAddress)
         stream.avail_in = length
         stream.next_out = target.baseAddress
         stream.avail_out = capacity

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # swift-ios-check.sh: build the Swift package for iOS and run its tests on
-# a simulator.
+# a simulator, then build it for iOS with the bridge traits on, which
+# xcodebuild cannot turn on for a package.
 #
 # Usage: swift-ios-check.sh   (macOS with Xcode)
 #
@@ -40,3 +41,9 @@ LIBO11Y_SWIFT_STRICT=1 xcodebuild test \
 	-parallel-testing-enabled NO \
 	-jobs "$jobs" \
 	CODE_SIGNING_ALLOWED=NO
+
+LIBO11Y_SWIFT_STRICT=1 swift build -j "$jobs" \
+	--traits OpenTelemetryBridge,SwiftServerBridge \
+	--scratch-path "$derived/traits" \
+	--sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+	--triple "$(uname -m)-apple-ios16.0-simulator"

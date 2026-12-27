@@ -72,15 +72,36 @@ A tag of the form `vX.Y.Z` at the root would look like a version of a Go module 
 
 These experiments ran on 2026-12-27 and changed the design where noted.
 
-**`URLSession` on Linux can crash the process.** Small programs sent sequential HTTPS requests to a loopback server that stayed up throughout.
+**`URLSession` on Linux cannot be released safely.** Small programs sent HTTPS requests to a loopback server that stayed up throughout. On Swift 6.4.4 the process often crashed when it released or invalidated a session, after every reply had arrived.
 
 | Use | Swift 6.2.4 | Swift 6.4.4 |
 |---|---|---|
-| One session, 50 requests | 0 of 400 processes crashed | 7 of 400 |
-| One session, 5 requests, then a normal exit | 6 of 400, while exiting | 18 of 400 |
+| One session, kept for the life of the process | 0 of 300 processes crashed | 0 of 300 |
+| One session, released after 20 requests | 0 of 300 | 50 of 300 |
 | A session for each request, 5 requests | 0 of 100, and 7 of 300 in an earlier run with 20 requests | 100 of 100 |
 
-It also calls no TLS challenge there, so it cannot use a private CA or a client certificate, and it buffers the whole body of a refused redirect. libo11y therefore uses libcurl on Linux. Foundation already links the same libcurl, and the official `swift` images include its headers. A prototype completed 20 HTTPS requests in each of 400 processes, 200 for each toolchain, with no failure. It honoured a private CA and a client certificate, refused a redirect, stopped a 1 MiB reply at 64 KiB and met its timeout.
+The first version of this section said that a reused session crashed while it was sending. That was wrong. The test program released the session before it reported its result, and a council reviewer found the mistake. A session kept for the life of a process did not crash.
+
+libo11y still uses libcurl on Linux, for these reasons:
+
+- `URLSession` calls no TLS challenge there, so it cannot use a private CA or a client certificate.
+- It buffers the whole body of a refused redirect.
+- A `make` handle, a test recorder and a shutdown all have to release a session.
+
+**libcurl has hazards of its own.** A prototype ran every transfer on one thread through the multi interface, on libcurl 7.81, 8.5 and 8.18.
+
+| Hazard | Measured | Rule |
+|---|---|---|
+| The process exits while the thread is sending over TLS | 114 and 124 of 200 processes crashed | An `atexit` handler stops and joins the thread. 0 of 200 crashed |
+| A cancelled transfer is waiting for a DNS server that does not answer | The thread stopped for 9.7 seconds | `CURLOPT_QUICK_EXIT` makes it immediate, from libcurl 7.87 |
+| The server closes the connection during a large upload | SIGPIPE killed the process on 7.81 | The thread blocks SIGPIPE |
+| libo11y stops reading a reply that is too long | libcurl reports a write error for a 200 | The HTTP status decides, not libcurl's error |
+| A request is cancelled before the thread has seen it | The cancellation was lost | An early cancellation is remembered |
+| `http_proxy` is set | libcurl uses it without being asked | libo11y sets the proxy itself |
+
+With these rules the prototype completed 4,000 HTTPS requests on each toolchain without a failure, honoured a private CA and a client certificate, and refused a redirect before its body. Cancellation took 3 ms at most. Thread Sanitizer and Address Sanitizer reported nothing.
+
+**Swift's `Mutex` on Linux** makes Thread Sanitizer report races in correct code. A program that only locked and unlocked it had three reports, and the same program with a pthread mutex had none.
 
 **`URLSession` on macOS.** A private CA works through the session delegate. The delegate is asked for a client certificate. Supplying one is not tested yet. The body of a refused redirect is buffered whole, as on Linux.
 
@@ -96,14 +117,14 @@ It also calls no TLS challenge there, so it cannot use a private CA or a client 
 - **S-D2. libo11y owns the pipeline.** Context, spans, metrics, log records, processors, OTLP encoding and transport are libo11y code. The core does not depend on opentelemetry-swift or swift-protobuf. The data model, OTLP and the `OTEL_*` variables follow the OpenTelemetry specification.
 - **S-D3. Bridges for other APIs.** Two optional products route existing instrumentation into libo11y. One implements `OpenTelemetryApi`. The other implements swift-distributed-tracing and swift-metrics, which Swift server libraries use. Each sits behind a package trait that is off by default.
 - **S-D4. Core on Apple and Linux, RUM on iOS and iPadOS.** CI builds and tests the core on both from the first milestone.
-- **S-D5. Minimum versions.** Swift 6.2.4, iOS 16 and macOS 13, in the Swift 6 language mode. Native crash and hang reports need iOS 17, and the README says so.
+- **S-D5. Minimum versions.** Swift 6.2.4, which the manifest declares, iOS 16 and macOS 13, in the Swift 6 language mode. Native crash and hang reports need iOS 17, and the README says so.
 - **S-D6. The application owns every process-wide bootstrap.** swift-log is the logging front door. `LoggingSystem`, `MetricsSystem` and `InstrumentationSystem` stop the process on a second bootstrap, and a library cannot know whether the host already did one. libo11y provides the handler or factory and never calls `bootstrap`.
 - **S-D7. OTLP over HTTP with protobuf only.** `grpc` and `http/json` fail setup with `unsupportedProtocol`.
 - **S-D8. No method swizzling in 0.1.0.** RUM records what the application instruments through libo11y's own types, and observes touches with a gesture recogniser. Requests made by a third-party SDK on its own session are not recorded.
 - **S-D9. MetricKit is the only source of native crashes.** There is no signal handler and no Objective-C exception handler, so one crash is never counted twice.
 - **S-D10. No server framework package in 0.1.0.** `Libo11yHTTP` is framework-neutral. The Hummingbird adapter lives in the example. Hummingbird and Vapor packages follow in a later release.
 - **S-D11. The examples are the first consumer.** Swift gets a version of every example the other languages have.
-- **S-D12. libcurl on Linux.** See M0 results. Apple platforms use `URLSession`. The libo11y HTTP client is for Apple platforms only.
+- **S-D12. libcurl on Linux.** M0 results gives the reasons and the rules. Apple platforms use `URLSession`. The ready-made HTTP client is for Apple platforms only.
 
 ## Package layout
 
@@ -114,7 +135,7 @@ It also calls no TLS challenge there, so it cannot use a private CA or a client 
 | `Libo11yRegistry` | The YAML application registry reader | Apple, Linux | none |
 | `Libo11yRUM` | RUM for UIKit and SwiftUI, with a small C target that reads process start state | iOS, iPadOS | none |
 | `Libo11yTesting` | Recorder, assertions, OTLP/HTTP receiver | Apple, Linux | none |
-| `Libo11yOpenTelemetry` | The `OpenTelemetryApi` bridge, trait `OpenTelemetryBridge` | Apple, Linux | opentelemetry-swift, API only |
+| `Libo11yOpenTelemetry` | The `OpenTelemetryApi` bridge, trait `OpenTelemetryBridge` | Apple, Linux | opentelemetry-swift, API only. SwiftPM also resolves swift-protobuf and swift-atomics, and needs swift-log 1.17.2 |
 | `Libo11ySwiftServer` | The swift-distributed-tracing and swift-metrics bridge, trait `SwiftServerBridge` | Apple, Linux | swift-distributed-tracing, swift-metrics |
 
 ```mermaid
@@ -138,7 +159,9 @@ flowchart TB
 
 An arrow points from a module to one it depends on. The RUM engine has no UIKit code, so its tests run on Linux. The UIKit, SwiftUI and MetricKit files are inside `#if os(iOS)`, so `swift build` at the root works on every platform. RUM calls a function in the C target, so the linker cannot remove it.
 
-With its trait off, a bridge product contains only a type marked unavailable whose message names the trait. The README covers SwiftPM, Xcode 26.4 and later, and a local wrapper package for earlier Xcode versions.
+With its trait off, a bridge product contains stand-ins for its entry points, marked unavailable with a message that names the trait.
+
+On Linux the core needs libcurl with TLS and an asynchronous resolver, and zlib. Building needs `libcurl4-openssl-dev` and `zlib1g-dev`, or `libcurl-devel` and `zlib-devel`, and a missing header stops the build with a message that names them. Running needs the libcurl library, `libcurl4` on Debian and Ubuntu. The official `swift` images and their `slim` variants have what each step needs, but a plain Ubuntu image has no libcurl, and only programs that use `FoundationNetworking` needed it before. The GnuTLS build of libcurl is not supported, because `FoundationNetworking` loads the OpenSSL one. The README covers SwiftPM, Xcode 26.4 and later, and a local wrapper package for earlier Xcode versions.
 
 Sources are in `swift/Sources/`, tests in `swift/Tests/` and examples in `swift/examples/`. Each example is its own package, so its dependencies never reach a consumer. The root `.gitignore` gains `.build/`, `.swiftpm/` and the root `Package.resolved`. CI tests with the lowest and the highest versions that the manifest allows.
 
@@ -148,7 +171,7 @@ Sources are in `swift/Sources/`, tests in `swift/Tests/` and examples in `swift/
 
 `Libo11y.setup(_:)` builds the pipeline, runs the startup canary and then makes the handle the process default. A second call throws `alreadySetup`. `Libo11y.make(_:)` builds a handle without a process default or a canary. Both throw `Libo11yError`, whose cases match Go's errors and messages. Both return a `Telemetry`, a `Sendable` final class. Calls on the hot path never throw and never trap.
 
-State is guarded by one internal lock type, which wraps `OSAllocatedUnfairLock` on Apple platforms and `Mutex` on Linux. Swift's own `Mutex` needs iOS 18.
+State is guarded by one internal lock type, which wraps `OSAllocatedUnfairLock` on Apple platforms and a pthread mutex on Linux. Swift's own `Mutex` needs iOS 18, and Thread Sanitizer does not understand it on Linux.
 
 ### Recording gate
 
@@ -162,7 +185,7 @@ Opening the gate creates a new recording token. Closing it retires that token.
 - A span, record, measurement or request keeps the token it started with. The pipeline checks the token under the lock that commits the work: in an instrument, in a queue, before a file is written and before each send. Work with a retired token is discarded.
 - The task-local context holds a token. If the token is retired, the context reads as empty, so a suspended task cannot pass an old trace, baggage or session into a new grant.
 - Closing the gate clears series, observable baselines, exemplars and queues, and cancels sends.
-- On a RUM handle, the first value of an observable counter series after a grant only sets its baseline and is never exported. This covers a series that appears late or a callback that was stuck, at the cost of losing the first value of a new series.
+- On a RUM handle, an observable counter or up-down counter series without a baseline only sets one, and that value is never exported. This covers the first value after a grant, a series that appears late, one that stops and comes back, and a callback that was stuck. The cost is the first value of a new series.
 - A recording made inside an observable callback uses the token the callback started with.
 - While the gate is closed, the HTTP client injects nothing and removes propagation headers. This includes a server handle that `OTEL_SDK_DISABLED` turned off.
 
@@ -210,9 +233,20 @@ Process metrics are on by default on macOS and Linux and off on iOS.
 
 ### Export
 
-libo11y encodes OTLP protobuf itself. The encoder writes the message types that libo11y sends and nothing else, and stamps the resource schema URL on every signal. It gzips with zlib on every platform, which Apple's SDKs include. On Linux, building needs the `zlib1g-dev` and `libcurl4-openssl-dev` packages, which the official `swift` images include.
+libo11y encodes OTLP protobuf itself. The encoder writes the message types that libo11y sends and nothing else, and stamps the resource schema URL on every signal. It gzips with zlib on every platform, which Apple's SDKs include. 
 
-The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. On Linux one thread runs every transfer through libcurl's multi interface, so a cancellation wakes it at once. A small C target holds the calls that Swift cannot make. A hermetic handle also ignores the proxy variables that libcurl reads by itself. A 3xx reply is a permanent failure. It parses and keeps at most 64 KiB of an OTLP reply and cancels a longer one. On Apple platforms, Foundation buffers the whole body of a refused redirect first, and PARITY.md records this.
+The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure.
+
+It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. The HTTP status decides the result. A 200 whose reply was cut short is a success with an unknown partial-success count, and it is not sent again. On Apple platforms, Foundation buffers the whole body of a refused redirect first, and PARITY.md records this.
+
+On Linux:
+
+- `curl_global_init` runs when the binary is loaded, before the host starts a thread. libo11y never calls `curl_global_cleanup`, because the host may share libcurl. Setup throws a typed error if libcurl has no TLS or a resolver that blocks.
+- Each handle has one transfer thread that owns every libcurl object, or one for each signal where libcurl is older than 7.87. Other threads only add to its queue and wake it. A request's memory stays alive until the thread has removed the transfer. The thread blocks SIGPIPE.
+- `shutdown` stops and joins the thread by its deadline. An `atexit` handler, registered after libcurl's own setup, stops and joins the threads of handles that were not shut down, and waits 2 seconds at most.
+- libo11y sets `CURLOPT_QUICK_EXIT` where libcurl has it. On older versions a DNS server that does not answer can hold one signal's thread for about 10 seconds after a cancellation. Callers still return by their deadline, and the other signals carry on.
+- The proxy comes from the handle's own environment. A hermetic handle has none, and a handle with explicit values uses only those. The same goes for the CA file and directory.
+- A process that forks without calling `exec` cannot use its handle in the child. The README says so.
 
 It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
 
@@ -238,13 +272,23 @@ On Apple platforms, `telemetry.httpClient(configuration:delegate:)` creates a `U
 
 - libo11y copies the configuration and removes propagation headers from its additional headers, whatever their case.
 - It creates each task and registers it before starting it, so a redirect finds the span and token it belongs to.
-- The session delegate forwards every call to the application's delegate, which must be `Sendable`, and reports the optional methods that delegate implements. It checks the request that will actually follow a redirect, after the application's delegate has changed it.
+- The session delegate checks the request that will actually follow a redirect, after the application's callback has changed it.
 - A background configuration is refused with a typed error, because redirects cannot be checked there.
 - `shutdown` stops the instrumentation and leaves the session working, because the application's own requests use it. They then pass through without spans or propagation headers.
 - Only `invalidate()` ends the session. It shares a lock with task creation, and later calls throw a typed error.
 - User information and fragments are removed from a URL before it is recorded. On a RUM handle the query is removed too, except for parameters the application allows.
 
-On Linux there is no such client, because it would send the application's requests through the `URLSession` that crashes. `Libo11yHTTP` has the client side for any library. It takes the method, URL and headers, returns the headers to send, and records the result. It asks the caller for a decision on each redirect. The server examples use it with AsyncHTTPClient in a small adapter.
+A native delegate method receives the `URLSession` itself, so an application could invalidate the session behind libo11y's lock. The delegate parameter is therefore libo11y's own protocol. It has callbacks for TLS challenges, redirects, progress and metrics, and none of them receives the session.
+
+One decision covers both platforms and every redirect: libo11y injects context only when the gate is open, the destination is allowed and no ignored URL matches. Otherwise it removes the propagation headers.
+
+On Linux there is no ready-made client. Linux servers mostly use AsyncHTTPClient, and a `URLSession` cannot be released safely there. `Libo11yHTTP` has the client side for any library:
+
+- `begin` takes the method, URL and headers, applies the decision above, and returns a scope with the headers to send.
+- `redirect` takes the next URL and headers, applies the decision again, and returns the headers for that hop.
+- `end` records the status or error. The scope records the same span, metric, exemplar and cleaned URL as the Apple client.
+
+AsyncHTTPClient has no callback for a redirect, so the example's adapter turns its redirect handling off and follows them itself, with a limit. PARITY.md records the difference between the platforms.
 
 ### HTTP server
 
@@ -347,10 +391,10 @@ The app flushes when it enters the background, inside a background task. If iOS 
 
 ### Taps
 
-A custom gesture recogniser on each of the application's windows reads touches. It never delays, cancels or claims them. It ignores keyboard and text input windows, so typing is never recorded. It attaches only to windows whose class is `UIWindow` or comes from the application's own bundle, because the keyboard has windows of its own. A tap starts its action when the touch ends. A long press starts its action after 500 ms, while the finger is still down. A touch that moves more than 10 points, or that iOS cancels, is neither. A handler that accepts a shorter press than 500 ms runs before the action opens, and the README points it to `rum.withAction`.
+A custom gesture recogniser on each of the application's windows reads touches. It never delays, cancels or claims them. It ignores keyboard and text input windows, so typing is never recorded. It attaches to every window except those whose class belongs to UIKit and is not `UIWindow` itself, because the keyboard has windows of its own. A tap starts its action when the touch ends. A long press starts its action after 500 ms, while the finger is still down. A touch that became a long press does not become a tap when it ends. A touch that moves more than 10 points, or that iOS cancels, is neither. A handler that accepts a shorter press than 500 ms runs before the action opens, and the README points it to `rum.withAction`.
 
 - **UIKit.** The name is the nearest `o11yName` property.
-- **SwiftUI.** `.rumName("open-rooms")` puts an empty, untouchable view behind the control. A tap takes the smallest such view that contains the touch and belongs to the same view controller as the touched view. A sheet and another window each have their own.
+- **SwiftUI.** `.rumName("open-rooms")` puts an empty, untouchable view behind the control. A tap takes the smallest such view that contains the touch and belongs to the same view controller as the touched view. A sheet and another window each have their own. An overlay or `ZStack` shares its controller with what it covers, so a tap on an unnamed part of one can take the name of a covered control. The README says to name overlays.
 - **Privacy.** libo11y does not read `accessibilityLabel` or visible text. It uses an `accessibilityIdentifier` only when the application opts in and the identifier reads as a fixed name. A tap without a name is still recorded, without the attribute.
 - **Rage.** Three taps within a second count when they have the same name, or when they have none and are within 44 points of each other.
 
@@ -364,7 +408,7 @@ App start runs from process start to the first frame of the first scene. There i
 
 Time to initial display runs from the start of a view to the first `CADisplayLink` callback after the view's content is committed. SwiftUI's `onAppear` alone does not show that a frame was displayed.
 
-A slow frame takes at least one and a half times its expected refresh interval, so one missed refresh counts at 60 Hz and at 120 Hz. A frozen frame takes 700 ms or longer and is not also counted as slow. Measurement stops when the app is inactive and starts again from a new baseline after a pause, a scene change or a change of refresh rate.
+A slow frame takes at least one and a half times its expected interval, which is the display link's `targetTimestamp` minus its `timestamp`. Its `duration` is wrong for a 120 Hz screen that runs at 60 Hz. One missed refresh therefore counts at either rate. A frozen frame takes 700 ms or longer and is not also counted as slow. Measurement stops when the app is inactive and starts again from a new baseline after a pause, a scene change or a change of refresh rate.
 
 ### Crashes and hangs
 
@@ -416,7 +460,7 @@ Each example has tests, and CI builds and runs them. The routes, names and attri
 
 - Tests are written first, with Swift Testing. XCTest is used only for UI tests.
 - The conformance suite covers the instance ID, PII token, endpoint sanitizing, detached carrier, registry and RUM summary cases, each in the milestone that implements it.
-- Transport tests run on both platforms against a server with a private CA, a client certificate, a redirect, a reply that is too long and a reply that never comes. On Linux they repeat in many short processes, and any crash fails them.
+- Transport tests run on both platforms against a server with a private CA, a client certificate, a redirect, a 200 and a 503 that are too long, a dropped connection and a reply that never comes, and count the requests the server received. On macOS the client certificate case checks the typed error until M3 supports it. On Linux they also cover every hazard in the M0 table: a process that exits normally during a TLS handshake with and without `shutdown`, a DNS server that does not answer, SIGPIPE on libcurl 7.81, and a proxy variable. Those run in many short processes, and any crash fails them.
 - Encoder tests decode libo11y's bytes with types that swift-protobuf generates from the official OTLP definitions. Only the test target depends on them. They compare every value and allow no unknown field, and cover zero values in optional and one-of fields and negative integers. CI also sends payloads through the real Go gateway, which uses the Collector's decoder.
 - Every upstream defect listed above has a test that asserts the correct value in libo11y.
 - Metric tests cover 1,999, 2,000 and 2,001 series, a filtering view, a duplicate instrument, two readers and concurrent delta collection, and check exact totals.
@@ -471,7 +515,7 @@ SwiftPM treats the plain tag as the publication, and a published version cannot 
 3. The administrator runs `scripts/swift-publish.sh X.Y.Z`. It refuses to continue unless the workflow run for the tag `swift/vX.Y.Z` passed on that commit, and then pushes the tag `X.Y.Z` there. If the tag already exists on that commit it does nothing. If it exists elsewhere it fails.
 4. The plain tag starts a second job. It checks that both tags point to one commit and that the version and changelog match, installs the exact version from GitHub, and publishes the GitHub Release on `swift/vX.Y.Z` as `libo11y-swift vX.Y.Z`. The release is never marked Latest, and a release candidate is marked as a prerelease. Only the job that creates the release can write. The workflow also has a manual trigger that takes the version, so an administrator can run this job again if it fails or never starts.
 
-`scripts/release-tag.sh` routes the two tags to different jobs and accepts only `X.Y.Z` with an optional prerelease suffix. A tag ruleset lets only administrators create, move or delete `swift/v*` and every root tag that starts with a digit or with `v` and a digit. That covers the short and toolchain-specific forms SwiftPM accepts. Before the release candidate, M10 reads the live ruleset through GitHub's API and tries to push a tag of each form from an account that is not an administrator. An administrator never pushes a test tag, because it would be a published version. A bad version is fixed by a new patch version.
+`scripts/release-tag.sh` routes the two tags to different jobs and accepts only `X.Y.Z` with an optional prerelease suffix. A tag ruleset lets only administrators create, move or delete `swift/v*` and every root tag that starts with a digit or with `v` and a digit. That covers the short and toolchain-specific forms SwiftPM accepts. Before the release candidate, M10 reads the live ruleset through GitHub's API and tries to push test tags from an account that is not an administrator. The test tags match the protected patterns but are not versions that SwiftPM accepts, such as `0-ruleset-test` and `v0-ruleset-test`, so a wrong ruleset cannot publish one. A bad version is fixed by a new patch version.
 
 `0.1.0-rc.1` goes first and proves the whole path. SwiftPM does not pick a prerelease for `from: "0.1.0"`.
 
@@ -484,6 +528,7 @@ SwiftPM treats the plain tag as the publication, and a published version cannot 
 - tvOS, watchOS, visionOS and app extensions.
 - Hummingbird and Vapor packages, gRPC, Connect and database instrumentation.
 - CocoaPods and Carthage.
+- The fully static Linux SDK, which has no libcurl. Linking only the Swift runtime statically works, and CI checks it.
 
 ## Risks
 
@@ -494,5 +539,5 @@ SwiftPM treats the plain tag as the publication, and a published version cannot 
 - **Plain tags belong to Swift.** Another package manager that reads plain tags at the repository root would conflict. No other language in the repository does.
 - **SwiftUI taps.** SwiftUI does not expose its view tree, so tap names depend on the M0 result.
 - **MetricKit.** Apple decides when reports arrive, some crashes may never be reported, and iOS 16 gets none.
-- **Prewarming.** Apple does not document `ActivePrewarm`. If it disappears, libo11y reports fewer app start vitals.
+- **Prewarming.** Apple does not document `ActivePrewarm`. libo11y reads a missing variable as an ordinary launch and an unexpected value as unknown. If Apple removes the variable, a prewarmed launch that reaches its first frame within 60 seconds would count as a slow start. M9 checks a device for a second signal.
 - **Mac capacity.** The development Mac has 11 GB of free disk and 16 GB of memory. Simulator work there runs one at a time, and macOS CI runs the full suite.

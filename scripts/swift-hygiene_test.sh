@@ -7,12 +7,12 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 failures=0
 
-# expect NAME STATUS PATTERN SOURCE: run the script on one file.
+# expect NAME STATUS PATTERN SOURCE [FILE]: run the script on one file.
 expect() {
 	local name="$1" want="$2" pattern="$3" out status=0
 	rm -rf -- "$tmp/src"
 	mkdir -p "$tmp/src"
-	printf '%s\n' "$4" >"$tmp/src/a.swift"
+	printf '%s\n' "$4" >"$tmp/src/${5:-a.swift}"
 	out="$("$script" "$tmp/src" 2>&1)" || status=$?
 	if [[ "$status" -ne "$want" ]] || ! grep -qF -- "$pattern" <<<"$out"; then
 		echo "FAIL $name: status $status, output: $out" >&2
@@ -20,13 +20,30 @@ expect() {
 	fi
 }
 
-for call in print debugPrint dump NSLog fatalError precondition preconditionFailure assertionFailure abort exit; do
+for call in print debugPrint dump NSLog puts fputs putchar perror fatalError precondition preconditionFailure \
+	assertionFailure abort exit _exit; do
+	expect "qualified $call" 1 "a.swift:1: $call in library code" "Swift.$call(1)"
 	expect "$call" 1 "a.swift:2: $call in library code" $'func f() {\n  '"$call"'("x")'$'\n}'
 done
 expect "try!" 1 "a.swift:1: try! in library code" 'let a = try! f()'
 expect "as!" 1 "a.swift:1: as! in library code" 'let a = b as! C'
 expect "after a string" 1 "a.swift:1: print in library code" 'let a = "x"; print(a)'
 expect "line after a multiline string" 1 "a.swift:4: exit in library code" $'let a = """\n  exit(1)\n  """\nexit(1)'
+expect "other module" 1 "a.swift:1: exit in library code" 'Glibc.exit(1)'
+expect "standard output" 1 "a.swift:1: FileHandle.standardOutput in library code" 'FileHandle.standardOutput.write(d)'
+expect "interpolation" 1 "a.swift:1: try! in library code" 'let a = "x \(try! f())"'
+expect "call in an interpolation" 1 "a.swift:1: fatalError in library code" 'let a = "x \(g(fatalError("no")))"'
+expect "raw interpolation" 1 "a.swift:1: exit in library code" 'let a = #"x \#(exit(1))"#'
+expect "interpolation in a multiline string" 1 "a.swift:2: abort in library code" $'let a = """\n  \\(abort())\n  """'
+expect "string in an interpolation" 0 "no findings" 'let a = "a \(f("print(1)")) b"'
+expect "code after an interpolation" 1 "a.swift:1: print in library code" 'let a = "a \(f("b")) c"; print(a)'
+expect "nested comment" 0 "no findings" '/* a /* b */ print(1) */ let a = 1'
+for call in printf fprintf puts abort exit assert raise; do
+	expect "C $call" 1 "a.c:1: $call in library code" "void f(void) { $call(1); }" a.c
+done
+expect "C header" 1 "a.h:1: abort in library code" 'static void f(void) { abort(); }' a.h
+expect "C comment and string" 0 "no findings" '/* exit(1) */ const char *a = "abort()"; // puts(a)' a.c
+expect "C other names" 0 "no findings" 'void f(void) { snprintf(b, 1, "x"); s->exit(1); }' a.c
 expect "comment" 0 "no findings" '// print(1) and try! f()'
 expect "block comment" 0 "no findings" $'/* fatalError()\nexit(1) */ let a = 1'
 expect "string" 0 "no findings" 'let a = "print(1) \" exit(2)"'
@@ -37,10 +54,16 @@ expect "longer name" 0 "no findings" 'blueprint(1); preconditions(2)'
 
 mkdir -p "$tmp/gen/Generated"
 echo 'print(1)' >"$tmp/gen/Generated/a.swift"
+echo 'let a = 1' >"$tmp/gen/b.swift"
 "$script" "$tmp/gen" >/dev/null || { echo "FAIL generated files are read" >&2; failures=$((failures + 1)); }
 status=0
 "$script" "$tmp/none" 2>/dev/null || status=$?
 [[ "$status" -eq 2 ]] || { echo "FAIL missing directory: status $status" >&2; failures=$((failures + 1)); }
+
+mkdir -p "$tmp/empty"
+status=0
+"$script" "$tmp/empty" 2>/dev/null || status=$?
+[[ "$status" -eq 2 ]] || { echo "FAIL empty directory: status $status" >&2; failures=$((failures + 1)); }
 
 if [[ "$failures" -ne 0 ]]; then
 	exit 1

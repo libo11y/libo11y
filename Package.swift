@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.2.4
 //
 // The libo11y Swift package. SwiftPM reads a manifest only at the root of a repository, so this one
 // is here and its sources are in swift/. Consumers add
@@ -18,6 +18,8 @@ let swiftServerBridge = "SwiftServerBridge"
 /// break its build.
 let strict = Context.environment["LIBO11Y_SWIFT_STRICT"] != nil
 let settings: [SwiftSetting] = strict ? [.treatAllWarnings(as: .error)] : []
+let cSettings: [CSetting] =
+  strict ? [.treatAllWarnings(as: .error), .enableWarning("all"), .enableWarning("extra")] : []
 
 let package = Package(
   name: "libo11y",
@@ -50,11 +52,17 @@ let package = Package(
       name: "Libo11yPolicy", dependencies: ["Libo11ySpec"], path: "swift/Sources/Libo11yPolicy",
       swiftSettings: settings),
     .systemLibrary(
-      name: "CLibo11yZlib", path: "swift/Sources/CLibo11yZlib", providers: [.apt(["zlib1g-dev"])]),
+      name: "CLibo11yZlib", path: "swift/Sources/CLibo11yZlib",
+      providers: [.apt(["zlib1g-dev"]), .yum(["zlib-devel"])]),
+    // libcurl, which exports on Linux. It is empty elsewhere.
+    .target(
+      name: "CLibo11yCurl", path: "swift/Sources/CLibo11yCurl", cSettings: cSettings,
+      linkerSettings: [.linkedLibrary("curl", .when(platforms: [.linux]))]),
     .target(
       name: "Libo11y",
       dependencies: [
-        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", .product(name: "Logging", package: "swift-log"),
+        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", "CLibo11yCurl",
+        .product(name: "Logging", package: "swift-log"),
       ],
       path: "swift/Sources/Libo11y", swiftSettings: settings),
     .target(
@@ -71,7 +79,7 @@ let package = Package(
       name: "Libo11yRUMEngine", dependencies: ["Libo11y"], path: "swift/Sources/Libo11yRUMEngine",
       swiftSettings: settings),
     // Reads what iOS tells a process about its start before iOS removes it.
-    .target(name: "CLibo11yStart", path: "swift/Sources/CLibo11yStart"),
+    .target(name: "CLibo11yStart", path: "swift/Sources/CLibo11yStart", cSettings: cSettings),
     .target(
       name: "Libo11yRUM", dependencies: ["Libo11yRUMEngine", "CLibo11yStart"], path: "swift/Sources/Libo11yRUM",
       swiftSettings: settings),

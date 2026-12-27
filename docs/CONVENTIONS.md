@@ -753,8 +753,9 @@ so `Package.swift` is there and the sources are in `swift/`.
 
 - **Tests and gates.** `make swift-check` runs `swift format lint --strict`,
   the tests with the bridge traits off and on and warnings as errors, the
-  tests on the lowest dependency versions, Thread Sanitizer, the runtime's
-  actor data-race checks, and consumer packages for each set of traits.
+  tests on the lowest dependency versions, Thread Sanitizer, Address
+  Sanitizer, the runtime's actor data-race checks, and consumer packages that
+  link and run the bridges for each set of traits.
   With `SWIFT_IMAGE` set, or without `swift` on `PATH`, it runs in that
   container image, on a copy of the package. `make swift-ios-check` builds and tests on an iOS simulator
   and needs Xcode. CI runs the first on Linux with Swift 6.2.4 and 6.4.4, and
@@ -762,7 +763,7 @@ so `Package.swift` is there and the sources are in `swift/`.
 - **Hygiene gate.** `scripts/swift-hygiene.sh` (tested by
   `make swift-hygiene-test`) rejects writes to the host's output and calls
   that stop the host, such as `print`, `fatalError`, `precondition` and
-  `try!`, in library code. The formatter rejects forced unwraps.
+  `try!`, in the Swift and C library code. The formatter rejects forced unwraps.
 - **Tags.** SwiftPM finds versions in plain `X.Y.Z` tags. No other language
   may use a root tag that starts with a digit or with `v` and a digit.
 - **Commits.** Commits use `swift: <type>: <description>`.
