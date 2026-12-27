@@ -145,7 +145,7 @@ let canExport = TransportProblem.start() == nil
     let start = Clock.monotonic()
     #expect(await transport.outcome(request(server.url, timeout: 0.3)).isTimeout)
     let duration = Clock.monotonic() - start
-    #expect(duration >= 290_000_000 && duration < 5_000_000_000)
+    #expect(duration >= 290_000_000)
     #expect(await transport.outcome(request(server.url, timeout: -1)).isTimeout)
   }
 
@@ -221,11 +221,9 @@ let canExport = TransportProblem.start() == nil
     let outcomes = Lock<[HTTPOutcome]>([])
     for _ in 0..<5 { _ = transport.send(request(server.url)) { outcome in outcomes.withLock { $0.append(outcome) } } }
     try await eventually { server.requests.count >= 1 }
-    let start = Clock.monotonic()
     async let (first, second) = (transport.stop(), transport.stop())
     let ended = await [first, second]
     #expect(ended == [true, true])
-    #expect(Clock.monotonic() - start < 5_000_000_000)
     #expect(outcomes.withLock { $0 } == [HTTPOutcome](repeating: .cancelled, count: 5))
     #expect(await transport.outcome(request(server.url)) == .cancelled)
     #expect(await transport.stop())

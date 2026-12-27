@@ -6,6 +6,9 @@
 #if defined(__linux__)
 
 #include <features.h>
+#if !defined(__has_feature)
+#define __has_feature(name) 0
+#endif
 #if !defined(__GLIBC__)
 #error "libo11y does not support musl, which the fully static Linux SDK uses. Link the Swift runtime with --static-swift-stdlib instead."
 #endif
@@ -362,8 +365,15 @@ void libo11y_prepare_thread(void) {
   pthread_setname_np(pthread_self(), "libo11y-export");
 }
 
+// Thread Sanitizer does not know the newer call as a join, and stops when the thread's ID is used again.
+#if __GLIBC_PREREQ(2, 31) && !__has_feature(thread_sanitizer)
+#define JOINS_BY_MONOTONIC_CLOCK 1
+#else
+#define JOINS_BY_MONOTONIC_CLOCK 0
+#endif
+
 bool libo11y_join(pthread_t thread, uint64_t nanoseconds) {
-#if __GLIBC_PREREQ(2, 31)
+#if JOINS_BY_MONOTONIC_CLOCK
   const clockid_t clock = CLOCK_MONOTONIC;
 #else
   const clockid_t clock = CLOCK_REALTIME;
@@ -373,7 +383,7 @@ bool libo11y_join(pthread_t thread, uint64_t nanoseconds) {
   uint64_t rest = nanoseconds % 1000000000 + (uint64_t)end.tv_nsec;
   end.tv_sec += (time_t)(nanoseconds / 1000000000 + rest / 1000000000);
   end.tv_nsec = (long)(rest % 1000000000);
-#if __GLIBC_PREREQ(2, 31)
+#if JOINS_BY_MONOTONIC_CLOCK
   return pthread_clockjoin_np(thread, NULL, clock, &end) == 0;
 #else
   return pthread_timedjoin_np(thread, NULL, &end) == 0;

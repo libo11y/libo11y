@@ -98,6 +98,18 @@ private struct TestLogs {
     for (value, want) in values { #expect(AttributeValue(metadata: value) == want) }
   }
 
+  @Test func saysWhereMetadataIsCut() {
+    /// What is inside `count` arrays.
+    func inside(_ value: AttributeValue, _ count: Int) -> AttributeValue {
+      (0..<count).reduce(value) { value, _ in if case .array(let elements) = value { elements.first ?? 0 } else { 0 } }
+    }
+    let deep = (0..<40).reduce(Logger.MetadataValue.string("x")) { value, _ in .array([value]) }
+    #expect(inside(AttributeValue(metadata: deep), 32) == ["truncated"])
+    let maps = AttributeValue(metadata: .array([.array(.init(repeating: "x", count: 1 << 18)), ["k": "v"], "text"]))
+    guard case .array(let elements) = maps else { return #expect(Bool(false)) }
+    #expect(elements.count == 3 && elements[1] == "truncated" && elements[2] == "text")
+  }
+
   @Test func boundsMetadata() throws {
     let test = try TestLogs()
     let logger = test.telemetry.logger(label: "x")

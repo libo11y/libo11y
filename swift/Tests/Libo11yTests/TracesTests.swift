@@ -40,6 +40,26 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     #expect(outer.startTime <= inner.startTime && inner.endTime <= outer.endTime)
   }
 
+  /// Each reading of the time of day has an error of its own, and the thread can pause between two readings.
+  @Test func aSpanLiesInsideItsParent() throws {
+    let test = try TestTelemetry()
+    for _ in 0..<2_000 {
+      test.telemetry.withSpan("outer") { outer in
+        test.telemetry.withSpan("inner") { inner in
+          inner.addEvent("e")
+          #expect(inner.clock?.start == outer.clock?.start)
+          test.telemetry.startSpan("stored").end()
+        }
+      }
+    }
+    let outers = Dictionary(uniqueKeysWithValues: test.spans.items.map { ($0.context.spanID, $0) })
+    for span in test.spans.items {
+      #expect(span.startTime <= span.endTime && span.events.allSatisfy { $0.time <= span.endTime })
+      guard let parent = span.parent.flatMap({ outers[$0.spanID] }) else { continue }
+      #expect(parent.startTime <= span.startTime && span.endTime <= parent.endTime)
+    }
+  }
+
   @Test func aStoredSpanIsNotActive() throws {
     let test = try TestTelemetry()
     let root = test.telemetry.startSpan("root", at: Date(timeIntervalSince1970: 10))

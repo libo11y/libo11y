@@ -25,6 +25,23 @@ extension DispatchQueue {
   }
 }
 
+/// The time of day, read once and then counted on a clock that nobody sets.
+///
+/// A span has the one of its parent. So it lies inside its parent, also when the time of day changes or the
+/// thread pauses between two readings.
+struct SteadyClock: Sendable {
+  let start: UInt64
+  private let monotonicStart: UInt64
+
+  init() {
+    monotonicStart = Clock.monotonic()
+    start = Clock.now()
+  }
+
+  /// Nanoseconds since 1970.
+  var now: UInt64 { start &+ (Clock.monotonic() &- monotonicStart) }
+}
+
 /// Reads the system's clocks in nanoseconds.
 enum Clock {
   /// Nanoseconds since 1970.

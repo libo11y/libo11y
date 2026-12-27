@@ -59,15 +59,9 @@ extension Telemetry {
       var data: SpanData
       let telemetry: Telemetry
       let token: RecordingToken
-      /// nil when the caller gave the start, which this process did not measure.
-      let monotonicStart: UInt64?
+      let clock: SteadyClock?
 
-      /// The time now. It comes from a clock that nobody sets, so a span keeps its length and its events in
-      /// order when the time of day changes.
-      var now: UInt64 {
-        guard let monotonicStart else { return Clock.now() }
-        return data.startTime &+ (Clock.monotonic() &- monotonicStart)
-      }
+      var now: UInt64 { clock?.now ?? Clock.now() }
 
       mutating func change(_ change: (inout SpanData, SpanLimits) -> Void) {
         change(&data, telemetry.spanLimits)
@@ -77,17 +71,20 @@ extension Telemetry {
     /// nil once the span has ended, and for a span that is not recorded.
     private let recording: Lock<Recording?>
 
+    /// nil when the caller gave the start, which this process did not measure.
+    let clock: SteadyClock?
+
     /// A span that is not recorded.
     init(context: SpanContext?) {
       self.context = context
+      clock = nil
       recording = Lock(nil)
     }
 
-    init(_ data: SpanData, _ telemetry: Telemetry, _ token: RecordingToken, startsNow: Bool) {
+    init(_ data: SpanData, _ telemetry: Telemetry, _ token: RecordingToken, _ clock: SteadyClock?) {
       context = data.context
-      recording = Lock(
-        Recording(
-          data: data, telemetry: telemetry, token: token, monotonicStart: startsNow ? Clock.monotonic() : nil))
+      self.clock = clock
+      recording = Lock(Recording(data: data, telemetry: telemetry, token: token, clock: clock))
     }
 
     /// Whether what you add to the span is kept. Check it before work that only fills in a span.

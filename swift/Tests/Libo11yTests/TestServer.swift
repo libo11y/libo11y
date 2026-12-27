@@ -21,6 +21,8 @@ final class TestServer: Sendable {
   enum Action: Sendable {
     case send([UInt8])
     case pause(Double)
+    /// Goes on when the test says so.
+    case wait(DispatchSemaphore)
     /// Ends the connection, also in the middle of a reply.
     case close
     /// Keeps the connection open and says nothing more.
@@ -129,6 +131,7 @@ final class TestServer: Sendable {
         switch action {
         case .send(let bytes): if !sendAll(bytes, connection) { return }
         case .pause(let seconds): usleep(UInt32(seconds * 1e6))
+        case .wait(let semaphore): semaphore.wait()
         case .close: return
         case .hang:
           while more() {}

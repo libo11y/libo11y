@@ -411,13 +411,14 @@ func eventually(_ condition: () -> Bool) async throws {
     let processor = processor(exporter, size: 10)
     let token = try #require(token)
     for item in 1...3 { processor.add(item, token) }
+    try await eventually { exporter.batches == [[1, 2]] }
     let results = Lock<[ExportFailures]>([])
     let start = Clock.monotonic()
-    processor.flush(by: .now() + 2) { failures in results.withLock { $0.append(failures) } }
+    processor.flush(by: .now() + 4) { failures in results.withLock { $0.append(failures) } }
     processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures) } }
     try await exporter.complete(.failure(Failed()))
     try await eventually { results.withLock { $0.count } == 1 }
-    #expect(Clock.monotonic() - start >= 2_000_000_000)
+    #expect(Clock.monotonic() - start >= 4_000_000_000)
     let errors = results.withLock { $0.first?.errors } ?? []
     #expect(errors.count == 2 && errors.first is Failed)
     #expect(errors.last as? Telemetry.ExportError == .timedOut(reason: "refused"))

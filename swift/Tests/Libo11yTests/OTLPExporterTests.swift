@@ -9,10 +9,11 @@ final class ManualTransport: HTTPTransport {
   struct Sent: Sendable {
     let request: HTTPRequest
     let time: UInt64
-    let completion: @Sendable (HTTPOutcome) -> Void
   }
   private struct State {
     var sent: [Sent] = []
+    /// What hears of the last request. The exporter is in it, so it goes once it is called.
+    var completion: (@Sendable (HTTPOutcome) -> Void)?
     var cancelled = 0
     var answers: [HTTPOutcome] = []
   }
@@ -21,20 +22,30 @@ final class ManualTransport: HTTPTransport {
   var sent: [Sent] { state.withLock { $0.sent } }
   var cancelled: Int { state.withLock { $0.cancelled } }
 
+  private let onSend: @Sendable () -> Void
+
   /// Answers the next requests at once, and leaves later ones waiting.
-  init(_ answers: HTTPOutcome...) { state.withLock { $0.answers = answers } }
+  init(_ answers: HTTPOutcome..., onSend: @escaping @Sendable () -> Void = {}) {
+    self.onSend = onSend
+    state.withLock { $0.answers = answers }
+  }
 
   func send(_ request: HTTPRequest, completion: @escaping @Sendable (HTTPOutcome) -> Void) -> @Sendable () -> Void {
     let answer: HTTPOutcome? = state.withLock { state in
-      state.sent.append(Sent(request: request, time: Clock.monotonic(), completion: completion))
+      state.sent.append(Sent(request: request, time: Clock.monotonic()))
+      state.completion = completion
       return state.answers.isEmpty ? nil : state.answers.removeFirst()
     }
-    if let answer { completion(answer) }
+    onSend()
+    if let answer { self.answer(answer) }
     return { [self] in
       state.withLock { $0.cancelled += 1 }
-      completion(.cancelled)
+      self.answer(.cancelled)
     }
   }
+
+  /// Answers the last request, unless it has an answer.
+  func answer(_ outcome: HTTPOutcome) { state.withLock { $0.completion.take() }?(outcome) }
 
   func stop(by deadline: DispatchTime, completion: @escaping @Sendable (Bool) -> Void) { completion(true) }
 }
@@ -228,9 +239,9 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     gate.close()
     #expect(!sent.request.isAllowed)
     // It noticed that on its own, before anybody told the exporter.
-    sent.completion(.cancelled)
+    subject.transport.answer(.cancelled)
     try await eventually { subject.bodies == [[1, 2], [2]] }
-    try #require(subject.transport.sent.last).completion(ok)
+    subject.transport.answer(ok)
     #expect(try await subject.result() == nil)
   }
 
@@ -246,13 +257,13 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.exporter.discard()
     try await eventually { subject.bodies == [[1, 2], [2]] }
     #expect(subject.transport.cancelled == 1)
-    try #require(subject.transport.sent.last).completion(ok)
+    subject.transport.answer(ok)
     #expect(try await subject.result() == nil)
   }
 
   @Test func discardingEndsAWait() async throws {
     let (gate, mine) = try openGate()
-    let subject = Subject(ManualTransport(.failed("x")), first: 5)
+    let subject = Subject(ManualTransport(.failed("x")), first: 9)
     subject.export([1], mine)
     try await eventually { subject.bodies.count == 1 }
     #expect(!subject.hasResult)
@@ -264,10 +275,8 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
 
   @Test func aWaitLeavesOutWhatWasRetiredInIt() async throws {
     let (gate, mine) = try openGate()
-    let subject = Subject(ManualTransport(.failed("x"), ok), first: 3)
+    let subject = Subject(ManualTransport(.failed("x"), ok) { gate.close() })
     subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
-    try await eventually { subject.bodies.count == 1 }
-    gate.close()
     #expect(try await subject.result() == nil)
     #expect(subject.bodies == [[1, 2], [2]])
   }
@@ -288,7 +297,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   }
 
   @Test func aShutdownWaitsForNoRetryButTheOneTheCollectorNamed() async throws {
-    let subject = Subject(ManualTransport(.failed("x"), ok), first: 5)
+    let subject = Subject(ManualTransport(.failed("x"), ok), first: 9)
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
     subject.exporter.stop(by: .now() + 60)

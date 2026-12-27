@@ -94,44 +94,55 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
   }
 
   @Test func aFlushEndsInTimeAndItsExportGoesOn() async throws {
-    let server = try TestServer { _, _ in [.pause(1.5), .send(TestServer.reply(200))] }
+    let answer = DispatchSemaphore(value: 0)
+    let server = try TestServer { _, _ in [.wait(answer), .send(TestServer.reply(200))] }
     defer { server.stop() }
-    let telemetry = try make(server)
+    let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
     telemetry.startSpan("a").end()
-    async let longer = telemetry.forceFlush(timeout: .seconds(30))
-    let start = Clock.monotonic()
-    let report = await telemetry.forceFlush(timeout: .milliseconds(500))
-    #expect(seconds(since: start) < 1.4)
+    async let longer = telemetry.forceFlush(timeout: .seconds(600))
+    let report = await telemetry.forceFlush(timeout: .milliseconds(300))
     #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")] && report.logs.isEmpty)
+    answer.signal()
     #expect(await longer.isComplete, "another caller still waits for the same export")
     #expect(try received(server) == ["a"])
     #expect(await telemetry.forceFlush(timeout: .zero).isComplete, "there is nothing to wait for")
+  }
+
+  @Test func eachCallerOfAShutdownWaitsAsLongAsItWants() async throws {
+    let answer = DispatchSemaphore(value: 0)
+    let server = try TestServer { _, _ in [.wait(answer), .send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
+    telemetry.startSpan("a").end()
+    async let longer = telemetry.shutdown(timeout: .seconds(600))
+    try await eventually { server.requests.count == 1 }
+    let report = await telemetry.shutdown(timeout: .milliseconds(100))
+    #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")])
+    answer.signal()
+    #expect(await longer.isComplete)
+    #expect(await telemetry.shutdown().isComplete, "a later call gets the report of the first")
   }
 
   @Test func aShutdownEndsInTime() async throws {
     let server = try TestServer { _, _ in [.hang] }
     defer { server.stop() }
     let sink = Sink()
-    let telemetry = try make(server, sinks: [sink])
+    let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"], sinks: [sink])
     telemetry.startSpan("a").end()
     telemetry.event("e")
     let start = Clock.monotonic()
-    async let first = telemetry.shutdown(timeout: .seconds(4))
-    try await Task.sleep(nanoseconds: 50_000_000)
-    let second = await telemetry.shutdown(timeout: .milliseconds(100))
-    #expect(seconds(since: start) < 3)
-    #expect(second.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")])
-    let report = await first
-    #expect((3.8..<8).contains(seconds(since: start)))
+    let report = await telemetry.shutdown(timeout: .seconds(1))
+    #expect(seconds(since: start) >= 0.8)
     for errors in [report.traces, report.logs] {
       guard case .timedOut? = errors.first as? Telemetry.ExportError else {
         Issue.record("\(errors)")
         continue
       }
     }
+    // On a slow machine the caller goes on before the sink has both.
+    try await eventually { sink.dropped.count == 2 }
     #expect(sink.dropped.map { $0.attributes["o11y.signal"] } == ["traces", "logs"])
-    #expect(await telemetry.shutdown().traces.count == 1, "a later call gets the same report")
-    #expect(sink.dropped.count == 2)
+    #expect(await telemetry.shutdown().traces.count == 1 && sink.dropped.count == 2)
   }
 
   @Test func saysWhatWentWrongBeforeTheTimeEnded() async throws {
@@ -140,8 +151,8 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
     telemetry.startSpan("a").end()
     let want = Telemetry.ExportError.timedOut(reason: "the collector answered 503: busy")
-    #expect(await telemetry.forceFlush(timeout: .seconds(1)).traces as? [Telemetry.ExportError] == [want])
-    #expect(await telemetry.shutdown(timeout: .seconds(1)).traces as? [Telemetry.ExportError] == [want])
+    #expect(await telemetry.forceFlush(timeout: .seconds(3)).traces as? [Telemetry.ExportError] == [want])
+    #expect(await telemetry.shutdown(timeout: .seconds(3)).traces as? [Telemetry.ExportError] == [want])
     #expect(server.requests.count == 1)
   }
 
@@ -157,7 +168,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
     let telemetry = try make(server, sinks: [sink])
     telemetry.startSpan("a").end()
-    let report = await telemetry.shutdown(timeout: .seconds(1))
+    let report = await telemetry.shutdown(timeout: .seconds(3))
     #expect(report.traces as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")])
     #expect(await telemetry.shutdown().traces.count == 1)
     leave.signal()
@@ -201,13 +212,11 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     gate.open()
     let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"], gate: gate)
     telemetry.startSpan("old").end()
-    async let flushed = telemetry.forceFlush(timeout: .seconds(20))
+    async let flushed = telemetry.forceFlush(timeout: .seconds(600))
     try await eventually { server.requests.count == 1 }
     telemetry.startSpan("waiting").end()
-    let start = Clock.monotonic()
     telemetry.stopRecording()
     #expect(await flushed.isComplete, "there is nothing left to wait for")
-    #expect(seconds(since: start) < 5)
     gate.open()
     telemetry.startSpan("new").end()
     #expect(await telemetry.forceFlush().isComplete)

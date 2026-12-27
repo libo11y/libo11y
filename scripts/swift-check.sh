@@ -114,7 +114,10 @@ sanitize() {
 	local kind
 	# XCTest's own runner leaks when it starts, even with no XCTest case.
 	mkdir -p .build
-	echo 'leak:libXCTest' >.build/lsan-suppressions
+	# Swift stores the address of what counts the weak references of an object
+	# in a form that the leak check does not see, so it reports every object
+	# with one that is still in use. It reports the object too when that leaks.
+	printf 'leak:%s\n' libXCTest formWeakReference >.build/lsan-suppressions
 	export LSAN_OPTIONS="suppressions=$PWD/.build/lsan-suppressions:print_suppressions=0"
 	for kind in thread address; do
 		traits_test "$both" --sanitize="$kind" --scratch-path ".build/$kind"
