@@ -263,6 +263,16 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
 }
 
 #if os(macOS) || os(Linux)
+  /// Thread Sanitizer keeps a signal back until its thread makes a call that it watches. On macOS the signal goes to
+  /// the main thread, which waits in its run loop and makes none.
+  private let signalsArrive: Bool = {
+    #if os(macOS)
+      return dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") == nil
+    #else
+      return true
+    #endif
+  }()
+
   @Suite(.serialized, .enabled(if: canExport)) struct SignalTests {
     private func action(_ signal: Int32) -> Bool {
       var action = sigaction()
@@ -274,7 +284,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       #endif
     }
 
-    @Test func shutsDownOnASignal() async throws {
+    @Test(.enabled(if: signalsArrive)) func shutsDownOnASignal() async throws {
       let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
       defer { server.stop() }
       let handles = try [make(server), make(server)]
@@ -304,7 +314,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
 
     /// The signal ends the process if it does what it did before too early, which happens only now and then.
-    @Test func aSignalIsTakenBeforeItIsGivenBack() async throws {
+    @Test(.enabled(if: signalsArrive)) func aSignalIsTakenBeforeItIsGivenBack() async throws {
       let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
       defer { server.stop() }
       for _ in 0..<200 {
