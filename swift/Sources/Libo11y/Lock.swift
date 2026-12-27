@@ -50,3 +50,9 @@
     }
   }
 #endif
+
+/// Calls `body` for the first value and forgets it then, so what it holds is not kept until a timer has fired.
+func callingOnce<Value>(_ body: @escaping @Sendable (Value) -> Void) -> @Sendable (Value) -> Void {
+  let body = Lock<(@Sendable (Value) -> Void)?>(body)
+  return { value in body.withLock { $0.take() }?(value) }
+}

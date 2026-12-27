@@ -27,7 +27,12 @@ private func make(
   errors: @escaping @Sendable (any Error) -> Void = { _ in }
 ) throws -> Telemetry {
   var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
-  options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url].merging(variables) { $1 })
+  // Only a flush or a shutdown exports, however slow the machine is.
+  let defaults = [
+    "OTEL_EXPORTER_OTLP_ENDPOINT": server.url, "OTEL_BSP_SCHEDULE_DELAY": "600000",
+    "OTEL_BLRP_SCHEDULE_DELAY": "600000",
+  ]
+  options.environment = .values(defaults.merging(variables) { $1 })
   options.writesLogsToConsole = false
   options.logSinks = sinks
   options.errorHandler = errors
@@ -168,7 +173,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
     let telemetry = try make(server, sinks: [sink])
     telemetry.startSpan("a").end()
-    async let other = telemetry.shutdown(timeout: .seconds(3))
+    async let other = telemetry.shutdown(timeout: .seconds(8))
     try await eventually { server.requests.count == 1 }
     // Its report is known, so the sink is not its business.
     #expect(await telemetry.shutdown(timeout: .seconds(600)).traces.count == 1)

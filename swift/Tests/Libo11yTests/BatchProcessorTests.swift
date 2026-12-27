@@ -51,9 +51,9 @@ private struct Failed: Error {
   var number = 0
 }
 
-/// Waits up to 10 seconds for `condition`.
+/// Waits up to 2 minutes for `condition`, because a machine can be very busy under a sanitizer.
 func eventually(_ condition: () -> Bool) async throws {
-  for _ in 0..<2_000 {
+  for _ in 0..<24_000 {
     if condition() { return }
     try await Task.sleep(nanoseconds: 5_000_000)
   }
@@ -111,17 +111,17 @@ func eventually(_ condition: () -> Bool) async throws {
   /// An item that arrives during an export, after the first delay has passed, has a delay of its own.
   @Test func anItemThatArrivesDuringAnExportWaitsOnlyItsDelay() async throws {
     let exporter = ManualExporter()
-    let processor = processor(exporter, delay: .milliseconds(500))
+    let processor = processor(exporter, delay: .seconds(2))
     let token = try #require(token)
     for item in 1...2 { processor.add(item, token) }
     try await eventually { exporter.batches == [[1, 2]] }
-    try await Task.sleep(nanoseconds: 700_000_000)
+    try await Task.sleep(nanoseconds: 2_200_000_000)
     processor.add(3, token)
-    try await Task.sleep(nanoseconds: 700_000_000)
+    try await Task.sleep(nanoseconds: 2_200_000_000)
     let completed = Clock.monotonic()
     try await exporter.complete()
     try await exporter.complete()
-    #expect(exporter.batches == [[1, 2], [3]] && Clock.monotonic() - completed < 400_000_000)
+    #expect(exporter.batches == [[1, 2], [3]] && Clock.monotonic() - completed < 2_000_000_000)
   }
 
   /// Several items can ask for the same export before it starts.

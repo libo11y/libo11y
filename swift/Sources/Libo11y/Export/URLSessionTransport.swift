@@ -117,14 +117,7 @@
     func whenInvalid(by deadline: DispatchTime, _ completion: @escaping @Sendable (Bool) -> Void) {
       queue.async { [self] in
         if isInvalid { return completion(true) }
-        let isCalled = Lock(false)
-        let once: @Sendable (Bool) -> Void = { hasEnded in
-          let isFirst = isCalled.withLock { called in
-            defer { called = true }
-            return !called
-          }
-          if isFirst { completion(hasEnded) }
-        }
+        let once = callingOnce(completion)
         waiting.append(once)
         queue.async(atDeadline: deadline) { once(false) }
       }

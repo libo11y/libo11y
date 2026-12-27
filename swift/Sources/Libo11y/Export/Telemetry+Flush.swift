@@ -202,14 +202,7 @@ enum Lifecycle {
 extension Telemetry {
   /// Calls `completion` once, by `deadline`.
   func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
-    let isCompleted = Lock(false)
-    let once: @Sendable (ExportReport) -> Void = { report in
-      let isFirst = isCompleted.withLock { completed in
-        defer { completed = true }
-        return !completed
-      }
-      if isFirst { completion(report) }
-    }
+    let once = callingOnce(completion)
     enum Step { case start, wait, done(ExportReport) }
     let step: Step = lifecycle.withLock { state in
       switch state {

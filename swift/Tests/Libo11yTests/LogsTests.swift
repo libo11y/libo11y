@@ -705,7 +705,7 @@ private struct TestLogs {
   /// The limit is for lines that nobody waits for.
   @Test func longLinesAtOnceAllArriveWhenSomebodyReads() throws {
     let ends = try pipe()
-    let writer = LineWriter(ends.write)
+    let writer = LineWriter(ends.write, patience: .seconds(60))
     writer.queue.suspend()
     let (sent, failures) = (DispatchGroup(), Lock(0))
     for _ in 0..<4 {

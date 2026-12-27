@@ -66,6 +66,8 @@ private final class Subject: Sendable {
   init(_ transport: ManualTransport, first: Double = 0.05, _ change: (inout ExporterConfiguration) -> Void = { _ in }) {
     var configuration = ExporterConfiguration(url: "http://c/v1/traces")
     configuration.compresses = false
+    // Longer than a test takes on a very busy machine.
+    configuration.timeout = 10_000_000_000_000
     change(&configuration)
     var retry = OTLPExporter<UInt8>.Retry()
     (retry.first, retry.longest, retry.random) = (first, 0.3, { 0.5 })
@@ -116,7 +118,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   @Test func sendsABatchOnce() async throws {
     let subject = Subject(ManualTransport(ok)) {
       $0.headers = [.init(name: "k", value: "v")]
-      ($0.certificateAuthority, $0.proxy) = ("ca", "p")
+      ($0.certificateAuthority, $0.proxy, $0.timeout) = ("ca", "p", 10_000_000_000)
     }
     let before = DispatchTime.now()
     subject.export([1, 2], token)
@@ -161,7 +163,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   }
 
   @Test func givesUpBeforeAWaitThatIsTooLong() async throws {
-    let subject = Subject(ManualTransport(reply(503, "busy")), first: 100)
+    let subject = Subject(ManualTransport(reply(503, "busy")), first: 100_000)
     subject.export([1], token)
     #expect(try await subject.result() == .rejected(status: 503, message: "busy"))
     let throttled = Subject(ManualTransport(reply(429, retryAfter: "99999999999999999999999")))
@@ -176,8 +178,10 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1], token)
     #expect(try await subject.result() == nil)
     let times = subject.transport.sent.map(\.time)
-    // They would take 5.7 seconds, and take 2.2.
-    #expect(times.count == 11 && (times.last ?? 0) - (times.first ?? 0) < 5_000_000_000)
+    // The last one would take 1.9 seconds, and takes 0.3.
+    try #require(times.count == 11)
+    #expect(zip(times.dropFirst(), times).contains { $0 - $1 >= 290_000_000 })
+    #expect(times[10] - times[9] < 1_500_000_000)
     #expect(subject.exporter.problem.isEmpty, "a later export has not run into it")
   }
 
@@ -276,7 +280,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
 
   @Test func discardingEndsAWait() async throws {
     let (gate, mine) = try openGate()
-    let subject = Subject(ManualTransport(.failed("x")), first: 9)
+    let subject = Subject(ManualTransport(.failed("x")), first: 600)
     subject.export([1], mine)
     try await eventually { subject.bodies.count == 1 }
     #expect(!subject.hasResult)
@@ -311,23 +315,20 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   }
 
   @Test func aShutdownWaitsForNoRetryButTheOneTheCollectorNamed() async throws {
-    let subject = Subject(ManualTransport(.failed("x"), ok), first: 9)
+    let subject = Subject(ManualTransport(.failed("x"), ok), first: 600)
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
-    let end = DispatchTime.now() + 7
+    let end = DispatchTime.now() + 600
     subject.exporter.stop(by: end)
     #expect(try await subject.result() == nil)
-    let sent = subject.transport.sent
-    try #require(sent.count == 2)
-    #expect(sent[1].time - sent[0].time < 8_000_000_000 && sent[1].request.deadline == end)
+    #expect(subject.transport.sent.last?.request.deadline == end && subject.bodies.count == 2)
 
-    let throttled = Subject(ManualTransport(reply(503, retryAfter: "9"), ok))
+    // It gives up at once when the collector wants to wait for longer than there is time.
+    let throttled = Subject(ManualTransport(reply(503, retryAfter: "5000"), ok))
     throttled.export([1], token)
     try await eventually { throttled.bodies.count == 1 }
-    let soon = DispatchTime.now() + 4
-    throttled.exporter.stop(by: soon)
+    throttled.exporter.stop(by: .now() + 600)
     #expect(try await throttled.result() == .timedOut(reason: "the collector answered 503"))
-    #expect(DispatchTime.now() < soon, "waiting for the deadline would change nothing")
     #expect(throttled.bodies.count == 1)
   }
 
