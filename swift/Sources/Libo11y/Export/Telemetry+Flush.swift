@@ -223,10 +223,12 @@ extension Telemetry {
       }
     }
     if case .done(let report) = step { return once(report) }
+    let signals = (spanProcessors.isEmpty ? [] : [Signal.traces]) + (logs.processors.isEmpty ? [] : [.logs])
+    // A handle that is gone by then has reported.
     DispatchQueue(label: "ing.o11y.libo11y.shutdown.timer", qos: .userInitiated).async(atDeadline: deadline) {
-      let known: ExportReport? = self.lifecycle.withLock { if case .stopped(let report) = $0 { report } else { nil } }
-      let signals = (self.spanProcessors.isEmpty ? [] : [Signal.traces]) + (self.logs.processors.isEmpty ? [] : [.logs])
-      once(known ?? ExportReport(unfinished: signals))
+      [weak self] in
+      if case .stopped(let report)? = self?.lifecycle.withLock({ $0 }) { return once(report) }
+      once(ExportReport(unfinished: signals))
     }
     guard case .start = step else { return }
     // A log sink may block, so what follows the exports has a queue of its own.

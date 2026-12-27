@@ -21,20 +21,21 @@ enum Exporters {
     let transports = try transports(for: configurations.map(\.configuration))
     parts.transports = transports
     let resource = parts.resource
+    let reporter = ExportErrorReporter(parts.report)
     for (index, (signal, configuration)) in configurations.enumerated() {
       let transport = transports[index % transports.count]
       switch signal {
       case .traces:
-        let exporter = OTLPExporter<SpanData>(configuration, transport, report: parts.report) {
+        let exporter = OTLPExporter<SpanData>(configuration, transport, report: reporter.report) {
           OTLPRequest.traces($0, resource)
         }
-        parts.spanProcessors.append(BatchProcessor(exporter, .init(variables), report: parts.report))
+        parts.spanProcessors.append(BatchProcessor(exporter, .init(variables), report: reporter.report))
       case .logs:
-        let exporter = OTLPExporter<Telemetry.LogRecord>(configuration, transport, report: parts.report) {
+        let exporter = OTLPExporter<Telemetry.LogRecord>(configuration, transport, report: reporter.report) {
           OTLPRequest.logs($0, resource)
         }
         parts.logs.processors.append(
-          BatchProcessor(exporter, .init(variables, prefix: "BLRP"), report: parts.report))
+          BatchProcessor(exporter, .init(variables, prefix: "BLRP"), report: reporter.report))
       case .metrics: break
       }
     }

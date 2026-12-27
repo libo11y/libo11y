@@ -1,3 +1,31 @@
+import Dispatch
+
+/// Calls the error handler of the application for what goes wrong in an export, one error after another and on a
+/// queue of its own. So a handler that takes its time holds up no export and no caller, and may flush.
+final class ExportErrorReporter: Sendable {
+  /// More errors than this do not wait for a handler that never returns.
+  private static let limit = 100
+
+  private let handler: @Sendable (any Error) -> Void
+  private let waiting = Lock(0)
+  private let queue = DispatchQueue(label: "ing.o11y.libo11y.errors", qos: .utility)
+
+  init(_ handler: @escaping @Sendable (any Error) -> Void) { self.handler = handler }
+
+  func report(_ error: any Error) {
+    let hasRoom = waiting.withLock { count in
+      guard count < Self.limit else { return false }
+      count += 1
+      return true
+    }
+    guard hasRoom else { return }
+    queue.async { [self] in
+      handler(error)
+      waiting.withLock { $0 -= 1 }
+    }
+  }
+}
+
 extension Telemetry {
   /// Why telemetry did not reach the collector.
   @nonexhaustive

@@ -187,7 +187,9 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     take(step)
     for flush in finished { flush() }
     if !finished.isEmpty { return }
-    queue.async(atDeadline: deadline) { [self] in
+    // An export that is on its way keeps the processor, so without one there is nobody left to tell.
+    queue.async(atDeadline: deadline) { [weak self] in
+      guard let self else { return }
       let late: Flush? = state.withLock { state in
         guard let index = state.flushes.firstIndex(where: { $0.number == number }) else { return nil }
         return state.flushes.remove(at: index)

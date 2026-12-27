@@ -86,7 +86,9 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   func stop(by deadline: DispatchTime) {
     queue.async { [self] in
       end = deadline
-      queue.async(atDeadline: deadline) { [self] in
+      // What still goes on keeps the exporter.
+      queue.async(atDeadline: deadline) { [weak self] in
+        guard let self else { return }
         current?.cancel?()
         finish(.failure(timedOut))
       }

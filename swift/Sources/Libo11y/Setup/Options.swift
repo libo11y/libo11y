@@ -76,7 +76,8 @@ extension Libo11y {
     /// also checks the log sinks: when one throws, setup fails.
     public var writesStartupSummary = true
     /// Gets the problems of libo11y itself, such as a failed export. It must not log through libo11y. By
-    /// default they go to standard error, or to the unified log on iOS, a few at a time.
+    /// default they go to standard error, or to the unified log on iOS, a few at a time. Those of an export come
+    /// one after another on a queue of their own.
     public var errorHandler: (@Sendable (any Error) -> Void)?
 
     /// Processors that replace the exporters, for `Libo11yTesting`.

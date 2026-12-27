@@ -203,6 +203,45 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
   }
 
+  /// The error handler of the application can take as long as it likes, and can wait for a flush itself.
+  @Test func anErrorHandlerHoldsNoExport() async throws {
+    let server = try TestServer { index, _ in [.send(TestServer.reply(index == 0 ? 400 : 200))] }
+    defer { server.stop() }
+    let handle = Lock<Telemetry?>(nil)
+    let (inner, leave) = (Lock<Telemetry.ExportReport?>(nil), DispatchSemaphore(value: 0))
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"]) { _ in
+      let report = handle.withLock { $0 }?.forceFlushAndWait(timeout: .seconds(600))
+      inner.withLock { $0 = report }
+      leave.wait()
+    }
+    handle.withLock { $0 = telemetry }
+    telemetry.startSpan("a").end()
+    #expect(await telemetry.forceFlush().traces.count == 1)
+    telemetry.startSpan("b").end()
+    #expect(await telemetry.forceFlush(timeout: .seconds(600)).isComplete)
+    try await eventually { inner.withLock { $0?.isComplete } == true }
+    leave.signal()
+    handle.withLock { $0 = nil }
+    #expect(await telemetry.shutdown().isComplete)
+  }
+
+  /// A handle that is dropped goes at once, however long a call was willing to wait.
+  @Test func aLongTimeoutKeepsNothing() async throws {
+    final class Mark: Sendable {}
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    weak var mark: Mark?
+    for isLast in [false, true] {
+      let kept = Mark()
+      mark = kept
+      let telemetry = try make(server) { [kept] _ in withExtendedLifetime(kept) {} }
+      telemetry.startSpan("a").end()
+      telemetry.event("e")
+      _ = await isLast ? telemetry.shutdown(timeout: .seconds(600)) : telemetry.forceFlush(timeout: .seconds(600))
+    }
+    try await eventually { mark == nil }
+  }
+
   @Test func cancellingTheTaskEndsNothing() async throws {
     let server = try TestServer { _, _ in [.pause(0.2), .send(TestServer.reply(200))] }
     defer { server.stop() }
