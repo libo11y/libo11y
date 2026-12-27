@@ -38,7 +38,7 @@ extension Libo11y {
 
   /// Starts the libcurl of the system, which exports telemetry on Linux.
   ///
-  /// Call it first in `main` on a system whose libcurl is older than 7.86, such as Ubuntu 22.04 and Red Hat
+  /// Call it first in `main`, before the first `await`, on a system whose libcurl is older than 7.86, such as Ubuntu 22.04 and Red Hat
   /// Enterprise Linux 9. That one can start only while the process has one thread, and ``setup(_:)`` throws
   /// ``Libo11yError/startedTooLate`` when it comes after that. Elsewhere this call is not needed and does no harm.
   public static func prepare() { _ = TransportProblem.start() }

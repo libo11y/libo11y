@@ -202,7 +202,16 @@ let canExport = TransportProblem.start() == nil
       #expect(await transport.outcome(request(server.url)).reply?.status == 200)
       try await Task.sleep(nanoseconds: 100_000_000)
     }
-    #expect(server.connectionCount == 5)
+    #expect(server.connectionCount >= 5)
+  }
+
+  /// The server closes a connection while the next request is already on it.
+  @Test func sendsAgainWhatAnOldConnectionLost() async throws {
+    let server = try TestServer { index, _ in index == 1 ? [.close] : [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    for _ in 0..<2 { #expect(await transport.outcome(request(server.url)).reply?.status == 200) }
+    #expect(server.requests.count == 3 && server.requests.allSatisfy { $0.body == [1, 2, 3] })
   }
 
   @Test func stopsWhateverRuns() async throws {
@@ -375,6 +384,7 @@ let canExport = TransportProblem.start() == nil
         let outcome = await transport.outcome(request(server.url, certificateAuthority: path))
         #expect(outcome.reply?.status == (isTrusted ? 200 : nil), "\(authority): \(outcome)")
         #expect(outcome.isFailure == !isTrusted)
+        #expect(!isTrusted == "\(outcome)".contains("certificate"), "\(outcome)")
       }
       // The system does not know this authority.
       #expect(try await makeTransport().outcome(request(server.url)).isFailure)

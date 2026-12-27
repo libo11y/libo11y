@@ -1,4 +1,5 @@
 #if os(macOS) || os(Linux)
+  import CLibo11ySignal
   import Dispatch
   import Foundation
 
@@ -29,76 +30,92 @@
 
   /// Waits for the first of several signals.
   private final class SignalWait: Sendable {
-    private struct State {
-      var continuation: CheckedContinuation<Void, Never>?
-      var sources: [any DispatchSourceSignal] = []
-      var hasEnded = false
+    private enum State {
+      case new
+      case waiting(CheckedContinuation<Void, Never>)
+      case ended
     }
 
     private let signals: Set<Int32>
-    private let state = Lock(State())
+    private let state = Lock(State.new)
 
     init(_ signals: [Int32]) { self.signals = Set(signals) }
 
     func start(_ continuation: CheckedContinuation<Void, Never>) {
-      let queue = DispatchQueue(label: "ing.o11y.libo11y.signals")
-      let hasEnded = state.withLock { state in
-        if state.hasEnded { return true }
-        state.continuation = continuation
-        for signal in signals {
-          Self.keepAlive(signal)
-          let source = DispatchSource.makeSignalSource(signal: signal, queue: queue)
-          source.setEventHandler { self.end() }
-          source.resume()
-          state.sources.append(source)
-        }
-        return false
+      let isWaiting = state.withLock { state in
+        guard case .new = state else { return false }
+        state = .waiting(continuation)
+        return true
       }
-      if hasEnded { continuation.resume() }
+      guard isWaiting else { return continuation.resume() }
+      for signal in signals { CaughtSignals.add(self, for: signal) }
+      // It can have ended meanwhile, before there was anything to remove.
+      if case .ended = state.withLock({ $0 }) { removeSignals() }
     }
 
     func end() {
-      let ended = state.withLock { state in
-        state.hasEnded = true
-        defer { (state.continuation, state.sources) = (nil, []) }
-        return state
+      let continuation: CheckedContinuation<Void, Never>? = state.withLock { state in
+        defer { state = .ended }
+        if case .waiting(let continuation) = state { return continuation }
+        return nil
       }
-      for source in ended.sources { source.cancel() }
-      if !ended.sources.isEmpty { for signal in signals { Self.restore(signal) } }
-      ended.continuation?.resume()
+      removeSignals()
+      continuation?.resume()
     }
 
-    /// What each signal did before, and how many waits there are for it.
-    private static let before = Lock<[Int32: (action: sigaction, count: Int)]>([:])
+    private func removeSignals() { for signal in signals { CaughtSignals.remove(self, for: signal) } }
+  }
 
-    /// Keeps `signal` from ending the process. A handler that does nothing does that, and unlike an ignored
-    /// signal, a program that this one starts does not inherit it.
-    private static func keepAlive(_ signal: Int32) {
-      before.withLock { before in
-        if let count = before[signal]?.count {
-          before[signal]?.count = count + 1
+  /// The signals of this process that somebody waits for.
+  ///
+  /// The handler of the signal starts everything. A signal source of Dispatch hears of a signal before a thread
+  /// has taken it, and that signal would end the process as soon as it does again what it did before.
+  private enum CaughtSignals {
+    private struct Caught {
+      /// What the signal did before.
+      var before: sigaction
+      var waits: [SignalWait]
+    }
+
+    private static let caught = Lock<[Int32: Caught]>([:])
+
+    /// Whether caught signals are read, which starts with the first question.
+    private static let isListening: Bool = {
+      let pipe = libo11y_signal_pipe()
+      guard pipe >= 0 else { return false }
+      let source = DispatchSource.makeReadSource(
+        fileDescriptor: pipe, queue: DispatchQueue(label: "ing.o11y.libo11y.signals", qos: .userInitiated))
+      source.setEventHandler {
+        var number: UInt8 = 0
+        while read(pipe, &number, 1) == 1 {
+          for wait in caught.withLock({ $0[Int32(number)]?.waits ?? [] }) { wait.end() }
+        }
+        // The source reads for as long as the process runs, so it keeps itself.
+        _ = source
+      }
+      source.resume()
+      return true
+    }()
+
+    static func add(_ wait: SignalWait, for signal: Int32) {
+      guard isListening else { return }
+      caught.withLock { caught in
+        if caught[signal] != nil {
+          caught[signal]?.waits.append(wait)
           return
         }
-        var (action, old) = (sigaction(), sigaction())
-        #if canImport(Darwin)
-          action.__sigaction_u.__sa_handler = { _ in }
-        #else
-          action.__sigaction_handler.sa_handler = { _ in }
-        #endif
-        action.sa_flags = Int32(SA_RESTART)
-        if sigaction(signal, &action, &old) == 0 { before[signal] = (old, 1) }
+        var before = sigaction()
+        if libo11y_signal_catch(signal, &before) { caught[signal] = Caught(before: before, waits: [wait]) }
       }
     }
 
-    private static func restore(_ signal: Int32) {
-      before.withLock { before in
-        guard var (action, count) = before[signal] else { return }
-        count -= 1
-        before[signal]?.count = count
-        if count == 0 {
-          sigaction(signal, &action, nil)
-          before[signal] = nil
-        }
+    /// The signal does again what it did before when nobody else waits for it.
+    static func remove(_ wait: SignalWait, for signal: Int32) {
+      caught.withLock { caught in
+        caught[signal]?.waits.removeAll { $0 === wait }
+        guard var found = caught[signal], found.waits.isEmpty else { return }
+        sigaction(signal, &found.before, nil)
+        caught[signal] = nil
       }
     }
   }

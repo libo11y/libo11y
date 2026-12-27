@@ -60,10 +60,12 @@ let package = Package(
     .target(
       name: "CLibo11yCurl", path: "swift/Sources/CLibo11yCurl", cSettings: cSettings,
       linkerSettings: [.linkedLibrary("curl", .when(platforms: [.linux]))]),
+    // The signal handler of a shutdown. Swift code cannot run in one.
+    .target(name: "CLibo11ySignal", path: "swift/Sources/CLibo11ySignal", cSettings: cSettings),
     .target(
       name: "Libo11y",
       dependencies: [
-        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", "CLibo11yCurl",
+        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", "CLibo11yCurl", "CLibo11ySignal",
         .product(name: "Logging", package: "swift-log"),
       ],
       path: "swift/Sources/Libo11y", swiftSettings: settings),

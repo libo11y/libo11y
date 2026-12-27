@@ -53,7 +53,10 @@ private struct Failed: Error {
 
 /// Waits up to 10 seconds for `condition`.
 func eventually(_ condition: () -> Bool) async throws {
-  for _ in 0..<2_000 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+  for _ in 0..<2_000 {
+    if condition() { return }
+    try await Task.sleep(nanoseconds: 5_000_000)
+  }
   try #require(condition())
 }
 

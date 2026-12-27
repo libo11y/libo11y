@@ -31,7 +31,7 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
   /// This variable names a client certificate, which libo11y can use only on Linux.
   case unsupportedClientCertificate(variable: String)
   /// The libcurl of this system must start before the process has a second thread. Call
-  /// ``Libo11y/prepare()`` first in `main`.
+  /// ``Libo11y/prepare()`` first in `main`, before the first `await`.
   case startedTooLate
   /// The exporters cannot run in this process.
   case exportUnavailable(reason: String)
@@ -64,7 +64,7 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
     case .unsupportedClientCertificate(let variable):
       "o11y: \(variable): client certificates are supported only on Linux"
     case .startedTooLate:
-      "o11y: this libcurl must start before the process has a second thread: call Libo11y.prepare() first in main"
+      "o11y: this libcurl must start before the process has a second thread: call Libo11y.prepare() first in main, before any await"
     case .exportUnavailable(let reason): "o11y: cannot export: \(reason)"
     case .startupSummaryRejected(let reason): "o11y: startup canary rejected by log pipeline: \(reason)"
     }

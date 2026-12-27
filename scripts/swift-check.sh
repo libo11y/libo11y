@@ -17,7 +17,7 @@
 #             enabled bridge, runs, and must resolve only the packages those
 #             need. One that uses a bridge without its trait must fail and
 #             name the trait. On Linux one also links the Swift runtime
-#             statically
+#             statically. swift-export_test.sh runs the one without a trait
 #
 # SWIFT_JOBS caps the build jobs (default: a quarter of the cores).
 # With SWIFT_IMAGE set, or on a machine without swift, it runs itself in that
@@ -46,7 +46,7 @@ if [[ -z "${SWIFT_CHECK_VERSION+set}" ]] && { [[ -n "${SWIFT_IMAGE:-}" ]] || ! c
 			set -euo pipefail
 			mkdir /work && cd /repo
 			cp -r Package.swift .swift-format swift conformance /work/
-			mkdir /work/scripts && cp scripts/swift-check.sh scripts/swift-curl-host_test.sh /work/scripts/
+			mkdir /work/scripts && cp scripts/swift-check.sh scripts/swift-curl-host_test.sh scripts/swift-export_test.sh /work/scripts/
 			exec /work/scripts/swift-check.sh "$1"' _ "$what"
 fi
 
@@ -154,7 +154,10 @@ consumer() {
 			echo "swift-check: a consumer with traits '$traits' resolves '$pins', want '$want'" >&2
 			return 1
 		fi
-		if [[ -z "$traits" ]]; then telemetry "$tmp" || return 1; fi
+		if [[ -z "$traits" ]]; then
+			telemetry "$tmp" || return 1
+			scripts/swift-export_test.sh "$(cd "$tmp/app" && swift build --show-bin-path)/app" || return 1
+		fi
 		echo "swift-check: consumer with traits '$traits' runs and resolves: $pins"
 	done <<-'WANT'
 		|libo11y swift-log
@@ -225,15 +228,22 @@ app() {
 	rm -rf -- "$1/app"
 	mkdir -p "$1/app/Sources/app"
 	cat >"$1/app/Sources/app/main.swift" <<-SWIFT
+		import Foundation
 		import Libo11y
 		import Libo11yRegistry
 		$imports
+		if CommandLine.arguments.last != "late" { Libo11y.prepare() }
 		var used: [String] = []
 		$uses
 		if CommandLine.arguments.contains("telemetry") { try runTelemetry() }
+		if CommandLine.arguments.dropFirst().first == "export" {
+		  try await runExport(CommandLine.arguments.last ?? "")
+		  exit(0)
+		}
 		if try fromCode().attributes != fromYAML().attributes { used.append("a wrong registry") }
 		print("uses:" + used.joined(separator: ","), libo11yVersion.isEmpty ? "no version" : "", separator: "")
 	SWIFT
+	cp swift/Tests/ExportProgram/Export.swift "$1/app/Sources/app/"
 	# Each product alone must also give the names and types of the modules that are not products.
 	cat >"$1/app/Sources/app/Core.swift" <<-'SWIFT'
 		import Libo11y

@@ -244,12 +244,25 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       let tasks = handles.map { telemetry in Task { await telemetry.shutdownOnSignals([SIGUSR2, SIGUSR1]) } }
       for telemetry in handles { telemetry.startSpan("a").end() }
       try await eventually { !action(SIGUSR2) }
-      // The sources take a moment more, and the second handle waits on its own.
+      // The second handle waits on its own.
       try await Task.sleep(nanoseconds: 200_000_000)
       kill(getpid(), SIGUSR2)
       for task in tasks { #expect(await task.value.isComplete) }
       #expect(try received(server) == ["a", "a"])
       #expect(action(SIGUSR2) && action(SIGUSR1), "both do what they did before")
+    }
+
+    /// The signal ends the process if it does what it did before too early, which happens only now and then.
+    @Test func aSignalIsTakenBeforeItIsGivenBack() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      for _ in 0..<200 {
+        let telemetry = try make(server)
+        let task = Task { await telemetry.shutdownOnSignals([SIGUSR2]) }
+        try await eventually { !action(SIGUSR2) }
+        kill(getpid(), SIGUSR2)
+        #expect(await task.value.isComplete)
+      }
     }
 
     @Test func shutsDownWhenItsTaskEnds() async throws {

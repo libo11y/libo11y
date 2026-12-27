@@ -5,14 +5,7 @@
 
   /// Sends requests with a `URLSession` that only libo11y uses.
   final class URLSessionTransport: HTTPTransport {
-    private struct State {
-      /// nil once the transport has stopped. A task that is made in a session after that throws an exception that
-      /// Swift cannot catch, so both happen under the lock.
-      var session: URLSession?
-    }
-
     private let delegate: Delegate
-    private let state: Lock<State>
 
     /// Trusts only what `anchors` signed, or what the system trusts when it is nil.
     init(anchors: [SecCertificate]?) {
@@ -21,15 +14,11 @@
       configuration.urlCredentialStorage = nil
       configuration.urlCache = nil
       configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-      delegate = Delegate(anchors)
-      let queue = OperationQueue()
-      queue.underlyingQueue = delegate.queue
-      state = Lock(
-        State(session: URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)))
+      delegate = Delegate(anchors, configuration)
     }
 
     /// The session keeps its delegate until it is invalidated.
-    deinit { state.withLock { $0.session.take() }?.invalidateAndCancel() }
+    deinit { delegate.invalidate() }
 
     func send(
       _ request: HTTPRequest, completion: @escaping @Sendable (HTTPOutcome) -> Void
@@ -45,72 +34,81 @@
       var content = URLRequest(url: url)
       content.httpMethod = "POST"
       for header in request.headers { content.setValue(header.value, forHTTPHeaderField: header.name) }
-      let made = state.withLock { [content] in $0.session?.uploadTask(with: content, from: Data(request.body)) }
-      guard let task = made else {
-        completion(.cancelled)
-        return {}
-      }
-      delegate.start(task, request, completion)
-      return { [weak delegate, id = task.taskIdentifier] in delegate?.cancel(id) }
+      let transfer = Transfer(request, content, completion)
+      delegate.start(transfer)
+      return { [weak delegate] in delegate?.cancel(transfer) }
     }
 
     func stop(by deadline: DispatchTime, completion: @escaping @Sendable (Bool) -> Void) {
       delegate.whenInvalid(by: deadline, completion)
-      state.withLock { $0.session.take() }?.invalidateAndCancel()
+      delegate.invalidate()
+    }
+  }
+
+  /// A request on its way. Its variables belong to the queue of the delegate.
+  private final class Transfer: @unchecked Sendable {
+    let request: HTTPRequest
+    let content: URLRequest
+    let completion: @Sendable (HTTPOutcome) -> Void
+    /// nil before the start and after the end.
+    var task: URLSessionTask?
+    /// What has arrived from the collector.
+    var reply: HTTPReply?
+    /// What to say without a reply when libo11y ended the request.
+    var ending: HTTPOutcome?
+    /// Whether the server answered with something else than HTTP.
+    var isForeign = false
+    /// Whether the connection had served another request.
+    var isReused = false
+    var isRepeated = false
+
+    init(_ request: HTTPRequest, _ content: URLRequest, _ completion: @escaping @Sendable (HTTPOutcome) -> Void) {
+      (self.request, self.content, self.completion) = (request, content, completion)
+    }
+
+    func end(_ ending: HTTPOutcome) {
+      guard let task else { return }
+      self.ending = ending
+      task.cancel()
     }
   }
 
   /// Follows each request on `queue`, which is also where the session calls it.
   private final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private struct Transfer {
-      let task: URLSessionTask
-      let request: HTTPRequest
-      let completion: @Sendable (HTTPOutcome) -> Void
-      /// What has arrived from the collector.
-      var reply: HTTPReply?
-      /// What to say without a reply when libo11y ended the request.
-      var ending: HTTPOutcome?
-      /// Whether the server answered with something else than HTTP.
-      var isForeign = false
-    }
-
-    let queue = DispatchQueue(label: "ing.o11y.libo11y.http", qos: .utility)
+    private let queue = DispatchQueue(label: "ing.o11y.libo11y.http", qos: .utility)
     private let anchors: [SecCertificate]?
+    /// nil once it is invalidated. A task that is made after that throws an exception that Swift cannot catch, so
+    /// both happen under the lock.
+    private let session = Lock<URLSession?>(nil)
+    /// By the number of the task.
     private var transfers: [Int: Transfer] = [:]
     private var isInvalid = false
     private var waiting: [@Sendable (Bool) -> Void] = []
 
-    init(_ anchors: [SecCertificate]?) { self.anchors = anchors }
+    init(_ anchors: [SecCertificate]?, _ configuration: URLSessionConfiguration) {
+      self.anchors = anchors
+      super.init()
+      let operations = OperationQueue()
+      operations.underlyingQueue = queue
+      let made = URLSession(configuration: configuration, delegate: self, delegateQueue: operations)
+      session.withLock { $0 = made }
+    }
 
-    func start(
-      _ task: URLSessionTask, _ request: HTTPRequest, _ completion: @escaping @Sendable (HTTPOutcome) -> Void
-    ) {
-      queue.async { [self] in
-        let id = task.taskIdentifier
-        transfers[id] = Transfer(task: task, request: request, completion: completion)
+    // MARK: From any thread
+
+    func start(_ transfer: Transfer) {
+      queue.async { [self, transfer] in
+        send(transfer)
+        guard transfer.task != nil else { return }
         // The limits of a session begin again with every byte that arrives.
-        queue.async(atDeadline: request.deadline) { [weak self] in self?.end(id, .timedOut("no answer")) }
-        if request.mayGoOn != nil { watch(id) }
-        task.resume()
+        queue.async(atDeadline: transfer.request.deadline) { [weak transfer] in transfer?.end(.timedOut("no answer")) }
+        if transfer.request.mayGoOn != nil { watch(transfer) }
       }
     }
 
-    /// Asks again whether the request may go on. The session says too rarely how far a request is.
-    private func watch(_ id: Int) {
-      queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
-        guard let self, let transfer = transfers[id], transfer.reply == nil else { return }
-        if transfer.request.isAllowed { watch(id) } else { end(id, .cancelled) }
-      }
-    }
+    func cancel(_ transfer: Transfer) { queue.async { transfer.end(.cancelled) } }
 
-    func cancel(_ id: Int) { queue.async { [self] in end(id, .cancelled) } }
-
-    /// Ends the task with this number, unless it has ended.
-    private func end(_ id: Int, _ ending: HTTPOutcome) {
-      guard let transfer = transfers[id] else { return }
-      transfers[id]?.ending = ending
-      transfer.task.cancel()
-    }
+    func invalidate() { session.withLock { $0.take() }?.invalidateAndCancel() }
 
     func whenInvalid(by deadline: DispatchTime, _ completion: @escaping @Sendable (Bool) -> Void) {
       queue.async { [self] in
@@ -128,6 +126,26 @@
       }
     }
 
+    // MARK: On the queue
+
+    private func send(_ transfer: Transfer) {
+      let made = session.withLock { session in
+        session?.uploadTask(with: transfer.content, from: Data(transfer.request.body))
+      }
+      transfer.task = made
+      guard let made else { return transfer.completion(.cancelled) }
+      transfers[made.taskIdentifier] = transfer
+      made.resume()
+    }
+
+    /// Asks again whether the request may go on. The session says too rarely how far a request is.
+    private func watch(_ transfer: Transfer) {
+      queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self, weak transfer] in
+        guard let self, let transfer, transfer.task != nil, transfer.reply == nil else { return }
+        if transfer.request.isAllowed { watch(transfer) } else { transfer.end(.cancelled) }
+      }
+    }
+
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
       isInvalid = true
       for completion in waiting { completion(true) }
@@ -135,18 +153,22 @@
     }
 
     func urlSession(
-      _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+      _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
       completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
       guard let anchors, let trust = challenge.protectionSpace.serverTrust,
         challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
       else { return completionHandler(.performDefaultHandling, nil) }
+      var problem: CFError?
       let isTrusted =
         SecTrustSetAnchorCertificates(trust, anchors as CFArray) == errSecSuccess
         && SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
-        && SecTrustEvaluateWithError(trust, nil)
-      completionHandler(
-        isTrusted ? .useCredential : .cancelAuthenticationChallenge, isTrusted ? URLCredential(trust: trust) : nil)
+        && SecTrustEvaluateWithError(trust, &problem)
+      if isTrusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
+      // The session would only say that the request was cancelled.
+      let reason = problem.map { CFErrorCopyDescription($0) as String } ?? "it cannot be checked"
+      transfers[task.taskIdentifier]?.ending = .failed("the certificate of the server is not trusted: \(reason)")
+      completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
     func urlSession(
@@ -170,33 +192,34 @@
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-      guard var reply = transfers[dataTask.taskIdentifier]?.reply else { return }
+      guard let transfer = transfers[dataTask.taskIdentifier], var reply = transfer.reply else { return }
       let room = HTTPReply.maximumLength - reply.body.count
       reply.body += data.prefix(room)
       reply.isCut = reply.isCut || data.count > room
-      transfers[dataTask.taskIdentifier]?.reply = reply
+      transfer.reply = reply
       if reply.isCut { dataTask.cancel() }
     }
 
     func urlSession(
       _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
-      guard let last = metrics.transactionMetrics.last, let response = last.response as? HTTPURLResponse,
-        let transfer = transfers[task.taskIdentifier]
-      else { return }
+      guard let last = metrics.transactionMetrics.last, let transfer = transfers[task.taskIdentifier] else { return }
+      transfer.isReused = last.isReusedConnection
+      guard let response = last.response as? HTTPURLResponse else { return }
       // The session takes any text for an answer of HTTP 0.9 with status 200, so a wrong port would look like a
       // collector that takes everything.
       if last.networkProtocolName == "http/1.1", last.countOfResponseHeaderBytesReceived == 0 {
-        transfers[task.taskIdentifier]?.isForeign = true
+        transfer.isForeign = true
       } else if transfer.reply == nil {
         // The session keeps a short answer back until it has all of it, so only this knows the status when the
         // rest never comes.
-        transfers[task.taskIdentifier]?.reply = HTTPReply(response, isCut: true)
+        transfer.reply = HTTPReply(response, isCut: true)
       }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
       guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
+      transfer.task = nil
       if transfer.isForeign {
         transfer.completion(.failed("the answer is not HTTP"))
       } else if var reply = transfer.reply, transfer.ending != .cancelled {
@@ -205,9 +228,17 @@
       } else if let ending = transfer.ending {
         transfer.completion(ending)
       } else if let error = error as NSError? {
-        let isCancelled = error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled && anchors == nil
+        let code = error.domain == NSURLErrorDomain ? error.code : 0
+        if code == NSURLErrorNetworkConnectionLost, transfer.isReused, !transfer.isRepeated {
+          // The server closed a connection that nobody used, and this request came too late to know. The session
+          // sends no POST again.
+          transfer.isRepeated = true
+          return transfer.request.isAllowed ? send(transfer) : transfer.completion(.cancelled)
+        }
+        // Only the end of the session cancels a request without an ending.
         transfer.completion(
-          isCancelled ? .cancelled : .failed("\(error.localizedDescription) (\(error.domain) \(error.code))"))
+          code == NSURLErrorCancelled
+            ? .cancelled : .failed("\(error.localizedDescription) (\(error.domain) \(error.code))"))
       } else {
         transfer.completion(.failed("the answer is not HTTP"))
       }
