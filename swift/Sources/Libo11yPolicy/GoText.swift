@@ -78,7 +78,7 @@ package func goQuote(_ text: some Collection<UInt8>) -> String {
 
 /// `text`, which is valid UTF-8, without the white space at each end, as Go's `strings.TrimSpace`
 /// returns it.
-func goTrimSpace(_ text: [UInt8]) -> [UInt8] {
+package func goTrimSpace(_ text: [UInt8]) -> [UInt8] {
   let scalars = String(decoding: text, as: UTF8.self).unicodeScalars
   guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
     let end = scalars.lastIndex(where: { !$0.properties.isWhitespace })

@@ -59,7 +59,7 @@ extension AttributeValue: Hashable {
 
 extension String {
   /// Whether the UTF-8 text is the same. `==` compares characters, which can be spelled in several ways.
-  func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
+  package func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
 }
 
 extension Dictionary where Key == String {
