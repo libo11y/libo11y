@@ -515,6 +515,8 @@ private struct TestLogs {
   }
 
   /// Two writers of one pipe, as when standard output and standard error go to the same place.
+  /// Nobody reads yet, so all lines together must fit the backlog: a machine with few cores starts some of them
+  /// late, when the writer is already behind.
   @Test func twoWritersOfOnePipeHoldNoThreadAndMixNoLine() throws {
     let ends = try pipe()
     let copy = dup(ends.write)
@@ -523,12 +525,12 @@ private struct TestLogs {
     let start = Clock.monotonic()
     DispatchQueue.concurrentPerform(iterations: 8) { index in
       let letter = UInt8(ascii: "a") + UInt8(index)
-      let line = [UInt8](repeating: letter, count: 200_000) + [UInt8(ascii: "\n")]
+      let line = [UInt8](repeating: letter, count: 100_000) + [UInt8(ascii: "\n")]
       #expect(throws: Never.self) { try writers[index % 2].write(line) }
     }
     #expect(Clock.monotonic() - start < 2_000_000_000)
-    let lines = try receive(8 * 200_001, from: ends.read).split(separator: UInt8(ascii: "\n"))
-    #expect(lines.count == 8 && lines.allSatisfy { $0.count == 200_000 && Set($0).count == 1 })
+    let lines = try receive(8 * 100_001, from: ends.read).split(separator: UInt8(ascii: "\n"))
+    #expect(lines.count == 8 && lines.allSatisfy { $0.count == 100_000 && Set($0).count == 1 })
     for writer in writers { writer.queue.sync {} }
     for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
   }
