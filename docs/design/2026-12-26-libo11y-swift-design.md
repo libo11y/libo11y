@@ -1,0 +1,471 @@
+# libo11y Swift
+
+Date: 2026-12-26. Status: approved by the owner on 2026-12-27, after three council rounds.
+
+## Goal
+
+libo11y Swift implements the design contract in [DESIGN.md](../DESIGN.md) and the RUM contract in [RUM.md](../RUM.md) for Swift programs. The core runs on Apple platforms and on Linux. RUM runs on iOS and iPadOS. libo11y owns the whole telemetry pipeline, as the Zig implementation does. It is released as `swift/v0.1.0` once every milestone below has landed.
+
+This is step L9 of the [family design](2026-11-18-libo11y-family-design.md) and part of step R8 of the [RUM design](2026-11-27-libo11y-rum-design.md). Where this document differs from them, this document wins. The main difference is that decision D13 of the family design planned to build on opentelemetry-swift.
+
+## Where things stand
+
+- The repository has no `swift/` directory.
+- The gateway accepts `ios` as an `o11y.rum.platform` value, stores dSYMs and resolves native frames.
+- `@libo11y/react-native` has an Expo module in Swift, about 540 lines, that keeps MetricKit reports. The rules that match a report to its session and view are in TypeScript, in `ts/packages/rum-react-native/src/native-reports.ts`.
+- CocoaPods trunk stopped accepting new pods and versions in December 2026.
+- The specification has no mobile vitals. The tag `spec/v1.5.0` exists and its schema file is served, although SPEC.md still says it is unreleased.
+
+## Findings that shaped the design
+
+### OpenTelemetry Swift 3.0.0
+
+The first draft of this design wrapped OpenTelemetry Swift 3.0.0. Probes on Linux with Swift 6.4.4 on 2026-12-26 and a reading of its source found these conflicts.
+
+- An instrument with no registered view exports nothing. A plain counter produced no metrics.
+- An integer observable counter exports 0 whatever it records. A delta observable counter that went from 10 to 12 exported 12.
+- A counter that passes `Int.max` stops the host process.
+- Recording takes a series handle under a lock and uses it after releasing the lock, so delta collection can credit a value to another series. A reviewer measured this with three threads.
+- Exemplar state is written without a lock, and an exemplar with no attributes is lost.
+- Past 2000 series the SDK prints the attributes and drops the value. It records no overflow series.
+- No signal carries a resource schema URL, which SPEC.md requires.
+- The exporters send once, without retries. The metric exporter and reader accept no deadline.
+- An ambient `TRACEPARENT` becomes the parent of every root span, including after `setNoParent`.
+- Most of its protocols are not `Sendable`. On Apple platforms its default context manager is tied to `os.activity`.
+
+Working around these would leave libo11y owning metrics, batching, export, context and shutdown, and depending on upstream only for spans and log records.
+
+### An owned core is feasible
+
+A prototype on 2026-12-26 had a core in the Swift 6 language mode with a task-local span context and typed errors.
+
+- A `@MainActor` class and an actor could both change their own state inside `withSpan` across a suspension.
+- Two hundred concurrent child tasks each kept their own span and their parent's trace. `Task {}` inherited the span and `Task.detached` did not.
+- A separate target let code written against `OpenTelemetryApi` see libo11y's active span.
+- With that target behind a package trait, a consumer that left the trait off resolved only swift-log.
+- The tests passed on Swift 6.2.4 and 6.4.4, and under Thread Sanitizer on 6.4.4.
+- A second prototype nested libo11y spans and swift-distributed-tracing spans in both directions, each with the right parent. When the bridge is in use, libo11y keeps its context inside that library's task-local value. An explicit root, a stored context and a linked root inside a server span all kept the parent they were given.
+- The stripped release binary of the prototype's small consumer was 0.16 MB. A similar program on the upstream SDK and OTLP exporter was 4.5 MB. The prototype has no pipeline, so the finished core will be larger.
+
+### Packaging
+
+SwiftPM reads `Package.swift` only at the root of a repository. It treats only tags such as `0.1.0` or `v0.1.0` as versions and ignores `go/v0.6.0`. It also accepts `0.3` and `0.2.5@swift-6`, and prefers the second form over a higher plain version. The repository has no such tag today.
+
+A prototype put a `Package.swift` at the root of a copy of this repository, with sources under `swift/`. On Linux a separate package resolved it with `from: "0.1.0"`, built it and ran it. `swift test` ran from the root, and an example package under `swift/examples/` built against the root by path. A mirror clone of the GitHub repository is 14.4 MiB and a checkout is 18 MiB.
+
+A tag of the form `vX.Y.Z` at the root would look like a version of a Go module at the repository root. Plain `X.Y.Z` does not.
+
+### Platforms
+
+- On Linux, `URLSession` does not call a per-task delegate for redirects and forwards the request's headers to the redirect target. It does call a session delegate.
+- Headers set in `URLSessionConfiguration.httpAdditionalHeaders` are sent even when the request has none.
+- SwiftPM downloads and pins a package dependency even when its platform condition is false.
+- On Apple platforms, creating a task on an invalidated `URLSession` raises an exception that Swift cannot catch. This comes from public bug reports and has not been tested here.
+- On Swift 6.2.3 an app that turns a package trait on cannot resolve the package. On 6.2.4 it can. Xcode projects can turn traits on from Xcode 26.4.
+- Background `URLSession` transfers follow redirects without asking the delegate.
+- `LoggingSystem.bootstrap` in swift-log stops the process when it is called twice.
+- A `UIButton` returns its title as its `accessibilityLabel`, so an app cannot tell a developer's label from visible text.
+- MetricKit names the process a report belongs to only from iOS 17. The existing rules drop a report that does not name its process.
+- iOS can start a process before the person opens the app, and removes the `ActivePrewarm` variable during launch.
+
+## Decisions
+
+- **S-D1. One repository.** Swift ships from this repository with a root `Package.swift`. There is no mirror repository. This settles the open risk in the family design.
+- **S-D2. libo11y owns the pipeline.** Context, spans, metrics, log records, processors, OTLP encoding and transport are libo11y code. The core does not depend on opentelemetry-swift or swift-protobuf. The data model, OTLP and the `OTEL_*` variables follow the OpenTelemetry specification.
+- **S-D3. Bridges for other APIs.** Two optional products route existing instrumentation into libo11y. One implements `OpenTelemetryApi`. The other implements swift-distributed-tracing and swift-metrics, which Swift server libraries use. Each sits behind a package trait that is off by default.
+- **S-D4. Core on Apple and Linux, RUM on iOS and iPadOS.** CI builds and tests the core on both from the first milestone.
+- **S-D5. Minimum versions.** Swift 6.2.4, iOS 16 and macOS 13, in the Swift 6 language mode. Native crash and hang reports need iOS 17, and the README says so.
+- **S-D6. The application owns every process-wide bootstrap.** swift-log is the logging front door. `LoggingSystem`, `MetricsSystem` and `InstrumentationSystem` stop the process on a second bootstrap, and a library cannot know whether the host already did one. libo11y provides the handler or factory and never calls `bootstrap`.
+- **S-D7. OTLP over HTTP with protobuf only.** `grpc` and `http/json` fail setup with `unsupportedProtocol`.
+- **S-D8. No method swizzling in 0.1.0.** RUM records what the application instruments through libo11y's own types, and observes touches with a gesture recogniser. Requests made by a third-party SDK on its own session are not recorded.
+- **S-D9. MetricKit is the only source of native crashes.** There is no signal handler and no Objective-C exception handler, so one crash is never counted twice.
+- **S-D10. No server framework package in 0.1.0.** `Libo11yHTTP` is framework-neutral. The Hummingbird adapter lives in the example. Hummingbird and Vapor packages follow in a later release.
+- **S-D11. The examples are the first consumer.** Swift gets a version of every example the other languages have.
+
+## Package layout
+
+| Product | Contents | Platforms | Dependencies |
+|---|---|---|---|
+| `Libo11y` | The core described below | Apple, Linux | swift-log and the system zlib |
+| `Libo11yHTTP` | HTTP server instrumentation | Apple, Linux | none |
+| `Libo11yRegistry` | The YAML application registry reader | Apple, Linux | none |
+| `Libo11yRUM` | RUM for UIKit and SwiftUI, with a small C target that reads process start state | iOS, iPadOS | none |
+| `Libo11yTesting` | Recorder, assertions, OTLP/HTTP receiver | Apple, Linux | none |
+| `Libo11yOpenTelemetry` | The `OpenTelemetryApi` bridge, trait `OpenTelemetryBridge` | Apple, Linux | opentelemetry-swift, API only |
+| `Libo11ySwiftServer` | The swift-distributed-tracing and swift-metrics bridge, trait `SwiftServerBridge` | Apple, Linux | swift-distributed-tracing, swift-metrics |
+
+```mermaid
+flowchart TB
+  APP[application] --> CORE[Libo11y]
+  APP --> RUM[Libo11yRUM]
+  APP --> HTTP[Libo11yHTTP]
+  APP --> REG[Libo11yRegistry]
+  APP --> OTELB[Libo11yOpenTelemetry]
+  APP --> SRVB[Libo11ySwiftServer]
+  RUM --> ENG[RUM engine, internal]
+  ENG --> CORE
+  HTTP --> CORE
+  OTELB --> CORE
+  SRVB --> CORE
+  TEST[Libo11yTesting] --> CORE
+  REG --> POL[policy and registry rules, internal]
+  CORE --> POL
+  POL --> SPEC[Libo11ySpec, generated]
+```
+
+An arrow points from a module to one it depends on. The RUM engine has no UIKit code, so its tests run on Linux. The UIKit, SwiftUI and MetricKit files are inside `#if os(iOS)`, so `swift build` at the root works on every platform. RUM calls a function in the C target, so the linker cannot remove it.
+
+With its trait off, a bridge product contains only a type marked unavailable whose message names the trait. The README covers SwiftPM, Xcode 26.4 and later, and a local wrapper package for earlier Xcode versions.
+
+Sources are in `swift/Sources/`, tests in `swift/Tests/` and examples in `swift/examples/`. Each example is its own package, so its dependencies never reach a consumer. The root `.gitignore` gains `.build/`, `.swiftpm/` and the root `Package.resolved`. CI tests with the lowest and the highest versions that the manifest allows.
+
+## Core
+
+### Setup and handle
+
+`Libo11y.setup(_:)` builds the pipeline, runs the startup canary and then makes the handle the process default. A second call throws `alreadySetup`. `Libo11y.make(_:)` builds a handle without a process default or a canary. Both throw `Libo11yError`, whose cases match Go's errors and messages. Both return a `Telemetry`, a `Sendable` final class. Calls on the hot path never throw and never trap.
+
+State is guarded by one internal lock type, which wraps `OSAllocatedUnfairLock` on Apple platforms and `Mutex` on Linux. Swift's own `Mutex` needs iOS 18.
+
+### Recording gate
+
+Every handle has a recording gate. It is open while the SDK is enabled and, on a RUM handle, consent is granted. RUM collectors also stop while remote configuration has `enabled: false`, and the HTTP client then treats a RUM handle's gate as closed.
+
+`OTEL_SDK_DISABLED` does not silence a server. Spans, metrics and OTLP stop, while the console leg, extra sinks and correlation with an inbound trace keep working, as in Go. On a RUM handle, consent covers every leg.
+
+Opening the gate creates a new recording token. Closing it retires that token.
+
+- Work that starts while the gate is closed gets no token and never records, even if the gate opens before it ends.
+- A span, record, measurement or request keeps the token it started with. The pipeline checks the token under the lock that commits the work: in an instrument, in a queue, before a file is written and before each send. Work with a retired token is discarded.
+- The task-local context holds a token. If the token is retired, the context reads as empty, so a suspended task cannot pass an old trace, baggage or session into a new grant.
+- Closing the gate clears series, observable baselines, exemplars and queues, and cancels sends.
+- On a RUM handle, the first value of an observable counter series after a grant only sets its baseline and is never exported. This covers a series that appears late or a callback that was stuck, at the cost of losing the first value of a new series.
+- A recording made inside an observable callback uses the token the callback started with.
+- While the gate is closed, the HTTP client injects nothing and removes propagation headers. This includes a server handle that `OTEL_SDK_DISABLED` turned off.
+
+Closing the gate cannot recall bytes that a server already received. No new send starts, and a late reply changes nothing.
+
+### Environment
+
+`Options.environment` is `.process`, `.values([String: String])` or `.hermetic`. libo11y reads each `OTEL_*` variable itself. Options win over the environment, except that `OTEL_SDK_DISABLED=true` turns every export off. `Libo11yRUM.setup` takes an explicit endpoint and uses `.hermetic` for the rest, because the operator of an iOS app does not control its process environment.
+
+The exporter variables accept `otlp` and `none`, and any other name fails setup. Server handles default to cumulative temporality and honour `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` with the rules in SPEC.md section 6. `OTEL_PROPAGATORS` is read, and an unknown name fails setup.
+
+### Context
+
+The active span, baggage, record and force-emit marker live in one task-local value. `withSpan` runs a closure with a span active and keeps the caller's actor isolation, using `nonisolated(nonsending)`. `startSpan` returns a span that is not active, for callback code. There is no call that sets the active span without a closure, because Swift cannot scope one safely across `await`. A task-local value does not follow a `DispatchQueue`, so `Context.current.wrap` carries it into a queue.
+
+This works the same from `setup`, `make` and the recorder, and no handle depends on a process global.
+
+### Traces
+
+libo11y implements the four standard samplers and the parent-based form, span limits, events, links, status and exception recording. A batch processor keeps finished spans in a bounded queue and counts what it drops. The policy runs once, before a span enters the queue or reaches an injected processor.
+
+### Logs
+
+The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then each leg classifies the record once, so `hash` mode never hashes a token again. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. swift-log drops a record below the logger's own level before any handler sees it, so events and audit records use `telemetry.event`, which has no such gate.
+
+The console leg writes Go's JSON line format to standard output on macOS and Linux. On iOS it is off by default and writes to the unified log when enabled.
+
+### Metrics
+
+libo11y implements counters, up-down counters, histograms with explicit buckets, gauges and their observable forms. Exponential histograms are not in 0.1.0.
+
+- One lock per instrument covers a whole recording or the whole reading of its state, so a value cannot reach the wrong series.
+- Each reader has its own aggregation state and temporality, keyed by scope and instrument identity. Building an instrument twice returns the same state.
+- An instrument that no view matches uses the default aggregation. A matching view replaces the default.
+- For each measurement the policy runs first, then the view's attribute filter, then the series limit. A stream holds 2000 series for each reader, plus one overflow series with `otel.metric.overflow=true`. Delta collection resets the count.
+- When a callback reports one attribute set twice in a collection, counters and up-down counters add the values and gauges keep the last one.
+- A delta observable counter reports the change since the reader's previous collection. A series loses its baseline when its callback finishes without reporting it, as in Go. A callback that did not finish changes no baseline. A lower value than before counts as a restart from zero. Go reports a negative change there, and PARITY.md records the difference.
+- An integer sum that would overflow stays at the limit and is reported to the error handler.
+- Exemplars use the aligned histogram and fixed-size reservoirs and are kept when they have no attributes. The default filter is trace-based.
+- PII attributes are dropped in `drop` and `hash` mode and kept in explicit `allow` mode, as SPEC.md section 5 requires.
+
+Observable callbacks are `@Sendable`. They run on a dedicated thread with no libo11y lock held, so a callback may record other metrics. If one does not return, collection continues without it, and it is not called again until it returns.
+
+Process metrics are on by default on macOS and Linux and off on iOS.
+
+### Export
+
+libo11y encodes OTLP protobuf itself. The encoder writes the message types that libo11y sends and nothing else, and stamps the resource schema URL on every signal. It gzips with zlib on every platform, which Apple's SDKs include. On Linux, building needs the `zlib1g-dev` package.
+
+The transport uses a `URLSession` that libo11y owns and never instruments. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure. It parses and keeps at most 64 KiB of an OTLP reply and cancels a longer one. On Linux, Foundation can buffer more than that before libo11y sees it, and PARITY.md records this.
+
+It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
+
+M0 establishes which of the `OTEL_EXPORTER_OTLP_CERTIFICATE` and client certificate variables each platform's `URLSession` can honour. Setup fails with a typed error for one it cannot. It never ignores the variable.
+
+### Flush and shutdown
+
+`await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return a result for each signal.
+
+- A flush covers everything recorded before the call, including a batch that is already being sent. Overlapping flushes each report on their own boundary.
+- Both collect metrics before exporting.
+- The caller resumes at the deadline whatever is still running. libo11y does not wait for it in a task group, because a group waits for children that ignore cancellation.
+- An export belongs to its processor and has its own timeout. A caller that reaches its deadline stops waiting and does not cancel an export that another caller may be waiting for. If the export succeeds later, its batch is still marked as sent.
+- The shutdown deadline cancels every request and retry wait. Each processor or callback may have one stuck operation.
+- Shutdown runs once, and later callers get the same report or their own timeout.
+- When a signal fails, shutdown emits `o11y.telemetry.dropped` to the legs that still work.
+
+A blocking form of both calls exists for programs without an async `main`. `shutdownOnSignals()` exists on macOS and Linux.
+
+### HTTP client
+
+`telemetry.httpClient(configuration:delegate:)` creates a `URLSession` that libo11y owns. The application makes requests through its `data`, `upload` and `download` methods. They create client spans, record `http.client.request.duration` and inject context only for allowed destinations. A server handle allows every destination by default, as Go does. A RUM handle allows none until the application lists them, as React Native does. A request to any other destination loses the configured propagation headers.
+
+- libo11y copies the configuration and removes propagation headers from its additional headers, whatever their case.
+- It creates each task and registers it before starting it, so a redirect finds the span and token it belongs to.
+- The session delegate forwards every call to the application's delegate, which must be `Sendable`, and reports the optional methods that delegate implements. It checks the request that will actually follow a redirect, after the application's delegate has changed it.
+- A background configuration is refused with a typed error, because redirects cannot be checked there.
+- `shutdown` stops the instrumentation and leaves the session working, because the application's own requests use it. They then pass through without spans or propagation headers.
+- Only `invalidate()` ends the session. It shares a lock with task creation, and later calls throw a typed error.
+- User information and fragments are removed from a URL before it is recorded. On a RUM handle the query is removed too, except for parameters the application allows.
+
+### HTTP server
+
+`Libo11yHTTP` takes a request's method, path, route and headers and returns a scope that records the response. It has the shared options: public endpoint, ignored paths, filter, `Server-Timing` and the canonical line.
+
+### Bridges
+
+swift-distributed-tracing binds its own task-local value, `ServiceContext`. A handle with the server bridge attached stores its context there and nowhere else, so both libraries read and bind one value. The bridge takes the parent from the context it is given, which makes an explicit root, a context extracted from request headers and a stored context work as that library documents. Each stored context names its handle and recording token, and any other handle or a retired token reads it as empty.
+
+The `OpenTelemetryApi` bridge supports closure-based context in both directions. In the Swift 6 language mode the compiler rejects that API's async closures inside an actor, and the README points such code to libo11y's own `withSpan`. Two parts of that API cannot be made safe, so the bridge ignores them, reports each once, and PARITY.md records them: the imperative calls that set the active span, and observable instruments, whose callbacks may be tied to an actor that libo11y cannot see.
+
+### Other contract items
+
+- **Identity.** Setup requires a service name and a valid environment. The migration switch that relaxes this counts each unmet requirement on `o11y.schema.violations`. A missing `service.version` gets the shared fallback.
+- **Resource.** The detectors cover the host, process runtime, telemetry SDK and, on Linux, the container ID. Swift packages carry no version control data, so build information comes from an option.
+- **Propagation.** W3C trace context and baggage by default, or the application's own propagators. An egress filter for baggage wraps every propagator and detached carrier capture, with an option to set it. libo11y has its own ordered baggage codec, which the detached carrier vectors require.
+- **Hashing.** SHA-1 and HMAC-SHA256 come from CryptoKit on Apple platforms and from a small implementation in the core on Linux, checked against the shared vectors. swift-crypto would be downloaded by every iOS app.
+- **Records.** A `Record` is a locked reference in the task-local context, so child tasks add to the same wide event.
+- **Effective configuration.** `telemetry.effectiveConfig` returns the values the canary reports.
+- **Redaction.** `Secret` and `Masked` are value types. A `@Redacted` macro is out of scope for 0.1.0, because it would add swift-syntax to every consumer's build.
+- **Application registry.** `Libo11yRegistry` ports the Zig YAML reader, about 2,700 lines, which follows yaml.v3. An `AppRegistry` can also be declared in code, and the same rules validate it.
+- **Command line.** There is no Swift command for `registry check`. The Go command validates the same files. PARITY.md records this.
+
+## RUM
+
+`Libo11yRUM.setup(_:)` returns a handle with `telemetry` and `rum`. The names of options and collectors match `@libo11y/rum-react-native` where the concept is the same.
+
+| Part | Behaviour |
+|---|---|
+| Session | Ends after 15 minutes without activity or after 4 hours, and survives a relaunch inside those limits |
+| Sampling | The shared FNV-1a hash of `session.id` |
+| Retention | Detail for a session not yet kept is held on disk, up to 2 MiB and 15 minutes. An error or frustration signal keeps the session and sends it |
+| View summary | Delta counts, visible time and vitals for every consented session, sent when a view closes, when the app enters the background and at shutdown |
+| Remote configuration | The gateway's document, applied inside limits set in code, with the version continuity RUM.md defines |
+| `screens()` | A SwiftUI `.rumScreen("rooms")` modifier, a UIKit protocol and `rum.startView(name:)` |
+| `taps()` | Taps and long presses, with rage and error signals |
+| `requests()` | Spans for requests made through `telemetry.httpClient`, with the session and view |
+| `errors()` | `rum.recordError`, failed requests, and MetricKit crashes and hangs |
+| `appStart()` | The `app_load` span and the app start vital |
+| `vitals()` | Time to initial display, and slow and frozen frames |
+
+View and action spans follow the timing and link rules in SPEC.md section 6, including the 100 ms idle rule and the 10 second caps. The core has a package-internal hook through which RUM supplies a parent, a session and a view to a request and learns when it starts and ends. A request with no active span becomes a child of the open action, as RUM.md defines for the browser. `rum.withAction` gives an exact parent where that matters.
+
+### Views and scenes
+
+Every summary, tap, request and error needs to know its view.
+
+- Each scene has its own stack of screens. Closing the top screen starts a new view of the one below it.
+- A tap belongs to the scene it happened in. Anything else uses the most recently active scene, and a request falls back only to an open action in that scene. Visible time and frames are measured for each scene.
+- Before the first screen appears, the view is named `app`. The first screen renames that view, so a launch counts as one view, as in React Native.
+- When a session ends while a screen is open, the new session starts a new view with the same name, already rendered, at sequence 0. The browser client does the same.
+- A request, span or event gets `session.id` and `o11y.rum.view.id` together or not at all, because the gateway drops a span with only the first.
+
+### Consent
+
+Consent is `pending`, `granted` or `denied`. The application passes it at every launch, and libo11y does not store it.
+
+- While consent is pending there is no canary, session, metric collection, header injection or configuration request, and nothing is written. The canary runs at the first grant.
+- App start is the one exception. Before consent libo11y keeps in memory the times of the process start, the first scene connection and the first frame, and whether the process was prewarmed or started in the background. If consent is granted in that process, it records `app_load` when the first view starts, with that view's ID.
+- A view that is open at the first grant starts then. It has no time to initial display.
+- Starting with `denied`, or revoking, deletes every file libo11y wrote, including those from an earlier launch. A cleanup marker is written first. File writes and cleanup run on one serial queue, so a late write cannot restore a file.
+- A grant during cleanup never blocks the caller. It takes effect when the cleanup succeeds. A failed cleanup is retried, and recording stays off until one succeeds.
+- `telemetry` and `rum` share the gate, so application logs, metrics and spans follow consent as well.
+
+One case needs the application's help. A revoke can happen when nothing can be written, such as before the first unlock after a restart. If the process ends before the cleanup, the next launch finds valid files and no sign of the revoke.
+
+- `await rum.revoke()` returns whether the files are deleted or the deletion is still pending.
+- An application can pass `consentRevision`, a number it changes on every revoke. libo11y stamps it on stored data and deletes data with a different one. An application that passes it has no gap.
+- Without it, the README says that a revoke is complete only when `revoke` reports the files deleted.
+
+### Storage and delivery
+
+Files are in Application Support under `libo11y-rum/`, separate from the React Native module's directory. They are excluded from backup and use `completeUntilFirstUserAuthentication` protection. Before the first unlock after a restart they cannot be read. libo11y treats that as unknown state, waits, and does not start a new session or assume consent.
+
+Each record takes its session and view when it is created. Before batching, libo11y separates records by session and by kind, so one batch never mixes two sessions or puts a summary with detail.
+
+There are two queues on disk.
+
+| Queue | Holds | Limits |
+|---|---|---|
+| Retention | Detail for sessions that are not kept | 2 MiB, 15 minutes |
+| Delivery | Summaries, detail for kept sessions, and application metrics | 2 MiB, 500 batches, 24 hours, as in React Native |
+
+- A full delivery queue drops the oldest detail first and summaries last, because the derived metrics count every consented session. libo11y counts and reports what it drops.
+- A batch is at most 512 KiB compressed and 5 MiB uncompressed, the gateway's defaults. A 413 splits it once. Any other permanent refusal drops the batch and reports it.
+- One atomic file replacement stores a summary's batch together with the view's next sequence number. After a crash both are present or neither is. Keeping a session and acknowledging a crash report work the same way.
+- A new view always starts at sequence 0, because the gateway counts views there.
+
+The app flushes when it enters the background, inside a background task. If iOS refuses the task or ends it early, the batches stay on disk for the next launch or foreground. Delivery is at least once. If the gateway accepts a batch and the reply is lost, the retry counts its summaries twice, as in the browser client.
+
+### Wire contract
+
+- The host, process, container and `service.instance.id` detectors are off on a RUM handle. The gateway removes those attributes, and React Native does not send them.
+- The resource has `o11y.rum.platform` as `ios`, `os.name` as `ios`, and `o11y.rum.device.class` as `mobile` or `tablet`. The gateway works these out only for browsers.
+- The user agent is fixed as `libo11y-swift/<version>`. The system default starts with the app's name, and the gateway labels a name that contains "bot" or "spider" as a bot.
+- Every request carries `sent_at`, set again on each attempt, and `client_token` when configured.
+- The remote configuration request uses the same isolated session as export, with its own reply limit of 2 MiB, because the gateway serves documents of up to 1 MiB. If a document is too large or invalid, the last good one stays in force and libo11y reports it.
+- Application metrics use delta temporality for every instrument. libo11y does not send gauges, `o11y.*` metrics or overflow series from a RUM handle, because the gateway refuses the first two and removes the overflow marker from the third. It reports each once through the error handler. It applies the gateway's other fixed limits too: the `o11yrum.` prefix, 64 histogram bounds and a required histogram sum.
+- The application's gateway entry needs `allow_missing_origin: true`, and `app_metric_labels` for any metric label it wants to keep. The README shows both.
+
+### Taps
+
+A custom gesture recogniser on each of the application's windows reads touches. It never delays, cancels or claims them. It ignores keyboard and text input windows, so typing is never recorded. A tap starts its action when the touch ends. A long press starts its action after 500 ms, while the finger is still down.
+
+- **UIKit.** The name is the nearest `o11yName` property.
+- **SwiftUI.** `.rumName("open-rooms")` puts an empty, untouchable view behind the control. A tap takes the smallest such view that contains the touch and is in the same hosting view as the touched view. A name behind a sheet or in another window is in a different hosting view.
+- **Privacy.** libo11y does not read `accessibilityLabel` or visible text. It uses an `accessibilityIdentifier` only when the application opts in and the identifier reads as a fixed name. A tap without a name is still recorded, without the attribute.
+- **Rage.** Three taps within a second count when they have the same name, or when they have none and are within 44 points of each other.
+
+M0 tests this in scroll views, sheets, overlapping windows and the keyboard. It also tests whether the action opens before a button's own handler and before a long press handler that sends a request at once, by checking the trace parent on the wire. If it is unreliable, 0.1.0 ships an explicit `RumButton` and `rum.withAction` for that case, and the design is amended.
+
+### App start and frames
+
+These measurements use the times iOS gives an app. They approximate what a person sees.
+
+App start runs from process start to the first frame of the first scene. There is no app start vital when iOS prewarmed the process, when the process started in the background, when the start took longer than 60 seconds, or when libo11y cannot tell. The `app_load` span then starts when the first scene connects. The C target reads `ActivePrewarm` before iOS removes it.
+
+Time to initial display runs from the start of a view to the first `CADisplayLink` callback after the view's content is committed. SwiftUI's `onAppear` alone does not show that a frame was displayed.
+
+A slow frame takes at least one and a half times its expected refresh interval, so one missed refresh counts at 60 Hz and at 120 Hz. A frozen frame takes 700 ms or longer and is not also counted as slow. Measurement stops when the app is inactive and starts again from a new baseline after a pause, a scene change or a change of refresh rate.
+
+### Crashes and hangs
+
+`Libo11yRUM` ports both halves of the React Native implementation: the store in Swift and the matching rules in TypeScript. That covers consent at the time of the crash, the context history, acknowledgement, deduplication, reports about an earlier app version, a hang in the current process and the late view summary. The React Native package keeps its own copy until a later release.
+
+One rule changes. libo11y subscribes to MetricKit and reads its past reports only once consent is granted in the current launch, so nothing is written while consent is pending.
+
+### App Store
+
+`Libo11yRUM` always ships a `PrivacyInfo.xcprivacy` file that declares the data it collects and the listed APIs it uses. The core ships one if it uses a listed API. M9 checks the merged report of an archived example app. The README covers what the application must do itself, including asking for consent and its privacy disclosures.
+
+## Specification and gateway changes
+
+The next specification version, 1.6.0, adds these names with development stability. Android will use the same ones.
+
+| Metric | Type | View summary attribute | Labels beyond `service.name` and `o11y.rum.platform` |
+|---|---|---|---|
+| `o11y.rum.vital.app_start` | histogram, `s` | `o11y.rum.summary.app_start.value` | view name, rating, device class, country |
+| `o11y.rum.vital.ttid` | histogram, `s` | `o11y.rum.summary.ttid.value` | view name, rating, device class, country |
+| `o11y.rum.mobile.slow_frames` | counter, `{frame}` | `o11y.rum.summary.slow_frames` | view name |
+| `o11y.rum.mobile.frozen_frames` | counter, `{frame}` | `o11y.rum.summary.frozen_frames` | view name |
+
+`o11y.rum.app.prewarmed` is a boolean on the `app_load` span, absent when unknown. Each histogram has one pair of rating thresholds, and both values are existing bucket bounds of the gateway. The specification PR proposes the values with their sources, and its text includes the frame and app start definitions above.
+
+The same milestone changes everything that reads the shared definitions:
+
+- `go/internal/specgen` gets a Swift target, `genswift.go`, in M1. The 1.6.0 output is regenerated for every language, with the API reports of `@libo11y/spec` and `@libo11y/rum`, the agent documents and the copies in `go/o11ymcp`.
+- The gateway derives the four metrics, and its vector tests cover mobile cases.
+- `conformance/rum-summary` and `conformance/vectors/rum-view-summary-metrics.json` get mobile cases. The summary code and vector test in `ts/packages/rum` accept them, because that test runs every file in the directory.
+- The ops pack gets a mobile panel, thresholds and catalogue entries.
+
+A released schema file cannot change, so 1.6.0 is merged before the collectors are built and published after they pass. Until then Swift tests use a gateway built from the checkout. If another language has to release first, 1.6.0 is published with it, and any correction goes into 1.7.0.
+
+An older gateway accepts a summary and silently removes attributes it does not know. The order of release is therefore the schema file, `spec/v1.6.0`, `go/o11yrum`, `ops`, and then the Swift release candidate. The Swift README names the lowest gateway version.
+
+## Examples
+
+| Existing example | Swift version | What it shows |
+|---|---|---|
+| `go/examples/httpserver`, `rust/examples/httpserver` | `swift/examples/httpserver` | Hummingbird with `/users/{id}`, `/healthz` and `/fanout`, redaction, a canonical line and graceful shutdown |
+| `ts/examples/bun-server`, `ts/examples/node-server` | `swift/examples/project-server` | `/projects/{id}`, an instrumented upstream call, HTML output and an application registry |
+| `c/examples/quickstart.c` | `swift/examples/quickstart` | Setup, a span, a correlated log, a metric with an exemplar, a record and shutdown |
+| `ts/fixtures/expo-app` | `swift/examples/ios-app` | The home and rooms screens in SwiftUI and in UIKit, with consent, taps, requests, errors and a gateway endpoint |
+| `agents/examples/<language>` | `agents/examples/swift` | The code blocks for the libo11y skill and the `o11ymcp` documentation |
+
+Each example has tests, and CI builds and runs them. The routes, names and attributes match the originals, so the same assertions apply.
+
+## Testing
+
+- Tests are written first, with Swift Testing. XCTest is used only for UI tests.
+- The conformance suite covers the instance ID, PII token, endpoint sanitizing, detached carrier, registry and RUM summary cases, each in the milestone that implements it.
+- Encoder tests decode libo11y's bytes with types that swift-protobuf generates from the official OTLP definitions. Only the test target depends on them. They compare every value and allow no unknown field, and cover zero values in optional and one-of fields and negative integers. CI also sends payloads through the real Go gateway, which uses the Collector's decoder.
+- Every upstream defect listed above has a test that asserts the correct value in libo11y.
+- Metric tests cover 1,999, 2,000 and 2,001 series, a filtering view, a duplicate instrument, two readers and concurrent delta collection, and check exact totals.
+- Deadline tests use a server that never replies, a callback and a processor that never return, a callback that records metrics, a callback that misses one collection, and a short flush that joins a longer one.
+- Gate tests take a span, a counter, an observable counter, a request and a suspended task across pending to granted and across revoked to granted. Others revoke during a send, during a write, and before the first unlock followed by a restart and a new grant.
+- Bridge tests cover an explicit root, an extracted parent, a stored context, a linked root, two handles and a retired token, checking logs, parents and exemplars.
+- View tests cover a session that ends on an open screen, a closed sheet, two active scenes and a request before the first screen.
+- Storage tests stop the process between every pair of durable steps and check counts after a restart. They also read the files and check that no query string or old session is there.
+- Wire tests check headers on the first request and after a redirect, with headers from the request, the session configuration and the delegate.
+- A hostile-environment test runs in a child process with every `OTEL_*` variable and `TRACEPARENT` set.
+- Concurrency tests run under Thread Sanitizer and, in a second run, with actor data-race checks. They call the public API from the main actor, another actor and detached tasks.
+- Consumer tests resolve and build a separate package with no trait, each trait and both traits, and link a bridge without its trait.
+- UI tests run the iOS example on a simulator against a real gateway with a metric producer, and check the trace shape, the summaries and the derived metrics.
+- MetricKit does not deliver reports in a simulator. Tests use recorded payloads and take them through gateway symbolication. A crash and a prewarmed launch on a physical device are manual checks, and are reported as not done until someone runs them.
+
+`make swift-check` runs the format check, the build with warnings as errors, and the tests, with the traits off and then on. A hygiene script rejects `print`, `NSLog`, `fatalError`, `precondition`, `preconditionFailure`, `try!`, `as!` and forced unwraps in shipped code. Linux CI runs it in pinned `swift` images for the lowest and current toolchains, with a separate sanitizer job. macOS CI also builds for iOS and runs the simulator tests. Development on NixOS uses the same image, capped at a quarter of the cores.
+
+## Delivery
+
+| Milestone | Contents |
+|---|---|
+| M0 | The root package with its real products, traits and platforms, `make swift-check` and CI. Spikes on TLS options, redirects, the server bridge, tap names and order, app start, first-frame timing and slow frames |
+| M1 | The Swift codegen target, `Libo11ySpec`, the policy and registry rules and the YAML reader, with their vectors |
+| M2 | Setup, environment, identity, the recording gate, context, traces and logs, with an in-memory exporter. Violations are counted here and exported from M4 |
+| M3 | The OTLP encoder, the transport, flush and shutdown, with a test receiver that decodes payloads |
+| M4 | Metrics, exemplars, views and process metrics |
+| M5 | `Libo11yTesting`, the parity tests, the HTTP client, `Libo11yHTTP`, detached work and process propagation |
+| M6 | The two bridges, and the quickstart and two server examples |
+| M7 | Specification 1.6.0 with the gateway, TypeScript, conformance and ops changes, merged and not yet published |
+| M8 | The RUM engine: consent, sessions, sampling, retention, summaries, remote configuration, storage and delivery |
+| M9 | The RUM collectors, crash reports and the iOS example. The schema, `spec/v1.6.0`, `go/o11yrum` and `ops` are published when it passes |
+| M10 | The release: the `swift` route, documentation, PARITY columns, agent examples and the o11y.ing site |
+
+M1 to M5 follow in order. M6 follows M5. M7 can start after M1. M8 follows M5 and M7, and can run beside M6. M9 follows M8. M10 comes last.
+
+### Review gate
+
+This design and every milestone go through an adversarial review by three models from different providers before the next dependent milestone starts: Astra 6.3, Claude Opus 5.6 and Gemini Neon.
+
+- Reviewers are read-only and work separately. Each gets the contract documents and the diff, and is asked to find ways the work fails. None sees another's findings in the first round.
+- The author checks every finding against the code. A rejected finding is recorded with the reason.
+- A milestone passes when all three reviewers score it 9/10 or higher in the same round and no confirmed defect is open.
+- If a milestone has not passed after three rounds, or a fix would widen its scope, the owner decides.
+- The PR description carries the scores for each round. If a model is unavailable, the milestone waits. No other model replaces it.
+
+## Release
+
+SwiftPM treats the plain tag as the publication, and a published version cannot be taken back. Everything that can fail runs before that tag exists.
+
+1. The release commit moves `SWIFT_RELEASE_VERSION`, the version constant in the core and `swift/CHANGELOG.md` together. `make swift-release-check` verifies them and installs the package from a local clone. `make release-check` includes it.
+2. An administrator pushes `swift/vX.Y.Z`. The workflow runs every check on Linux and macOS with read-only permission, and installs the package from GitHub by commit into a new project on both.
+3. The administrator runs `scripts/swift-publish.sh X.Y.Z`. It refuses to continue unless the workflow run for the tag `swift/vX.Y.Z` passed on that commit, and then pushes the tag `X.Y.Z` there. If the tag already exists on that commit it does nothing. If it exists elsewhere it fails.
+4. The plain tag starts a second job. It checks that both tags point to one commit and that the version and changelog match, installs the exact version from GitHub, and publishes the GitHub Release on `swift/vX.Y.Z` as `libo11y-swift vX.Y.Z`. The release is never marked Latest, and a release candidate is marked as a prerelease. Only the job that creates the release can write. The workflow also has a manual trigger that takes the version, so an administrator can run this job again if it fails or never starts.
+
+`scripts/release-tag.sh` routes the two tags to different jobs and accepts only `X.Y.Z` with an optional prerelease suffix. A tag ruleset lets only administrators create, move or delete `swift/v*` and every root tag that starts with a digit or with `v` and a digit. That covers the short and toolchain-specific forms SwiftPM accepts. Before the release candidate, M10 reads the live ruleset through GitHub's API and tries to push a tag of each form from an account that is not an administrator. An administrator never pushes a test tag, because it would be a published version. A bad version is fixed by a new patch version.
+
+`0.1.0-rc.1` goes first and proves the whole path. SwiftPM does not pick a prerelease for `from: "0.1.0"`.
+
+## Out of scope
+
+- Session replay for iOS.
+- Automatic recording of requests that do not use libo11y's HTTP client, and automatic UIKit screen names.
+- An in-process crash reporter.
+- Moving the React Native module onto these packages.
+- tvOS, watchOS, visionOS and app extensions.
+- Hummingbird and Vapor packages, gRPC, Connect and database instrumentation.
+- CocoaPods and Carthage.
+
+## Risks
+
+- **An owned pipeline is more code to maintain.** libo11y must follow changes in the OpenTelemetry specification itself. The Zig implementation has the same cost, and the shared conformance vectors, the OTLP decoder tests and the gateway tests check the result.
+- **Encoder mistakes.** A wrong field number would be silent at runtime. Two independent decoders check every field libo11y sends.
+- **Request parents.** A request that a timer starts during a tap becomes a child of that tap, as in the browser client. `rum.withAction` avoids it.
+- **Plain tags belong to Swift.** Another package manager that reads plain tags at the repository root would conflict. No other language in the repository does.
+- **SwiftUI taps.** SwiftUI does not expose its view tree, so tap names depend on the M0 result.
+- **MetricKit.** Apple decides when reports arrive, some crashes may never be reported, and iOS 16 gets none.
+- **Prewarming.** Apple does not document `ActivePrewarm`. If it disappears, libo11y reports fewer app start vitals.
+- **Mac capacity.** The development Mac has 11 GB of free disk and 16 GB of memory. Simulator work there runs one at a time, and macOS CI runs the full suite.

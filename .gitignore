@@ -52,3 +52,8 @@ agents/examples/rust/target/
 agents/examples/rust/Cargo.lock
 agents/examples/dotnet/bin/
 agents/examples/dotnet/obj/
+
+# SwiftPM build outputs and the root package's resolved versions
+.build/
+.swiftpm/
+/Package.resolved

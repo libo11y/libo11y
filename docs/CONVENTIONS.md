@@ -745,10 +745,32 @@ no `LIBO11Y_*` variables for anything OTEL specifies. If a knob has no OTEL
 equivalent it is a code-level option, not an environment variable, until the
 OTEL specification catches up.
 
+## Swift toolchain
+
+The Swift package needs Swift 6.2.4, iOS 16 and macOS 13, and builds in the
+Swift 6 language mode. SwiftPM reads a manifest only at a repository's root,
+so `Package.swift` is there and the sources are in `swift/`.
+
+- **Tests and gates.** `make swift-check` runs `swift format lint --strict`,
+  the tests with the bridge traits off and on and warnings as errors, the
+  tests on the lowest dependency versions, Thread Sanitizer, the runtime's
+  actor data-race checks, and consumer packages for each set of traits.
+  Without `swift` on `PATH` it runs in the `swift` container image, on a copy
+  of the package. `make swift-ios-check` builds and tests on an iOS simulator
+  and needs Xcode. CI runs the first on Linux with Swift 6.2.4 and 6.4.4, and
+  both on macOS.
+- **Hygiene gate.** `scripts/swift-hygiene.sh` (tested by
+  `make swift-hygiene-test`) rejects writes to the host's output and calls
+  that stop the host, such as `print`, `fatalError`, `precondition` and
+  `try!`, in library code. The formatter rejects forced unwraps.
+- **Tags.** SwiftPM finds versions in plain `X.Y.Z` tags. No other language
+  may use a root tag that starts with a digit or with `v` and a digit.
+- **Commits.** Commits use `swift: <type>: <description>`.
+
 ## Commit messages
 
 `<area>: <type>: <description>` all lowercase, where area is one of `go`,
-`ts`, `spec`, `rust`, `java`, `zig`, `python`, `c`, `ruby`, `dotnet`, `docs`, `general`, and type follows
+`ts`, `spec`, `rust`, `java`, `zig`, `python`, `c`, `ruby`, `dotnet`, `swift`, `docs`, `general`, and type follows
 Conventional Commits (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`,
 `build`, `ci`, `perf`, `revert`) or names a Keep a Changelog category
 (`change`, `removed`).
@@ -786,6 +808,7 @@ install that version locally. Keep the two in step when adding a gate.
 | `make release-notes-test`, `make release-tag-test` | the release workflow's scripts: changelog sections become release notes, and each release tag routes to its kind, module, version, version line and changelog |
 | `make changelog-check`, `make changelog-check-test` | every released changelog section opens with a summary sentence of at most 200 characters, and the check's own tests |
 | `make schema-published-test` | the schema URL check against a loopback HTTP server |
+| `make swift-check`, `make swift-ios-check` | the Swift package, as "Swift toolchain" above describes. CI runs them in the `swift` and `swift-macos` jobs |
 | `make zig-check` | the Zig package: `zig fmt --check`, the tests through the root shim in Debug and ReleaseSafe (`ZIG_BUILD_J` caps the job count), and the hygiene check. CI runs it in the `zig` job on Linux and macOS |
 | `make zig-integrations-check` | optional Zig integrations (`-Dhttpz=true -Dpg=true -Dsqlite=true`) in Debug and ReleaseSafe; CI runs it in `zig-integrations` against PostgreSQL 17 |
 | `make zig-release-check` | archives HEAD, fetches it with `zig fetch --save` into an isolated consumer, runs it against an in-process OTLP receiver, and verifies no `conformance/`, `zig/test/`, or lazy deps were fetched (needs a clean tree) |
