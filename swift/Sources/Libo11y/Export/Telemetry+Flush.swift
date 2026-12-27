@@ -165,8 +165,11 @@ final class Gathering: Sendable {
 
   private func report(unfinished: Set<Int>) -> Telemetry.ExportReport {
     var report = Telemetry.ExportReport()
-    for (index, signal) in signals.enumerated() { report[signal] += windows[index].failures.summary }
-    report.add(unfinished: unfinished.map { signals[$0] })
+    for (index, signal) in signals.enumerated() {
+      var failures = windows[index].failures
+      if unfinished.contains(index) { failures.add(Telemetry.ExportError.timedOut(reason: "")) }
+      report[signal] += failures.summary
+    }
     return report
   }
 
@@ -199,10 +202,8 @@ final class Gathering: Sendable {
 }
 
 extension Telemetry.ExportReport {
-  init(unfinished signals: some Sequence<Signal>) { add(unfinished: signals) }
-
-  fileprivate mutating func add(unfinished signals: some Sequence<Signal>) {
-    for signal in Set(signals) { self[signal].append(Telemetry.ExportError.timedOut(reason: "")) }
+  init(unfinished signals: [Signal]) {
+    for signal in signals { self[signal] = [Telemetry.ExportError.timedOut(reason: "")] }
   }
 }
 

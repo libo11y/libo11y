@@ -541,6 +541,19 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(failures.summary.count == 6 && failures.summary.last as? Telemetry.ExportError == .others(count: 2))
   }
 
+  /// The processor and the exporter each see that time runs out.
+  @Test func aTimeoutCountsOnce() {
+    let (plain, known) = (Telemetry.ExportError.timedOut(reason: ""), Telemetry.ExportError.timedOut(reason: "busy"))
+    for errors in [[plain, known], [known, plain], [plain, known, plain]] {
+      var failures = ExportFailures()
+      for error in errors { failures.add(error) }
+      #expect(failures.errors as? [Telemetry.ExportError] == [known] && failures.otherCount == 0)
+    }
+    var failures = ExportFailures()
+    for error in [known, known, .rejected(status: 400, message: ""), plain] { failures.add(error) }
+    #expect(failures.errors.count == 2 && failures.otherCount == 1)
+  }
+
   @Test func reportsWhatDidNotFitOnce() async throws {
     let exporter = ManualExporter()
     let reported = Lock<[Telemetry.ExportError]>([])

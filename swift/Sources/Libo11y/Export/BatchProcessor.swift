@@ -59,12 +59,24 @@ package struct ExportFailures: Sendable {
   package init() {}
 
   package mutating func add(_ error: any Error) {
+    // Several clocks end one export, and the first of them may know the least.
+    if case .timedOut(let reason)? = error as? Telemetry.ExportError {
+      if reason.isEmpty, errors.contains(where: Self.isTimeout) { return }
+      if let index = errors.firstIndex(where: { $0 as? Telemetry.ExportError == .timedOut(reason: "") }) {
+        errors[index] = error
+        return
+      }
+    }
     let text = String(reflecting: error)
     if errors.count < 5, !errors.contains(where: { String(reflecting: $0) == text }) {
       errors.append(error)
     } else {
       otherCount += 1
     }
+  }
+
+  private static func isTimeout(_ error: any Error) -> Bool {
+    if case .timedOut? = error as? Telemetry.ExportError { true } else { false }
   }
 
   package var isEmpty: Bool { errors.isEmpty }
