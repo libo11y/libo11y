@@ -16,9 +16,10 @@
 #             without its trait, which must fail and name the trait
 #
 # SWIFT_JOBS caps the build jobs (default: a quarter of the cores).
-# Runs the swift on PATH. On a machine without one it runs itself in the
-# container image $SWIFT_IMAGE, on a copy of the package, so nothing is
-# written to the checkout.
+# With SWIFT_IMAGE set, or on a machine without swift, it runs itself in that
+# container image (default swift:6.4.4), on a copy of the package, so nothing
+# is written to the checkout. An image tagged with a version must report that
+# version. Otherwise it runs the swift on PATH.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,7 +28,9 @@ cores="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 jobs="${SWIFT_JOBS:-$((cores / 4 > 0 ? cores / 4 : 1))}"
 image="${SWIFT_IMAGE:-swift:6.4.4}"
 
-if ! command -v swift >/dev/null; then
+if [[ -z "${SWIFT_CHECK_VERSION+set}" ]] && { [[ -n "${SWIFT_IMAGE:-}" ]] || ! command -v swift >/dev/null; }; then
+	version=""
+	[[ "$image" =~ ^swift:([0-9]+(\.[0-9]+)*) ]] && version="${BASH_REMATCH[1]}"
 	command -v docker >/dev/null || {
 		echo "swift-check: needs swift or docker" >&2
 		exit 1
@@ -35,7 +38,7 @@ if ! command -v swift >/dev/null; then
 	# Thread Sanitizer turns address randomisation off, which the default
 	# seccomp profile forbids.
 	exec docker run --rm --cpus "$jobs" --security-opt seccomp=unconfined \
-		-e SWIFT_JOBS="$jobs" -v "$repo:/repo:ro" "$image" bash -c '
+		-e SWIFT_JOBS="$jobs" -e SWIFT_CHECK_VERSION="$version" -v "$repo:/repo:ro" "$image" bash -c '
 			set -euo pipefail
 			mkdir /work && cd /repo
 			cp -r Package.swift .swift-format swift /work/
@@ -46,6 +49,10 @@ fi
 cd "$repo"
 both=(--traits OpenTelemetryBridge,SwiftServerBridge)
 swift --version 2>&1 | head -n 1
+if [[ -n "${SWIFT_CHECK_VERSION:-}" ]] && ! swift --version 2>&1 | grep -qF "Swift version $SWIFT_CHECK_VERSION "; then
+	echo "swift-check: expected Swift $SWIFT_CHECK_VERSION" >&2
+	exit 1
+fi
 
 format() {
 	swift format lint --strict --parallel --recursive Package.swift swift

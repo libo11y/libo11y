@@ -491,8 +491,8 @@ python-hygiene-test:
 # The Swift package (Package.swift at the root, sources in swift/): format
 # lint, tests with the bridge traits off and on, tests on the lowest
 # dependency versions, the sanitizers, a consumer package for each set of
-# traits, and the hygiene gate. Without swift on PATH it runs in
-# $SWIFT_IMAGE with Docker. SWIFT_JOBS caps the build jobs.
+# traits, and the hygiene gate. With SWIFT_IMAGE set, or without swift on
+# PATH, it runs in that image with Docker. SWIFT_JOBS caps the build jobs.
 swift-check: swift-hygiene-test
 	scripts/swift-hygiene.sh
 	scripts/swift-check.sh all
