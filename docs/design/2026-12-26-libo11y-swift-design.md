@@ -162,7 +162,7 @@ flowchart TB
   POL --> SPEC[Libo11ySpec, generated]
 ```
 
-An arrow points from a module to one it depends on. The RUM engine has no UIKit code, so its tests run on Linux. The UIKit, SwiftUI and MetricKit files are inside `#if os(iOS)`, so `swift build` at the root works on every platform. RUM calls a function in the C target, so the linker cannot remove it.
+An arrow points from a module to one it depends on. The specification and policy modules are not products. `Libo11y` and `Libo11yRegistry` re-export them, so an application that imports either also gets `Spec`, `AppRegistry` and `PIIMode`. The RUM engine has no UIKit code, so its tests run on Linux. The UIKit, SwiftUI and MetricKit files are inside `#if os(iOS)`, so `swift build` at the root works on every platform. RUM calls a function in the C target, so the linker cannot remove it.
 
 With its trait off, a bridge product contains stand-ins for its entry points, marked unavailable with a message that names the trait.
 
@@ -319,7 +319,7 @@ The `OpenTelemetryApi` bridge supports closure-based context in both directions.
 - **Records.** A `Record` is a locked reference in the task-local context, so child tasks add to the same wide event.
 - **Effective configuration.** `telemetry.effectiveConfig` returns the values the canary reports.
 - **Redaction.** `Secret` and `Masked` are value types. A `@Redacted` macro is out of scope for 0.1.0, because it would add swift-syntax to every consumer's build.
-- **Application registry.** `Libo11yRegistry` ports the Zig YAML reader, about 2,700 lines, which follows yaml.v3. An `AppRegistry` can also be declared in code, and the same rules validate it.
+- **Application registry.** `Libo11yRegistry` ports the Zig YAML reader, about 2,700 lines, which follows yaml.v3. M1 compared it with Go on 1.8 million random files. The only differences were files with a character YAML does not allow, which Swift always refuses and Go misses when it stops earlier, and files that crash Go's parser. An `AppRegistry` can also be declared in code, and the same rules validate it.
 - **Command line.** There is no Swift command for `registry check`. The Go command validates the same files. PARITY.md records this.
 
 ## RUM

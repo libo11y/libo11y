@@ -270,8 +270,8 @@
       "path": "docs/CONVENTIONS.md",
       "title": "libo11y conventions",
       "category": "docs",
-      "sha256": "e83bf5c603d64387cdc1fd6e7aeaebac08ef02618cd30c4cea38137414daa0f9",
-      "bytes": 62715
+      "sha256": "f7ac17600a18a12222ff68d0f944e4f8dbb2ddb82ab3eb64b0d229bc897af87e",
+      "bytes": 62756
     },
     {
       "path": "docs/DESIGN.md",
@@ -298,8 +298,8 @@
       "path": "docs/SPEC.md",
       "title": "The libo11y telemetry specification",
       "category": "docs",
-      "sha256": "89980891d6ca4ab12caf536bc41bf105b25e776c996abad2fe4963fa082e4c82",
-      "bytes": 44521
+      "sha256": "2cb67ac1b41f0e7e25d6ade4a330ba029e8413c006f2cfd3f9469367b03eecd4",
+      "bytes": 44687
     },
     {
       "path": "docs/taxonomy/resource.md",

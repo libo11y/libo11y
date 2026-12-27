@@ -102,7 +102,8 @@ let package = Package(
       ],
       path: "swift/Sources/Libo11ySwiftServer", swiftSettings: settings),
     .testTarget(
-      name: "Libo11yTests", dependencies: ["Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting"],
+      name: "Libo11yTests",
+      dependencies: ["Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec"],
       path: "swift/Tests/Libo11yTests", swiftSettings: settings),
     .testTarget(
       name: "Libo11yRUMTests", dependencies: ["Libo11yRUMEngine", "Libo11yRUM", "CLibo11yStart"],

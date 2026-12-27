@@ -45,7 +45,7 @@ if [[ -z "${SWIFT_CHECK_VERSION+set}" ]] && { [[ -n "${SWIFT_IMAGE:-}" ]] || ! c
 		-e SWIFT_JOBS="$jobs" -e SWIFT_CHECK_VERSION="$version" -v "$repo:/repo:ro" "$image" bash -c '
 			set -euo pipefail
 			mkdir /work && cd /repo
-			cp -r Package.swift .swift-format swift /work/
+			cp -r Package.swift .swift-format swift conformance /work/
 			mkdir /work/scripts && cp scripts/swift-check.sh scripts/swift-curl-host_test.sh /work/scripts/
 			exec /work/scripts/swift-check.sh "$1"' _ "$what"
 fi
@@ -54,6 +54,8 @@ cd "$repo"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 both=OpenTelemetryBridge,SwiftServerBridge
+# The tests of a copy of the package need this to find the shared cases.
+export LIBO11Y_CONFORMANCE_DIR="$repo/conformance"
 swift --version 2>&1 | head -n 1
 if [[ -n "${SWIFT_CHECK_VERSION:-}" ]] && ! swift --version 2>&1 | grep -qF "Swift version $SWIFT_CHECK_VERSION "; then
 	echo "swift-check: expected Swift $SWIFT_CHECK_VERSION" >&2
@@ -186,7 +188,7 @@ consumer() {
 # app DIR TRAITS BRIDGES: write a consumer package to DIR/app that turns on
 # TRAITS and links the core and BRIDGES, both comma-separated.
 app() {
-	local list="" products='.product(name: "Libo11y", package: "libo11y")' imports="" uses="" bridge
+	local list="" products='.product(name: "Libo11y", package: "libo11y"), .product(name: "Libo11yRegistry", package: "libo11y")' imports="" uses="" bridge
 	[[ -z "$2" ]] || list=", traits: [\"${2//,/\", \"}\"]"
 	for bridge in ${3//,/ }; do
 		products+=", .product(name: \"Libo11y${bridge%Bridge}\", package: \"libo11y\")"
@@ -197,9 +199,14 @@ app() {
 	mkdir -p "$1/app/Sources/app"
 	cat >"$1/app/Sources/app/main.swift" <<-SWIFT
 		import Libo11y
+		import Libo11yRegistry
 		$imports
 		var used: [String] = []
 		$uses
+		// The names and types of modules that are not products come with these two.
+		let registry = try AppRegistry(
+		  yaml: "{schema: libo11y.app-registry/v1, namespace: shop, attributes: {shop.id: {type: int, sensitivity: public, cardinality: unbounded}}}")
+		if registry.attributes.first?.sensitivity != Spec.Sensitivity.public { used.append("a wrong registry") }
 		print("uses:" + used.joined(separator: ","), libo11yVersion.isEmpty ? "no version" : "", separator: "")
 	SWIFT
 	cat >"$1/app/Package.swift" <<-SWIFT
@@ -208,7 +215,11 @@ app() {
 		let package = Package(
 		  name: "app", platforms: [.macOS(.v13)],
 		  dependencies: [.package(url: "file://$1/libo11y", exact: "0.0.1"$list)],
-		  targets: [.executableTarget(name: "app", dependencies: [$products])])
+		  targets: [
+		    .executableTarget(
+		      name: "app", dependencies: [$products],
+		      swiftSettings: [.enableUpcomingFeature("MemberImportVisibility")])
+		  ])
 	SWIFT
 }
 

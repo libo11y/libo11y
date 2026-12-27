@@ -39,8 +39,9 @@ Three Go behaviours are part of the contract:
   for Go 1.26), not the Unicode version of another runtime. specgen
   writes the printable ranges for TypeScript to
   `ts/packages/spec/src/generated/goprint.ts`, for Rust to
-  `rust/libo11y-spec/src/generated/goprint.rs` and for Zig to
-  `zig/src/spec/generated/goprint.zig`.
+  `rust/libo11y-spec/src/generated/goprint.rs`, for Zig to
+  `zig/src/spec/generated/goprint.zig` and for Swift to
+  `swift/Sources/Libo11ySpec/Generated/GoPrint.swift`.
 - **Whitespace.** "Whitespace" in `libo11y_enum_value_whitespace` is
   Go's `strings.TrimSpace`, the Unicode White_Space property. It includes
   U+0085 and excludes U+FEFF. JavaScript's `trim()` differs on both.
