@@ -217,7 +217,7 @@ libo11y implements the four standard samplers and the parent-based form, span li
 
 The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then each leg classifies the record once, so `hash` mode never hashes a token again. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. swift-log drops a record below the logger's own level before any handler sees it, so events and audit records use `telemetry.event`, which has no such gate.
 
-The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.11, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled.
+The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.12, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled.
 
 ### Metrics
 
