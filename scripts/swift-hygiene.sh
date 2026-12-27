@@ -5,14 +5,15 @@
 # Usage: swift-hygiene.sh [DIR]   (DIR defaults to swift/Sources)
 #
 # It reads every .swift, .c and .h file under DIR outside Generated/
-# directories. Comments and the text of string literals are blanked first,
+# directories. Libo11y/LogPipeline/Console.swift is the one file that may
+# name STDOUT_FILENO and STDERR_FILENO. Comments and the text of string literals are blanked first,
 # so a word in either is never a finding. Code inside a Swift string
 # interpolation is read like any other code. Findings, one line each on
 # stderr as FILE:LINE: WHAT in library code:
 #   Swift  print, debugPrint, dump, NSLog, puts, fputs, putchar, perror,
 #          .standardOutput, .standardError, fatalError, precondition,
 #          preconditionFailure, assert, assertionFailure, abort, exit,
-#          _exit, try!, as!, and write to descriptor 1 or 2. Any mention of a
+#          _exit, try!, as!, STDOUT_FILENO, STDERR_FILENO, and write to descriptor 1 or 2. Any mention of a
 #          name counts, also through its module, such as Swift.print. A
 #          declaration, a label and a member of another value do not.
 #   C      printf, fprintf, vprintf, vfprintf, dprintf, puts, fputs, putchar,
@@ -111,7 +112,12 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 				push @what, [$-[1], $1] unless substr($text, 0, $-[0]) =~ /\b(?:func|var|let|case)\s+$/;
 			}
 			push @what, [$-[1], $1] while $text =~ /\b(try!|as!)/g;
-			push @what, [$-[1], $1] while $text =~ /(\.\s*standard(?:Output|Error))\b/g;
+			if ($file =~ m{/Libo11y/LogPipeline/Console\.swift$}) {
+				push @what, [$-[1], $1] while $text =~ /(?<!LineWriter)(\.\s*standard(?:Output|Error))\b/g;
+			} else {
+				push @what, [$-[1], $1] while $text =~ /(\.\s*standard(?:Output|Error))\b/g;
+				push @what, [$-[1], $1] while $text =~ /\b(STD(?:OUT|ERR)_FILENO)\b/g;
+			}
 		} else {
 			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c|stdout|stderr)\b/g;
 		}

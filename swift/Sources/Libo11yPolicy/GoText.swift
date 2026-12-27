@@ -8,10 +8,20 @@ import Libo11ySpec
 package func goFloat(_ value: Double) -> String {
   if value.isNaN { return "NaN" }
   if value.isInfinite { return value < 0 ? "-Inf" : "+Inf" }
-  let sign = value.sign == .minus ? "-" : ""
-  if value == 0 { return sign + "0" }
+  let (digits, exponent) = shortestDigits(value)
+  return layout(value, digits, exponent, scientific: exponent < -4 || exponent >= 6, exponentDigits: 2)
+}
 
-  // Swift writes the same digits in another layout: "1234567.5", "1e-05" or "1.5e+21".
+/// `value`, which is finite, as Go's `encoding/json` writes it: with an exponent below 1e-6 and from 1e21.
+package func goJSONFloat(_ value: Double) -> String {
+  let (digits, exponent) = shortestDigits(value)
+  return layout(value, digits, exponent, scientific: exponent < -6 || exponent >= 21, exponentDigits: 1)
+}
+
+/// The shortest digits that read back as a finite number, and the power of ten of the first one.
+private func shortestDigits(_ value: Double) -> (digits: String, exponent: Int) {
+  if value == 0 { return ("0", 0) }
+  // Swift writes them in another layout: "1234567.5", "1e-05" or "1.5e+21".
   let parts = value.magnitude.description.split(separator: "e")
   let mantissa = parts[0].split(separator: ".")
   let whole = mantissa[0]
@@ -19,15 +29,19 @@ package func goFloat(_ value: Double) -> String {
   let written = (whole + fraction).drop { $0 == "0" }
   var digits = String(written)
   while digits.last == "0" { digits.removeLast() }
-  // The power of ten of the first digit.
   let shift = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-  let exponent = shift + whole.count - 1 - (whole.count + fraction.count - written.count)
+  return (digits, shift + whole.count - 1 - (whole.count + fraction.count - written.count))
+}
 
-  if exponent < -4 || exponent >= 6 {
+private func layout(
+  _ value: Double, _ digits: String, _ exponent: Int, scientific: Bool, exponentDigits: Int
+) -> String {
+  let sign = value.sign == .minus ? "-" : ""
+  if scientific {
     let rest = digits.dropFirst()
     let power = String(exponent.magnitude)
     return sign + digits.prefix(1) + (rest.isEmpty ? "" : "." + rest) + "e" + (exponent < 0 ? "-" : "+")
-      + (power.count < 2 ? "0" : "") + power
+      + String(repeating: "0", count: max(exponentDigits - power.count, 0)) + power
   }
   if exponent < 0 { return sign + "0." + String(repeating: "0", count: -exponent - 1) + digits }
   let point = exponent + 1
@@ -78,7 +92,7 @@ package func goQuote(_ text: some Collection<UInt8>) -> String {
 
 /// `text`, which is valid UTF-8, without the white space at each end, as Go's `strings.TrimSpace`
 /// returns it.
-func goTrimSpace(_ text: [UInt8]) -> [UInt8] {
+package func goTrimSpace(_ text: [UInt8]) -> [UInt8] {
   let scalars = String(decoding: text, as: UTF8.self).unicodeScalars
   guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
     let end = scalars.lastIndex(where: { !$0.properties.isWhitespace })

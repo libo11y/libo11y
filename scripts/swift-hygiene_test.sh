@@ -49,7 +49,20 @@ expect "stored in a value" 1 "a.swift:1: exit in library code" 'let stop = exit'
 expect "stored through its module" 1 "a.swift:1: print in library code" 'let f = Swift.print'
 expect "after ??" 1 "a.swift:1: fatalError in library code" 'let f = g ?? fatalError'
 expect "in backticks" 1 "a.swift:1: print in library code" '`print`(1)'
+expect "the console writer elsewhere" 1 "a.swift:1: .standardOutput in library code" 'try? LineWriter.standardOutput.write([10])'
 expect "write to standard error" 1 "a.swift:1: write in library code" '_ = write(STDERR_FILENO, "x", 1)'
+mkdir -p "$tmp/one/Libo11y/LogPipeline" "$tmp/one/Libo11y/Other"
+for place in LogPipeline Other; do
+	printf 'let a = STDOUT_FILENO\nfunc f() { fatalError("x") }\n' >"$tmp/one/Libo11y/$place/Console.swift"
+done
+out="$("$script" "$tmp/one" 2>&1 | sed "s|$tmp/one/Libo11y/||")" || true
+want='LogPipeline/Console.swift:2: fatalError in library code
+Other/Console.swift:1: STDOUT_FILENO in library code
+Other/Console.swift:2: fatalError in library code'
+if [[ "$out" != "$want" ]]; then
+	echo "FAIL one file may name the output: $out" >&2
+	failures=$((failures + 1))
+fi
 expect "write through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(STDERR_FILENO, "x", 1)'
 expect "write through Darwin" 1 "a.swift:1: write in library code" '_ = Darwin . write(1, "x", 1)'
 expect "descriptor through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(Glibc.STDERR_FILENO, "x", 1)'

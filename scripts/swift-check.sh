@@ -154,6 +154,7 @@ consumer() {
 			echo "swift-check: a consumer with traits '$traits' resolves '$pins', want '$want'" >&2
 			return 1
 		fi
+		if [[ -z "$traits" ]]; then telemetry "$tmp" || return 1; fi
 		echo "swift-check: consumer with traits '$traits' runs and resolves: $pins"
 	done <<-'WANT'
 		|libo11y swift-log
@@ -185,6 +186,32 @@ consumer() {
 	echo "swift-check: a bridge without its trait fails and names the trait"
 }
 
+# telemetry DIR: the consumer in DIR/app sets libo11y up in a process whose
+# environment tries to change everything. A handle from the process
+# environment follows it, and a hermetic one does not.
+telemetry() {
+	local trace=4bf92f3577b34da6a3ce929d0e0e4736 bin out
+	bin="$(cd "$1/app" && swift build --show-bin-path)/app"
+	out="$(env TRACEPARENT="00-$trace-00f067aa0ba902b7-01" OTEL_SERVICE_NAME=from-env OTEL_TRACES_SAMPLER=always_off \
+		OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=staging OTEL_PROPAGATORS=none OTEL_SDK_DISABLED=true \
+		OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT=0 OTEL_TRACES_EXPORTER=none "$bin" telemetry)" || return 1
+	local want
+	for want in '"event.name":"o11y.telemetry.configured"' '"service.name":"from-env"' '"o11y.config.sampler":"always_off"' \
+		'"msg":"order placed"' 'hermetic: sampled traceparent,tracestate,baggage parentbased_always_on'; do
+		grep -qF -- "$want" <<<"$out" || {
+			echo "swift-check: the telemetry of a consumer lacks $want:" >&2
+			echo "$out" >&2
+			return 1
+		}
+	done
+	if grep -qF -e "$trace" -e '10.0.0.1' <<<"$out"; then
+		echo "swift-check: a consumer took TRACEPARENT as a parent, or wrote personal data:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+	echo "swift-check: a consumer writes telemetry, and its hermetic handle ignores the environment"
+}
+
 # app DIR TRAITS BRIDGES: write a consumer package to DIR/app that turns on
 # TRAITS and links the core and BRIDGES, both comma-separated.
 app() {
@@ -203,6 +230,7 @@ app() {
 		$imports
 		var used: [String] = []
 		$uses
+		if CommandLine.arguments.contains("telemetry") { try runTelemetry() }
 		if try fromCode().attributes != fromYAML().attributes { used.append("a wrong registry") }
 		print("uses:" + used.joined(separator: ","), libo11yVersion.isEmpty ? "no version" : "", separator: "")
 	SWIFT
@@ -214,6 +242,22 @@ app() {
 		  try AppRegistry(
 		    namespace: "shop",
 		    attributes: [.init("shop.id", type: .int, sensitivity: Spec.Sensitivity.public, cardinality: .unbounded)])
+		}
+	SWIFT
+	cat >"$1/app/Sources/app/Telemetry.swift" <<-'SWIFT'
+		import Libo11y
+		func runTelemetry() throws {
+		  let telemetry = try Libo11y.setup(Libo11y.Options())
+		  telemetry.withSpan("order") { _ in
+		    telemetry.event("order placed", attributes: ["host.ip": "10.0.0.1", "items": 3])
+		  }
+		  var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
+		  options.environment = .hermetic
+		  let hermetic = try Libo11y.make(options)
+		  let isSampled = hermetic.withSpan("order") { $0.isRecording && $0.context?.isSampled == true }
+		  let configuration = hermetic.effectiveConfiguration
+		  let shown = ["propagators", "sampler"].compactMap { configuration["o11y.config." + $0] }
+		  print("hermetic:", isSampled ? "sampled" : "not sampled", shown.joined(separator: " "))
 		}
 	SWIFT
 	cat >"$1/app/Sources/app/Registry.swift" <<-'SWIFT'

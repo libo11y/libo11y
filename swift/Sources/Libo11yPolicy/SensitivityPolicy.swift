@@ -25,6 +25,8 @@ public enum PIIMode: Sendable {
 package struct Violations: Sendable, Equatable {
   package var secret = 0
   package var pii = 0
+  /// How many attributes were left out whole because they nest too deep. This breaks no rule.
+  package var oversized = 0
 
   package init() {}
 
@@ -38,6 +40,7 @@ package struct Violations: Sendable, Equatable {
   package static func += (left: inout Violations, right: Violations) {
     left.secret += right.secret
     left.pii += right.pii
+    left.oversized += right.oversized
   }
 }
 
@@ -50,6 +53,11 @@ package struct SensitivityPolicy: Sendable {
 
   private let mode: PIIMode
   private let appClasses: [String: Spec.Sensitivity]
+
+  /// Drops personal data and knows no application registry.
+  package static let standard = SensitivityPolicy()
+
+  private init() { (mode, appClasses) = (.drop, [:]) }
 
   package init(mode: PIIMode, registries: [AppRegistry] = []) throws(Failure) {
     if case .hash(let key) = mode, key.bytes.count < PIIHashKey.minimumByteCount { throw .hashKeyTooShort }
@@ -83,28 +91,39 @@ package struct SensitivityPolicy: Sendable {
 
   /// Applies the policy to the attributes of a span, an event, a link or a resource. An array or a map
   /// is judged by its own key.
+  ///
+  /// A map or an array 16 levels down is dropped, and so is what is left of an attribute after 2048 nodes.
+  /// The nodes are maps, arrays and members of maps, as in Go. An array of plain values has no bound.
   package func apply(to attributes: inout [String: AttributeValue]) -> Violations {
+    apply(to: &attributes, judgesMembers: false)
+  }
+
+  /// Applies the policy to the attributes of a log record, with the same bounds. The members of a map are
+  /// judged too, each by the path to it, such as `host.ip` for `ip` in `host`.
+  package func applyToLog(_ attributes: inout [String: AttributeValue]) -> Violations {
+    apply(to: &attributes, judgesMembers: true)
+  }
+
+  private func apply(to attributes: inout [String: AttributeValue], judgesMembers: Bool) -> Violations {
     var violations = Violations()
     // The loop reads the dictionary as it was, so changing the original is safe, and one with nothing
     // to change is never copied.
     for (key, value) in attributes {
-      Self.store(judge(key, value, &violations), at: key, in: &attributes)
+      let before = violations
+      var walk = Walk(judgesMembers: judgesMembers, violations: violations)
+      let verdict = check(key, value, depth: 0, &walk)
+      violations = walk.violations
+      if case .drop = verdict, violations == before { violations.oversized += 1 }
+      Self.store(verdict, at: key, in: &attributes)
     }
     return violations
   }
 
-  /// Applies the policy to the attributes of a log record. The members of a map are judged too, each by
-  /// the path to it, such as `host.ip` for `ip` in `host`.
-  ///
-  /// The result is bounded. A map or an array 16 levels down is dropped, and so is what is left of an
-  /// attribute after 2048 nodes.
-  package func applyToLog(_ attributes: inout [String: AttributeValue]) -> Violations {
-    var violations = Violations()
-    for (key, value) in attributes {
-      var budget = 2048
-      Self.store(walk(key, value, depth: 0, &budget, &violations), at: key, in: &attributes)
-    }
-    return violations
+  /// The state of one attribute's walk.
+  private struct Walk {
+    let judgesMembers: Bool
+    var budget = 2048
+    var violations: Violations
   }
 
   private enum Verdict {
@@ -141,40 +160,38 @@ package struct SensitivityPolicy: Sendable {
     }
   }
 
-  /// Judges a log value by its key, then what it holds. `depth` counts the maps and arrays around it.
-  private func walk(
-    _ key: String, _ value: AttributeValue, depth: Int, _ budget: inout Int, _ violations: inout Violations
-  ) -> Verdict {
-    let verdict = judge(key, value, &violations)
-    guard case .keep = verdict else { return verdict }
-    return walkMembers(key, value, depth: depth, &budget, &violations)
+  /// Judges a value by its key, then what it holds. `depth` counts the maps and arrays around it.
+  private func check(_ key: String, _ value: AttributeValue, depth: Int, _ walk: inout Walk) -> Verdict {
+    if depth == 0 || walk.judgesMembers {
+      let verdict = judge(key, value, &walk.violations)
+      guard case .keep = verdict else { return verdict }
+    }
+    return checkMembers(key, value, depth: depth, &walk)
   }
 
-  /// Judges the members of a map or an array held under `key`. One left empty is dropped.
+  /// Checks the members of a map or an array held under `key`. One left empty is dropped.
   ///
   /// The budget is Go's: one node for each map and array, one for each member of a map, and one more
   /// for a map or an array inside an array.
-  private func walkMembers(
-    _ key: String, _ value: AttributeValue, depth: Int, _ budget: inout Int, _ violations: inout Violations
-  ) -> Verdict {
+  private func checkMembers(_ key: String, _ value: AttributeValue, depth: Int, _ walk: inout Walk) -> Verdict {
     guard value.isComposite else { return .keep }
     func spend() -> Bool {
-      budget -= 1
-      return budget >= 0
+      walk.budget -= 1
+      return walk.budget >= 0
     }
     guard depth < 16, spend() else { return .drop }
 
     if case .map(let members) = value {
       var kept: [String: AttributeValue] = [:]
       var changed = false
-      for name in members.keysInByteOrder(first: budget + 1) {
+      for name in members.keysInByteOrder(first: walk.budget + 1) {
         guard spend() else {
           changed = true
           break
         }
         guard let member = members[name] else { continue }
         // Under an empty key, a member is judged by its own name.
-        switch walk(key.isEmpty ? name : key + "." + name, member, depth: depth + 1, &budget, &violations) {
+        switch check(key.isEmpty ? name : key + "." + name, member, depth: depth + 1, &walk) {
         case .keep: kept[name] = member
         case .replace(let replacement):
           kept[name] = replacement
@@ -193,7 +210,7 @@ package struct SensitivityPolicy: Sendable {
         changed = true
         break
       }
-      switch walkMembers(key, element, depth: depth + 1, &budget, &violations) {
+      switch checkMembers(key, element, depth: depth + 1, &walk) {
       case .keep: kept.append(element)
       case .replace(let replacement):
         kept.append(replacement)

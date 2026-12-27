@@ -59,13 +59,13 @@ extension AttributeValue: Hashable {
 
 extension String {
   /// Whether the UTF-8 text is the same. `==` compares characters, which can be spelled in several ways.
-  func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
+  package func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
 }
 
 extension Dictionary where Key == String {
   /// The first `limit` keys in the byte order of their UTF-8 text, which every libo11y implementation
   /// uses. Swift's own string order can differ.
-  func keysInByteOrder(first limit: Int = .max) -> [String] {
+  package func keysInByteOrder(first limit: Int = .max) -> [String] {
     func sorted(_ keys: some Sequence<String>) -> [String] {
       keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
@@ -77,5 +77,34 @@ extension Dictionary where Key == String {
       if smallest.count >= 2 * limit { smallest = Array(sorted(smallest).prefix(limit)) }
     }
     return Array(sorted(smallest).prefix(limit))
+  }
+}
+
+// Literals, so attributes read as `["http.route": "/users/{id}", "retries": 2]`.
+
+extension AttributeValue: ExpressibleByStringInterpolation {
+  public init(stringLiteral value: String) { self = .string(value) }
+}
+
+extension AttributeValue: ExpressibleByBooleanLiteral {
+  public init(booleanLiteral value: Bool) { self = .bool(value) }
+}
+
+extension AttributeValue: ExpressibleByIntegerLiteral {
+  public init(integerLiteral value: Int) { self = .int(value) }
+}
+
+extension AttributeValue: ExpressibleByFloatLiteral {
+  public init(floatLiteral value: Double) { self = .double(value) }
+}
+
+extension AttributeValue: ExpressibleByArrayLiteral {
+  public init(arrayLiteral elements: AttributeValue...) { self = .array(elements) }
+}
+
+extension AttributeValue: ExpressibleByDictionaryLiteral {
+  /// The last value of a repeated key counts.
+  public init(dictionaryLiteral elements: (String, AttributeValue)...) {
+    self = .map(Dictionary(elements) { _, last in last })
   }
 }
