@@ -111,7 +111,8 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1, 2], token)
     #expect(try await subject.result() == nil)
     let request = try #require(subject.transport.sent.first?.request)
-    #expect(subject.bodies == [[1, 2]] && request.url == "http://c/v1/traces" && request.isAllowed())
+    #expect(request.mayGoOn == nil, "a server's permission never ends")
+    #expect(subject.bodies == [[1, 2]] && request.url == "http://c/v1/traces" && request.isAllowed)
     #expect(request.certificateAuthority == "ca" && request.proxy == "p")
     #expect(
       request.headers == [
@@ -165,12 +166,12 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   }
 
   @Test func saysWhatRanOutOfTime() async throws {
-    let subject = Subject(ManualTransport(.failed("refused"), .timedOut))
+    let subject = Subject(ManualTransport(.failed("refused"), .timedOut("no answer")))
     subject.export([1], token)
     #expect(try await subject.result() == .timedOut(reason: "cannot reach the collector: refused"))
-    let silent = Subject(ManualTransport(.timedOut))
+    let silent = Subject(ManualTransport(.timedOut("no answer")))
     silent.export([1], token)
-    #expect(try await silent.result() == .timedOut(reason: "cannot reach the collector: no answer"))
+    #expect(try await silent.result() == .timedOut(reason: "no answer"))
   }
 
   @Test func reportsWhatTheCollectorRejected() async throws {
@@ -223,9 +224,9 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
     try await eventually { subject.bodies.count == 1 }
     let sent = try #require(subject.transport.sent.first)
-    #expect(sent.request.isAllowed())
+    #expect(sent.request.isAllowed)
     gate.close()
-    #expect(!sent.request.isAllowed())
+    #expect(!sent.request.isAllowed)
     // It noticed that on its own, before anybody told the exporter.
     sent.completion(.cancelled)
     try await eventually { subject.bodies == [[1, 2], [2]] }
@@ -263,7 +264,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
 
   @Test func aWaitLeavesOutWhatWasRetiredInIt() async throws {
     let (gate, mine) = try openGate()
-    let subject = Subject(ManualTransport(.failed("x"), ok))
+    let subject = Subject(ManualTransport(.failed("x"), ok), first: 1)
     subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
     try await eventually { subject.bodies.count == 1 }
     gate.close()

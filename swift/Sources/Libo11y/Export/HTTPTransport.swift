@@ -10,8 +10,11 @@ struct HTTPRequest: Sendable {
   let proxy: String?
   /// When the request ends, whatever it does then.
   let deadline: DispatchTime
-  /// Asked before the request starts and while its body is sent. When it is false the request is cancelled.
-  let isAllowed: @Sendable () -> Bool
+  /// Asked before the request starts and while it is sent. When it is false the request is cancelled. nil when
+  /// the answer is always yes.
+  let mayGoOn: (@Sendable () -> Bool)?
+
+  var isAllowed: Bool { mayGoOn?() ?? true }
 }
 
 /// How a request ended.
@@ -20,8 +23,8 @@ enum HTTPOutcome: Sendable, Equatable {
   case reply(HTTPReply)
   /// There was no status. The text says why.
   case failed(String)
-  /// There was no status by the deadline.
-  case timedOut
+  /// There was no status by the deadline. The text says what the request was waiting for.
+  case timedOut(String)
   case cancelled
 }
 

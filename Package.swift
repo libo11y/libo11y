@@ -103,9 +103,14 @@ let package = Package(
         .product(name: "CoreMetrics", package: "swift-metrics", condition: .when(traits: [swiftServerBridge])),
       ],
       path: "swift/Sources/Libo11ySwiftServer", swiftSettings: settings),
+    // Starts libcurl before the test runner has threads.
+    .target(
+      name: "CLibo11yTestStart", dependencies: ["CLibo11yCurl"], path: "swift/Tests/CLibo11yTestStart",
+      cSettings: cSettings),
     .testTarget(
       name: "Libo11yTests",
       dependencies: [
+        "CLibo11yTestStart",
         "Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec",
         .product(name: "SwiftProtobuf", package: "swift-protobuf"),
       ],

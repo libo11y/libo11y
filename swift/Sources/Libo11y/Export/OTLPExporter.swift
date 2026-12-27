@@ -99,14 +99,13 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   }
 
   private var timedOut: Telemetry.ExportError {
-    if case .timedOut? = current?.lastFailure { return .timedOut(reason: "") }
-    return .timedOut(reason: current?.lastFailure?.description ?? "")
+    .timedOut(reason: current?.lastFailure?.description ?? "")
   }
 
-  private func finish(_ result: Result<Void, any Error>) {
+  private func finish(_ result: Result<Void, Telemetry.ExportError>) {
     guard let export = current else { return }
     current = nil
-    export.completion(result)
+    export.completion(result.mapError { $0 })
   }
 
   private func send() {
@@ -124,10 +123,13 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     export.step += 1
     let step = export.step
     let tokens = export.batch.map(\.token).filter(\.canRetire)
+    var mayGoOn: (@Sendable () -> Bool)?
+    if !tokens.isEmpty { mayGoOn = { !tokens.contains { $0.isRetired } } }
     let request = HTTPRequest(
       url: configuration.url, headers: headers(body), body: body.bytes,
       certificateAuthority: configuration.certificateAuthority, clientCertificate: configuration.clientCertificate,
-      proxy: configuration.proxy, deadline: deadline, isAllowed: { !tokens.contains(where: \.isRetired) })
+      proxy: configuration.proxy, deadline: deadline,
+      mayGoOn: mayGoOn)
     // The answer goes through the queue, so it never comes before `cancel` is stored.
     export.cancel = transport.send(request) { [self] outcome in queue.async { self.receive(outcome, step) } }
     current = export
@@ -163,10 +165,8 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
       guard [408, 429, 502, 503, 504].contains(reply.status) else { return finish(.failure(failure)) }
       waitAndSend(after: failure, throttle: reply.retryAfter.flatMap { retryAfter($0, now: Date()) })
     case .failed(let reason): waitAndSend(after: .unreachable(reason: reason), throttle: nil)
-    case .timedOut:
-      let failure = current?.lastFailure ?? .unreachable(reason: "no answer")
-      current?.lastFailure = failure
-      finish(.failure(timedOut))
+    case .timedOut(let reason):
+      finish(.failure(.timedOut(reason: current?.lastFailure?.description ?? reason)))
     case .cancelled:
       // A grant has ended, and the rest of the batch goes out without it. Nothing else cancels a request
       // that still counts, except a transport that has stopped.

@@ -1,17 +1,412 @@
 import CLibo11yCurl
+import CLibo11yTestStart
+import Dispatch
+import Foundation
 import Testing
 
 @testable import Libo11y
 
 @Test func thisPlatformCanExport() {
   #if os(Linux)
-    // The test runner has threads, so a libcurl that must start before them refuses here.
-    // swift-curl-host_test.sh covers both answers.
+    // swift-curl-host_test.sh covers what happens when an old libcurl starts too late. Thread Sanitizer has a
+    // thread before main, so there it does.
     let problem = TransportProblem.start()
     #expect(problem == nil || problem == .startedTooLate)
+    #expect(libo11y_curl_start().rawValue == UInt32(libo11y_test_start_state()), "asking again changes nothing")
     #expect((libo11y_curl_start() == LIBO11Y_CURL_READY) == (problem == nil))
   #else
     #expect(libo11y_curl_start() == LIBO11Y_CURL_UNUSED)
     #expect(TransportProblem.start() == nil)
   #endif
 }
+
+/// The transport of this platform.
+private func makeTransport(certificateAuthority: String? = nil) throws -> any HTTPTransport {
+  #if os(Linux)
+    return try #require(CurlTransport())
+  #else
+    return URLSessionTransport(anchors: certificateAuthority.flatMap { certificates(atPath: $0) })
+  #endif
+}
+
+private func request(
+  _ url: String, body: [UInt8] = [1, 2, 3], headers: [ExporterConfiguration.Header] = [],
+  certificateAuthority: String? = nil, clientCertificate: ExporterConfiguration.ClientCertificate? = nil,
+  proxy: String? = nil, timeout: Double = 20, _ mayGoOn: (@Sendable () -> Bool)? = nil
+) -> HTTPRequest {
+  HTTPRequest(
+    url: url, headers: headers, body: body, certificateAuthority: certificateAuthority,
+    clientCertificate: clientCertificate, proxy: proxy, deadline: .now() + timeout, mayGoOn: mayGoOn)
+}
+
+extension HTTPTransport {
+  /// Sends a request and waits for how it ended.
+  fileprivate func outcome(_ request: HTTPRequest) async -> HTTPOutcome {
+    await withCheckedContinuation { continuation in _ = send(request) { continuation.resume(returning: $0) } }
+  }
+
+  fileprivate func stop(within seconds: Double = 10) async -> Bool {
+    await withCheckedContinuation { continuation in stop(by: .now() + seconds) { continuation.resume(returning: $0) } }
+  }
+}
+
+extension HTTPOutcome {
+  fileprivate var isFailure: Bool { if case .failed(let reason) = self { !reason.isEmpty } else { false } }
+  fileprivate var isTimeout: Bool { if case .timedOut(let reason) = self { !reason.isEmpty } else { false } }
+  fileprivate var reply: HTTPReply? { if case .reply(let reply) = self { reply } else { nil } }
+}
+
+/// Only with an old libcurl under Thread Sanitizer this is false.
+private let canExport = TransportProblem.start() == nil
+
+@Suite(.enabled(if: canExport)) struct TransportTests {
+  @Test func sendsAPost() async throws {
+    let server = try TestServer { index, _ in
+      [.send(TestServer.reply(200, index == 0 ? "hello" : "", headers: "Retry-After:  7 \r\n"))]
+    }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    let body = (0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7 >> 3) }
+    let headers = [("Content-Type", "application/x-protobuf"), ("User-Agent", "me/1"), ("K", "a b=c"), ("Empty", "")]
+      .map { ExporterConfiguration.Header(name: $0.0, value: $0.1) }
+    let outcome = await transport.outcome(request(server.url + "/v1/x?k=a%20b", body: body, headers: headers))
+    #expect(outcome == .reply(.init(status: 200, retryAfter: "7", body: Array("hello".utf8))))
+    let sent = try #require(server.requests.first)
+    #expect(sent.head.hasPrefix("POST /v1/x?k=a%20b HTTP/1.1\r\n") && sent.body == body)
+    for (name, value) in headers.map({ ($0.name, $0.value) }) { #expect(sent.header(name) == value, "\(name)") }
+    #expect(sent.header("Expect") == nil && sent.header("Transfer-Encoding") == nil && sent.header("Cookie") == nil)
+
+    // The connection is used again, also for an empty body.
+    #expect(await transport.outcome(request(server.url, body: [])).reply?.status == 200)
+    #expect(server.requests.last?.body == [] && server.requests.last?.header("Content-Length") == "0")
+    #expect(server.connectionCount == 1)
+    #expect(await transport.stop())
+  }
+
+  @Test func followsNoRedirect() async throws {
+    let other = try TestServer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    defer { other.stop() }
+    let server = try TestServer { [url = other.url] _, _ in
+      // `URLSession` knows of an answer only once the first byte of its body is here.
+      [.send(Array("HTTP/1.1 307 X\r\nLocation: \(url)\r\nContent-Length: 1000000\r\n\r\nabc".utf8)), .hang]
+    }
+    defer { server.stop() }
+    let outcome = try await makeTransport().outcome(request(server.url))
+    #expect(outcome.reply?.status == 307 && other.requests.isEmpty)
+  }
+
+  @Test(arguments: [200, 503]) func readsNoReplyToItsEnd(_ status: Int) async throws {
+    let server = try TestServer { _, _ in
+      [
+        .send(Array("HTTP/1.1 \(status) X\r\nContent-Length: 100000000\r\n\r\n".utf8)),
+        .send([UInt8](repeating: 65, count: 200_000)), .hang,
+      ]
+    }
+    defer { server.stop() }
+    let reply = try await makeTransport().outcome(request(server.url)).reply
+    #expect(reply?.status == status && reply?.isCut == true && reply?.body.count == 65_536)
+  }
+
+  /// The collector has decided, whatever happens to the rest of its answer.
+  @Test(arguments: [TestServer.Action.close, .hang]) func theStatusDecides(_ ending: TestServer.Action) async throws {
+    let server = try TestServer { _, _ in
+      [.send(Array("HTTP/1.1 200 X\r\nContent-Length: 10\r\n\r\nabc".utf8)), .pause(0.05), ending]
+    }
+    defer { server.stop() }
+    let reply = try await makeTransport().outcome(request(server.url, timeout: 1)).reply
+    #expect(reply?.status == 200 && reply?.isCut == true)
+  }
+
+  @Test func aProvisionalStatusDecidesNothing() async throws {
+    let early = Array("HTTP/1.1 100 Continue\r\nRetry-After: 5\r\n\r\n".utf8)
+    let server = try TestServer { index, _ in
+      index == 0 ? [.send(early), .send(TestServer.reply(204))] : [.send(early), .close]
+    }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    #expect(await transport.outcome(request(server.url)) == .reply(.init(status: 204)))
+    #expect(await transport.outcome(request(server.url)).isFailure)
+  }
+
+  @Test func saysWhyThereIsNoReply() async throws {
+    let transport = try makeTransport()
+    #expect(await transport.outcome(request("http://127.0.0.1:\(try unusedPort())")).isFailure)
+    #expect(await transport.outcome(request("http://name.invalid", timeout: 60)).isFailure)
+    let server = try TestServer { index, _ in index == 0 ? [.close] : [.send(Array("nonsense\r\n\r\n".utf8)), .close] }
+    defer { server.stop() }
+    #expect(await transport.outcome(request(server.url)).isFailure)
+    #expect(await transport.outcome(request(server.url)).isFailure, "an answer that is not HTTP")
+  }
+
+  @Test func keepsTheDeadline() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    let start = Clock.monotonic()
+    #expect(await transport.outcome(request(server.url, timeout: 0.3)).isTimeout)
+    let duration = Clock.monotonic() - start
+    #expect(duration >= 290_000_000 && duration < 5_000_000_000)
+    #expect(await transport.outcome(request(server.url, timeout: -1)).isTimeout)
+  }
+
+  /// A cancellation counts from before the request starts until after it has ended.
+  @Test func cancels() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    for pause in [0, 0.001, 0.2] {
+      let outcomes = Lock<[HTTPOutcome]>([])
+      let cancel = transport.send(request(server.url)) { outcome in outcomes.withLock { $0.append(outcome) } }
+      try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
+      cancel()
+      cancel()
+      try await eventually { outcomes.withLock { $0 } == [.cancelled] }
+      cancel()
+    }
+    let answering = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { answering.stop() }
+    for _ in 0..<100 {
+      let outcomes = Lock<[HTTPOutcome]>([])
+      let cancel = transport.send(request(answering.url)) { outcome in outcomes.withLock { $0.append(outcome) } }
+      try await Task.sleep(nanoseconds: .random(in: 0...1_000_000))
+      cancel()
+      try await eventually { outcomes.withLock { $0.count } == 1 }
+    }
+    #expect(await transport.outcome(request(answering.url)).reply?.status == 200)
+  }
+
+  @Test func aClosedGateStopsABody() async throws {
+    let server = try TestServer(bodyLimit: 100_000) { _, _ in [.hang] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    #expect(await transport.outcome(request(server.url) { false }) == .cancelled)
+    #expect(server.connectionCount == 0)
+    // Consent ends while the body is on its way.
+    let questions = Lock(0)
+    let outcome = await transport.outcome(
+      request(server.url, body: [UInt8](repeating: 1, count: 50_000_000)) {
+        questions.withLock { count in
+          count += 1
+          return count < 4
+        }
+      })
+    #expect(outcome == .cancelled)
+  }
+
+  /// A server may close a connection that nobody uses, and the next request finds out too late.
+  @Test func usesANewConnectionWhenTheOldOneIsClosed() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200)), .pause(0.05), .close] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    for _ in 0..<5 {
+      #expect(await transport.outcome(request(server.url)).reply?.status == 200)
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    #expect(server.connectionCount == 5)
+  }
+
+  @Test func stopsWhateverRuns() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    let outcomes = Lock<[HTTPOutcome]>([])
+    for _ in 0..<5 { _ = transport.send(request(server.url)) { outcome in outcomes.withLock { $0.append(outcome) } } }
+    try await eventually { server.requests.count >= 1 }
+    let start = Clock.monotonic()
+    async let (first, second) = (transport.stop(), transport.stop())
+    let ended = await [first, second]
+    #expect(ended == [true, true])
+    #expect(Clock.monotonic() - start < 5_000_000_000)
+    #expect(outcomes.withLock { $0 } == [HTTPOutcome](repeating: .cancelled, count: 5))
+    #expect(await transport.outcome(request(server.url)) == .cancelled)
+    #expect(await transport.stop())
+  }
+
+  /// Without a stop, nothing waits, and what is on its way still ends.
+  @Test func aDroppedTransportEndsItsRequests() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    let outcomes = Lock<[HTTPOutcome]>([])
+    for _ in 0..<3 {
+      _ = try makeTransport().send(request(server.url)) { outcome in outcomes.withLock { $0.append(outcome) } }
+    }
+    try await eventually { outcomes.withLock { $0.count } == 3 }
+    #expect(outcomes.withLock { $0 }.allSatisfy { $0 == .cancelled })
+  }
+}
+
+#if os(Linux)
+  @Suite(.enabled(if: canExport)) struct CurlTests {
+    @Test func usesOnlyTheGivenProxy() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      let proxy = try TestServer { _, _ in [.send(TestServer.reply(200, "proxy"))] }
+      defer {
+        server.stop()
+        proxy.stop()
+      }
+      let transport = try makeTransport()
+      let outcome = await transport.outcome(request("http://name.invalid/v1", proxy: proxy.url))
+      #expect(outcome.reply?.body == Array("proxy".utf8))
+      #expect(proxy.requests.first?.head.hasPrefix("POST http://name.invalid/v1 ") == true)
+      setenv("http_proxy", proxy.url, 1)
+      defer { unsetenv("http_proxy") }
+      #expect(await transport.outcome(request(server.url)).reply?.body == [])
+      setenv("no_proxy", "*", 1)
+      defer { unsetenv("no_proxy") }
+      #expect(await transport.outcome(request(server.url, proxy: proxy.url)).reply?.body == Array("proxy".utf8))
+    }
+
+    /// The answer of a proxy to CONNECT is not the collector's.
+    @Test(
+      arguments: [
+        [.send(Array("HTTP/1.1 200 X\r\n\r\n".utf8)), .close], [.send(TestServer.reply(407)), .close], [.close],
+      ] as [[TestServer.Action]])
+    func aTunnelIsNoAnswer(_ actions: [TestServer.Action]) async throws {
+      let proxy = try TestServer { _, _ in actions }
+      defer { proxy.stop() }
+      let address = "http://me:secret@127.0.0.1:\(proxy.port)"
+      let outcome = try await makeTransport().outcome(request("https://name.invalid", proxy: address))
+      #expect(outcome.isFailure && !"\(outcome)".contains("secret"), "\(outcome)")
+      #expect(proxy.requests.first?.head.hasPrefix("CONNECT ") == true)
+    }
+
+    @Test func aBrokenProxyShowsNoPassword() async throws {
+      for proxy in ["http://me:secret@127.0.0.1:x", "me:secret@name.invalid:1", "secret://a"] {
+        let outcome = try await makeTransport().outcome(request("http://name.invalid", proxy: proxy))
+        #expect(!"\(outcome)".contains("secret") && outcome.isFailure, "\(outcome)")
+      }
+    }
+  }
+#endif
+
+#if os(Linux) || os(macOS)
+  /// Certificates from two authorities, made by the `openssl` program for this test run.
+  private struct Certificates {
+    let directory: URL
+
+    static let made = Result { try Certificates() }
+
+    private init() throws {
+      directory = FileManager.default.temporaryDirectory.appendingPathComponent("libo11y-\(UUID().uuidString)")
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      func write(_ name: String, _ text: String) throws {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: path(name)))
+      }
+      try write("server.ext", "subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n")
+      try write("client.ext", "extendedKeyUsage=clientAuth\n")
+      try write(
+        "ca.cnf", "[req]\ndistinguished_name=n\nx509_extensions=v\n[n]\n[v]\nbasicConstraints=critical,CA:TRUE\n")
+      for name in ["ca", "other"] {
+        try openssl(
+          "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=\(name)", "-config",
+          path("ca.cnf"), "-keyout", path("\(name).key"), "-out", path("\(name).crt"))
+      }
+      for name in ["server", "client"] {
+        try openssl(
+          "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=\(name)", "-config", path("ca.cnf"), "-keyout",
+          path("\(name).key"), "-out", path("\(name).csr"))
+        try openssl(
+          "x509", "-req", "-in", path("\(name).csr"), "-CA", path("ca.crt"), "-CAkey", path("ca.key"),
+          "-CAcreateserial", "-days", "30", "-extfile", path("\(name).ext"), "-out", path("\(name).crt"))
+      }
+      try openssl("rsa", "-aes256", "-passout", "pass:secret", "-in", path("client.key"), "-out", path("locked.key"))
+    }
+
+    func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
+
+    private func openssl(_ arguments: String...) throws {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+      process.arguments = arguments
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      process.standardInput = FileHandle.nullDevice
+      try process.run()
+      process.waitUntilExit()
+      try #require(process.terminationStatus == 0, "openssl \(arguments)")
+    }
+  }
+
+  /// `openssl s_server`, which writes here what it decrypts and sends what it reads.
+  private final class TLSServer {
+    let port: UInt16
+    private let process = Process()
+
+    init(_ certificates: Certificates, needsClient: Bool = false) async throws {
+      port = try unusedPort()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+      process.arguments =
+        [
+          "s_server", "-quiet", "-accept", "\(port)", "-cert", certificates.path("server.crt"), "-key",
+          certificates.path("server.key"),
+        ] + (needsClient ? ["-Verify", "1", "-verify_return_error", "-CAfile", certificates.path("ca.crt")] : [])
+      let (input, output) = (Pipe(), Pipe())
+      process.standardInput = input
+      process.standardOutput = output
+      process.standardError = FileHandle.nullDevice
+      output.fileHandleForReading.readabilityHandler = { handle in
+        // It serves one connection at a time, so each one ends after its answer.
+        let text = handle.availableData
+        if text.isEmpty { handle.readabilityHandler = nil }
+        if text.range(of: Data("\r\n\r\n".utf8)) != nil {
+          input.fileHandleForWriting.write(Data(TestServer.reply(200, headers: "Connection: close\r\n")))
+        }
+      }
+      try process.run()
+      try await eventually {
+        guard let connection = try? connect(to: self.port) else { return false }
+        close(connection)
+        return true
+      }
+    }
+
+    var url: String { "https://127.0.0.1:\(port)/" }
+
+    deinit { process.terminate() }
+  }
+
+  @Suite(.serialized, .enabled(if: canExport)) struct TLSTests {
+    @Test func trustsOnlyTheGivenAuthority() async throws {
+      let certificates = try Certificates.made.get()
+      let server = try await TLSServer(certificates)
+      for (authority, isTrusted) in [("ca", true), ("other", false)] {
+        let path = certificates.path("\(authority).crt")
+        let transport = try makeTransport(certificateAuthority: path)
+        let outcome = await transport.outcome(request(server.url, certificateAuthority: path))
+        #expect(outcome.reply?.status == (isTrusted ? 200 : nil), "\(authority): \(outcome)")
+        #expect(outcome.isFailure == !isTrusted)
+      }
+      // The system does not know this authority.
+      #expect(try await makeTransport().outcome(request(server.url)).isFailure)
+    }
+
+    #if canImport(Darwin)
+      @Test func readsEveryCertificateOfAFile() throws {
+        let made = try Certificates.made.get()
+        let both = made.path("both.pem")
+        let text = try ["ca.crt", "other.crt"].map { try String(contentsOfFile: made.path($0), encoding: .utf8) }
+        try Data(("a comment\n" + text.joined()).utf8).write(to: URL(fileURLWithPath: both))
+        #expect(certificates(atPath: both)?.count == 2 && certificates(atPath: made.path("ca.key")) == nil)
+        try Data((text[0] + "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").utf8)
+          .write(to: URL(fileURLWithPath: both))
+        #expect(certificates(atPath: both) == nil)
+      }
+    #else
+      @Test func showsItsCertificate() async throws {
+        let certificates = try Certificates.made.get()
+        let server = try await TLSServer(certificates, needsClient: true)
+        let transport = try makeTransport()
+        func outcome(_ client: ExporterConfiguration.ClientCertificate?) async -> HTTPOutcome {
+          await transport.outcome(
+            request(server.url, certificateAuthority: certificates.path("ca.crt"), clientCertificate: client))
+        }
+        let key = certificates.path("client.key")
+        #expect(await outcome(.init(certificate: certificates.path("client.crt"), key: key)).reply?.status == 200)
+        #expect(await outcome(nil).isFailure)
+        // OpenSSL asks for a password on the terminal unless it is told not to.
+        let locked = certificates.path("locked.key")
+        #expect(await outcome(.init(certificate: certificates.path("client.crt"), key: locked)).isFailure)
+      }
+    #endif
+  }
+#endif
