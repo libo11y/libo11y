@@ -427,6 +427,33 @@ jobs:
           O11YPG_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/libo11y_test
         run: make zig-integrations-check ZIG_BUILD_J=4
 
+  # The Swift package on Linux with the lowest and current toolchains. The
+  # lowest is the first that lets an app turn on a package trait. Ubuntu
+  # 22.04 (jammy) has the oldest libcurl.
+  swift:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ["6.2.4", "6.2.4-jammy", "6.4.4"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make swift-check SWIFT_IMAGE=swift:${{ matrix.swift }} SWIFT_JOBS=4
+
+  # The Swift package on macOS, then for iOS on a simulator.
+  swift-macos:
+    runs-on: ${{ vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make swift-check SWIFT_JOBS=4
+      - run: make swift-ios-check
+
   # The Python package on Linux and macOS across Python 3.12, 3.13 and 3.14.
   python:
     runs-on: ${{ matrix.os == 'macos' && (vars.CI_RUNNER_MACOS || 'blacksmith-6vcpu-macos-latest') || (vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404') }}
