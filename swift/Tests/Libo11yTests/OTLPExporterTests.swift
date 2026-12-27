@@ -270,11 +270,19 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     #expect(sent.request.isAllowed)
     gate.close()
     #expect(!sent.request.isAllowed)
-    // It noticed that on its own, before anybody told the exporter.
-    subject.transport.answer(.cancelled)
+    // The gate tells the exporter, which cancels the request.
     try await eventually { subject.bodies == [[1, 2], [2]] }
     subject.transport.answer(ok)
     #expect(try await subject.result() == nil)
+  }
+
+  /// The transport can see the end of a grant before anybody has told the exporter.
+  @Test func aRequestThatTheTransportRefusesGoesOutWithoutTheRest() async throws {
+    let (gate, mine) = try openGate()
+    let subject = Subject(ManualTransport(.cancelled, ok) { gate.close() })
+    subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
+    #expect(try await subject.result() == nil)
+    #expect(subject.bodies == [[1, 2], [2]])
   }
 
   @Test func discardingCancelsARequestAndSendsTheRest() async throws {
