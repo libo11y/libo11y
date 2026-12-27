@@ -173,20 +173,52 @@ function mergeCarrierBaggage(
   return { baggage: merged, conflicts };
 }
 
+/**
+ * Changes the baggage of an OpenTelemetry context. The wrapped tracer calls it once per context and
+ * keeps the result, so it must depend on nothing but the context it is given, and applying it to its
+ * own result must change nothing.
+ */
 type OtelContextTransform = (ctx: OtelContext) => OtelContext;
+
+/** How many results a wrapped tracer keeps before it starts again. */
+const MAX_APPLIED = 64;
 
 const tracerTransformState = new WeakMap<
   Tracer.Tracer,
   { readonly root: Tracer.Tracer; readonly transforms: readonly OtelContextTransform[] }
 >();
 
+/**
+ * A tracer that runs everything under base with transform applied to the active OpenTelemetry
+ * context. Wrapping an already wrapped tracer replays its transforms first, so the innermost scope
+ * wins.
+ *
+ * Effect calls the context hook for every primitive a fiber evaluates, so the result is kept for
+ * each context a step starts from. Those are few, because a fiber's steps all start from the context
+ * it was started or resumed in. The keys are weak, so a tracer that outlives a request does not keep
+ * the request's context.
+ *
+ * A result can be where later work starts, and then keeps the next result alive, and so on. So a
+ * result stands for itself, which ends that chain within one tracer, and the results are dropped
+ * after MAX_APPLIED, which ends it between tracers that start work in each other's contexts.
+ */
 function wrapTracerWithContextTransform(base: Tracer.Tracer, transform: OtelContextTransform): Tracer.Tracer {
   const existing = tracerTransformState.get(base);
   const root = existing?.root ?? base;
   const transforms = [...(existing?.transforms ?? []), transform];
+  let applied = new WeakMap<OtelContext, OtelContext>();
+  let count = 0;
   const applyAll = (ctx: OtelContext): OtelContext => {
+    const known = applied.get(ctx);
+    if (known !== undefined) return known;
     let next = ctx;
     for (const fn of transforms) next = fn(next);
+    if (++count > MAX_APPLIED) {
+      applied = new WeakMap();
+      count = 1;
+    }
+    applied.set(ctx, next);
+    applied.set(next, next);
     return next;
   };
   const wrapped = Tracer.make({
@@ -215,9 +247,9 @@ function runWithBaggage<A, E, R>(
   return Effect.suspend(() =>
     Effect.withFiber((fiber) => {
       const baseTracer = fiber.getRef(Tracer.Tracer);
-      const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) =>
-        setBaggageEntries(ctx, entries),
-      );
+      // A copy, so that a caller changing the object cannot give one scope two sets of entries.
+      const own = { ...entries };
+      const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => setBaggageEntries(ctx, own));
       return Effect.provideService(effect, Tracer.Tracer, wrappedTracer);
     }),
   );
@@ -226,10 +258,11 @@ function runWithBaggage<A, E, R>(
 /**
  * Runs an Effect with entries set in the W3C baggage of its OpenTelemetry context, across async
  * boundaries and forked child fibers. An entry whose value is undefined or the empty string removes
- * that key within the effect. The configured propagator sends the baggage on outbound calls and in
- * detached `Carrier`s, and every key listed in `baggageAttributes` is copied onto the Effect spans,
- * log records, and metric data points recorded inside. Supports pipeable
- * (`effect.pipe(withBaggage(entries))`) and data-first (`withBaggage(effect, entries)`) forms.
+ * that key within the effect. The entries are read once, when the effect starts. The configured
+ * propagator sends the baggage on outbound calls and in detached `Carrier`s, and every key listed in
+ * `baggageAttributes` is copied onto the Effect spans, log records, and metric data points recorded
+ * inside. Supports pipeable (`effect.pipe(withBaggage(entries))`) and data-first
+ * (`withBaggage(effect, entries)`) forms.
  */
 export const withBaggage: {
   (

@@ -19,6 +19,17 @@ adhere to [Semantic Versioning](https://semver.org/).
   was enough for it to keep a report. It now waits until RUM records under
   consent in the current launch, then reads the reports MetricKit already
   delivered. No report was sent before consent.
+- `@libo11y/effect`: `withBaggage`, `withTenant`, `withLinkedContext` and
+  `traceDurableObjectMethods` with `acceptRpcCarrier: true` no longer rebuild
+  the baggage and the OpenTelemetry context at every step of the Effect they
+  wrap. They build it once for each context the steps start from, so a long
+  Effect in a tenant scope uses a fraction of the CPU time it did. The
+  telemetry is the same. A scope now reads the `entries` object once, when it
+  starts, as `@libo11y/core`'s `withBaggage` does: changing the object while
+  the scope runs no longer changes the scope's baggage.
+- `@libo11y/rum`: while an action is open, the context manager keeps one
+  context for it instead of making a new one each time the active context is
+  read, which `@libo11y/effect` does at every step.
 
 ## [0.10.0] - 2026-12-08
 
