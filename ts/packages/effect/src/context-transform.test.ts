@@ -21,6 +21,7 @@ import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import {
   captureContext,
   currentTenant,
@@ -36,6 +37,7 @@ import {
   withQueueBatchSpan,
   withTenant,
 } from "./index.ts";
+import { wrapSqlConnectTracer } from "./tracer.ts";
 
 const TENANT = "app.tenant";
 const PLAN = "app.plan";
@@ -188,6 +190,11 @@ test("a long effect in a tenant scope works its context out a few times, not at 
 
     const linked = await run(longEffect.pipe(withLinkedContext(carrierOf(`${TENANT}=org_a`), "linked")));
     assert.ok(linked <= 10, `in a linked context: ${linked}`);
+
+    const traced = await run(
+      longEffect.pipe(withTenant(TENANT, "org_b"), withTracer(forwarding), withTenant(TENANT, "org_a")),
+    );
+    assert.ok(traced <= 16, `with a tracer between two scopes: ${traced}`);
   }));
 
 test("concurrent children of a tenant scope share its context instead of working it out at every step", () =>
@@ -203,6 +210,44 @@ test("concurrent children of a tenant scope share its context instead of working
     );
     assert.ok(count <= 2 * children, `${children} children: ${count}`);
   }));
+
+/** Installs an application's own tracer, made from the current one, around an effect. */
+const withTracer =
+  (make: (base: Tracer.Tracer) => Tracer.Tracer): Scope =>
+  (effect) =>
+    Effect.withFiber((fiber) =>
+      Effect.provideService(effect, Tracer.Tracer, make(fiber.getRef(Tracer.Tracer))),
+    );
+
+/** A tracer that hands everything on. */
+const forwarding = (base: Tracer.Tracer): Tracer.Tracer =>
+  Tracer.make({
+    span: (options) => base.span(options),
+    context: (primitive, fiber) =>
+      base.context === undefined
+        ? primitive["~effect/Effect/evaluate"](fiber)
+        : base.context(primitive, fiber),
+  });
+
+/** A tracer that puts a step of its own around each step, and an entry of its own in the baggage. */
+const wrapping = (base: Tracer.Tracer): Tracer.Tracer => {
+  const own = () => {
+    const active = otelContext.active();
+    const baggage = otelPropagation.getBaggage(active) ?? otelPropagation.createBaggage();
+    return otelPropagation.setBaggage(active, baggage.setEntry("app.wrapped", { value: "yes" }));
+  };
+  return Tracer.make({
+    span: (options) => otelContext.with(own(), () => base.span(options)),
+    context: (primitive, fiber) => {
+      const step = {
+        "~effect/Effect/evaluate": (current: typeof fiber) => primitive["~effect/Effect/evaluate"](current),
+      } as typeof primitive;
+      return otelContext.with(own(), () =>
+        base.context === undefined ? step["~effect/Effect/evaluate"](fiber) : base.context(step, fiber),
+      );
+    },
+  });
+};
 
 /** What may sit between two tenant scopes, and the tenant that is active inside it. */
 const between: readonly (readonly [name: string, scope: Scope, tenant: string | undefined])[] = [
@@ -244,6 +289,21 @@ const between: readonly (readonly [name: string, scope: Scope, tenant: string | 
     (effect) => withQueueBatchSpan("jobs")(() => effect)(Stream.fromArray([{ body: {} }])),
     "org_outer",
   ],
+  ["a tracer of the application", withTracer(forwarding), "org_outer"],
+  ["a tracer that wraps each step", withTracer(wrapping), "org_outer"],
+  ["the SQL connect tracer", withTracer(wrapSqlConnectTracer), "org_outer"],
+  [
+    "several tracers and scopes",
+    (effect) =>
+      effect.pipe(
+        withTracer(forwarding),
+        withTenant(TENANT, "org_middle"),
+        withTracer(wrapping),
+        withBaggage({ [PLAN]: "pro" }),
+        withTracer(forwarding),
+      ),
+    "org_middle",
+  ],
 ];
 
 for (const [name, scope, tenant] of between) {
@@ -269,6 +329,32 @@ for (const [name, scope, tenant] of between) {
       await check();
     }));
 }
+
+test("scopes on both sides of a tracer add up, and the scope of the effect that runs is what counts", () =>
+  withRecorder(async (rec) => {
+    const read = Effect.all([
+      currentTenant(TENANT),
+      getBaggageValue(PLAN),
+      getBaggageValue("app.region"),
+      getBaggageValue("app.wrapped"),
+    ]);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const outer = yield* Effect.context<never>();
+        yield* Effect.gen(function* () {
+          assert.deepEqual(yield* read, ["org_inner", "pro", "eu", "yes"]);
+          // Another run inside a step of the inner scope, with the outer scope's services.
+          const again = yield* Effect.promise(() =>
+            Effect.runPromiseWith(outer)(Effect.andThen(Effect.sleep("1 millis"), read)),
+          );
+          assert.equal(again[0], "org_outer");
+          // A synchronous run, and spans made in it, inside a step and inside a span's start.
+          assert.equal(Effect.runSyncWith(outer)(currentTenant(TENANT)), "org_outer");
+        }).pipe(withBaggage({ [TENANT]: "org_inner", "app.region": "eu" }), withTracer(wrapping));
+        assert.deepEqual(yield* read, ["org_outer", "pro", undefined, undefined]);
+      }).pipe(withBaggage({ [TENANT]: "org_outer", [PLAN]: "pro" }), Effect.provide(layer(rec.telemetry))),
+    );
+  }));
 
 test("fibers with different tenants, taking turns under one span, never see each other's", () =>
   withRecorder(async (rec) => {

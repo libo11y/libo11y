@@ -38,7 +38,6 @@ import {
   type Baggage,
   INVALID_SPAN_CONTEXT,
   isSpanContextValid,
-  type Context as OtelContext,
   type Link as OtelLink,
   SpanKind as OtelSpanKind,
   context as otelContext,
@@ -52,6 +51,7 @@ import { dual } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import { contextTransformTracer, provideContextTransform } from "./context-tracer.ts";
 import { Libo11yTelemetry } from "./layer.ts";
 import { contextOfSpan, getPropagatedSpan } from "./span-context.ts";
 
@@ -173,84 +173,15 @@ function mergeCarrierBaggage(
   return { baggage: merged, conflicts };
 }
 
-/**
- * Changes the baggage of an OpenTelemetry context. The wrapped tracer calls it once per context and
- * keeps the result, so it must depend on nothing but the context it is given, and applying it to its
- * own result must change nothing.
- */
-type OtelContextTransform = (ctx: OtelContext) => OtelContext;
-
-/** How many results a wrapped tracer keeps before it starts again. */
-const MAX_APPLIED = 64;
-
-const tracerTransformState = new WeakMap<
-  Tracer.Tracer,
-  { readonly root: Tracer.Tracer; readonly transforms: readonly OtelContextTransform[] }
->();
-
-/**
- * A tracer that runs everything under base with transform applied to the active OpenTelemetry
- * context. Wrapping an already wrapped tracer replays its transforms first, so the innermost scope
- * wins.
- *
- * Effect calls the context hook for every primitive a fiber evaluates, so the result is kept for
- * each context a step starts from. Those are few, because a fiber's steps all start from the context
- * it was started or resumed in. The keys are weak, so a tracer that outlives a request does not keep
- * the request's context.
- *
- * A result can be where later work starts, and then keeps the next result alive, and so on. So a
- * result stands for itself, which ends that chain within one tracer, and the results are dropped
- * after MAX_APPLIED, which ends it between tracers that start work in each other's contexts.
- */
-function wrapTracerWithContextTransform(base: Tracer.Tracer, transform: OtelContextTransform): Tracer.Tracer {
-  const existing = tracerTransformState.get(base);
-  const root = existing?.root ?? base;
-  const transforms = [...(existing?.transforms ?? []), transform];
-  let applied = new WeakMap<OtelContext, OtelContext>();
-  let count = 0;
-  const applyAll = (ctx: OtelContext): OtelContext => {
-    const known = applied.get(ctx);
-    if (known !== undefined) return known;
-    let next = ctx;
-    for (const fn of transforms) next = fn(next);
-    if (++count > MAX_APPLIED) {
-      applied = new WeakMap();
-      count = 1;
-    }
-    applied.set(ctx, next);
-    applied.set(next, next);
-    return next;
-  };
-  const wrapped = Tracer.make({
-    span: (options) => otelContext.with(applyAll(otelContext.active()), () => root.span(options)),
-    context(primitive, fiber) {
-      const next = applyAll(otelContext.active());
-      return otelContext.with(next, () =>
-        root.context !== undefined
-          ? root.context(primitive, fiber)
-          : primitive["~effect/Effect/evaluate"](fiber),
-      );
-    },
-  });
-  tracerTransformState.set(wrapped, { root, transforms });
-  return wrapped;
-}
-
-function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tracer {
-  return wrapTracerWithContextTransform(base, (ctx) => otelPropagation.setBaggage(ctx, baggage));
-}
-
 function runWithBaggage<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   entries: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<A, E, R> {
   return Effect.suspend(() =>
     Effect.withFiber((fiber) => {
-      const baseTracer = fiber.getRef(Tracer.Tracer);
       // A copy, so that a caller changing the object cannot give one scope two sets of entries.
       const own = { ...entries };
-      const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => setBaggageEntries(ctx, own));
-      return Effect.provideService(effect, Tracer.Tracer, wrappedTracer);
+      return provideContextTransform(effect, fiber, (ctx) => setBaggageEntries(ctx, own));
     }),
   );
 }
@@ -340,8 +271,7 @@ function withRpcContextEffect<A, E, R>(
     const traced = Effect.withSpan(effect, name, spanOptions);
     const baggage = otelPropagation.getBaggage(extracted);
     if (baggage === undefined) return traced;
-    const baseTracer = fiber.getRef(Tracer.Tracer);
-    return Effect.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage));
+    return provideContextTransform(traced, fiber, (ctx) => otelPropagation.setBaggage(ctx, baggage));
   });
 }
 
@@ -372,10 +302,8 @@ function withRpcContextStream<A, E, R>(
       const traced = Stream.withSpan(stream, name, spanOptions);
       const baggage = otelPropagation.getBaggage(extracted);
       if (baggage === undefined) return Effect.succeed(traced);
-      const baseTracer = fiber.getRef(Tracer.Tracer);
-      return Effect.succeed(
-        Stream.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage)),
-      );
+      const tracer = contextTransformTracer(fiber, (ctx) => otelPropagation.setBaggage(ctx, baggage));
+      return Effect.succeed(Stream.provideService(traced, Tracer.Tracer, tracer));
     }),
   );
 }
@@ -493,12 +421,10 @@ export const withLinkedContext: {
           ...(allLinks.length > 0 ? { links: allLinks } : {}),
         });
         if (mergedBaggage === undefined && conflicts.length === 0) return traced;
-        const baseTracer = fiber.getRef(Tracer.Tracer);
-        const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => {
+        return provideContextTransform(traced, fiber, (ctx) => {
           const next = mergedBaggage !== undefined ? otelPropagation.setBaggage(ctx, mergedBaggage) : ctx;
           return stripBaggageFromContext(next, conflicts);
         });
-        return Effect.provideService(traced, Tracer.Tracer, wrappedTracer);
       }),
     ),
 );

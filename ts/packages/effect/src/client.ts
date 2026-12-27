@@ -2,7 +2,7 @@
  * Effect 4 client telemetry and single-carrier gated propagation layers:
  *
  * - createTelemetryRef / clientLayer: late-bound Effect Tracer, Logger, and Metrics layers built on
- *   @effect/opentelemetry's OtelTracer.layerWithoutOtelTracer (never creating a duplicate SDK) so
+ *   @effect/opentelemetry's OtelTracer.make (never creating a duplicate SDK) so
  *   module-level runtimes activate seamlessly once lazy browser RUM or native setup finishes.
  * - httpClientLayer / stripHttpRpcSerialization / rpcProtocolHttpLayer: enforces one gated carrier
  *   per HTTP hop. Injects configured propagator headers inside FetchHttpClient.Fetch with
@@ -46,9 +46,11 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 import * as Tracer from "effect/Tracer";
 import * as Version from "effect/Version";
+import { contextTracerLayer } from "./context-tracer.ts";
 import { makeDynamicLogger } from "./logger.ts";
 import { dynamicMetricsLayer } from "./metrics.ts";
 import { activePropagatedSpan, contextOfSpan } from "./span-context.ts";
+import { isClientTelemetry } from "./tracer.ts";
 
 /** Runtime category controlling HTTP redirect handling when trace headers are injected. */
 export type ClientRuntime = "browser" | "react-native" | "server";
@@ -184,7 +186,7 @@ function makeDelegatingOtelTracer(getTelemetry: () => Telemetry | undefined): Ot
 
 /**
  * Installs an Effect Tracer, Logger, and Metrics bridge over a concrete Telemetry or live
- * TelemetryRef using `@effect/opentelemetry`'s `OtelTracer.layerWithoutOtelTracer` (never creating
+ * TelemetryRef using `@effect/opentelemetry`'s `OtelTracer.make` (never creating
  * a duplicate SDK or touching globals). When backed by a TelemetryRef that starts undefined, spans
  * and logs stay silent until `ref.set(telemetry)` runs and activate seamlessly thereafter.
  */
@@ -194,7 +196,17 @@ export function clientLayer(
 ): Layer.Layer<OtelTracer.OtelTracer> {
   const getTelemetry = (): Telemetry | undefined => resolveTelemetry(telemetryOrRef);
   const delegatingTracer = makeDelegatingOtelTracer(getTelemetry);
-  const tracer = OtelTracer.layerWithoutOtelTracer.pipe(
+  let asked: Telemetry | undefined;
+  let client = false;
+  const isClient = (): boolean => {
+    const telemetry = getTelemetry();
+    if (telemetry !== asked) {
+      asked = telemetry;
+      client = telemetry !== undefined && isClientTelemetry(telemetry);
+    }
+    return client;
+  };
+  const tracer = contextTracerLayer(OtelTracer.make, isClient).pipe(
     Layer.provideMerge(Layer.succeed(OtelTracer.OtelTracer, delegatingTracer)),
   );
   const logger =

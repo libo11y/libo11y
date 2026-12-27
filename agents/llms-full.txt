@@ -11721,7 +11721,15 @@ detached `Carrier` and `@libo11y/core/edge`'s semconv 1.41.0 span builders:
   carries each key listed in `baggageAttributes`, and outgoing HTTP calls
   (`httpClientLayer`) and detached `Carrier`s (`captureContext`) propagate
   it. An `undefined` or `""` value removes that key within the scope.
-  `entries` is read once, when the scope starts.
+  `entries` is read once, when the scope starts. The innermost scope wins,
+  also with a `Tracer` of your own between two scopes, as long as it forwards
+  both `span` and `context` to the tracer it wraps. In a Worker with
+  `nodejs_als` and without `nodejs_compat`, install `layer` or `clientLayer`
+  so that baggage stays in its scope across async boundaries. Effect cannot
+  restore a fiber's context there, and these layers do it instead. Build the
+  layer once, before the first request, and not in each request: they can only
+  do it for fibers that start after the layer is built.
+  A `Tracer` that replaces the layer's instead of wrapping it turns this off.
   `withTenant(key, tenant)` (or `withTenant(effect, key, tenant)`) and
   `currentTenant(key)` are thin one-key helpers over them. Keep listed values
   bounded, since each is a metric attribute.

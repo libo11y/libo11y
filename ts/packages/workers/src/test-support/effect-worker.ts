@@ -6,9 +6,12 @@
  *
  * - GET /items/:id starts an items.lookup span, logs "looking up", and increments effect.lookups.
  * - GET /readonly answers without mutating any metric (proving snapshot-diffing skips /v1/metrics).
+ * - GET /tenant/:id answers the tenant inside a scope, after it, and in a fiber the scope woke.
  */
-import { layer } from "@libo11y/effect";
+import { currentTenant, layer, withTenant } from "@libo11y/effect";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
@@ -34,6 +37,25 @@ const routes = Layer.mergeAll(
     "GET",
     "/readonly",
     Effect.succeed(HttpServerResponse.text("read-only")).pipe(Effect.withSpan("items.readonly")),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/tenant/:id",
+    Effect.gen(function* () {
+      const { id } = yield* HttpRouter.params;
+      const tenant = currentTenant("app.tenant");
+      const gate = yield* Deferred.make<void>();
+      const beside = yield* Effect.forkChild(Effect.andThen(Deferred.await(gate), tenant));
+      const inside = yield* Effect.sleep("5 millis").pipe(
+        Effect.andThen(tenant),
+        Effect.tap(() => Deferred.succeed(gate, undefined)),
+        withTenant("app.tenant", id),
+      );
+      const after = yield* tenant;
+      yield* Effect.sleep("1 millis");
+      const seen = [inside, after, yield* tenant, yield* Fiber.join(beside)];
+      return HttpServerResponse.text(seen.map((value) => value ?? "none").join(" "));
+    }),
   ),
 );
 

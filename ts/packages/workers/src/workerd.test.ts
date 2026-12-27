@@ -10,7 +10,8 @@
  * - Authenticated RUM proxy (createRumProxy) stripping spoofed headers and adding trustedEdge
  *   secret + X-Forwarded-For over a service binding.
  * - Effect HttpRouter app via instrument({ serve: false }) with snapshot-diffing metrics proving
- *   read-only invocations skip redundant /v1/metrics POSTs.
+ *   read-only invocations skip redundant /v1/metrics POSTs, and with withTenant scopes that do not
+ *   leak under nodejs_als alone.
  * - Bounded OTLP retry inside waitUntil against a flapping collector (503 -> 200).
  *
  * Bundling uses Bun.build, so Node skips it, as the Bun.serve example does.
@@ -32,6 +33,8 @@ const BAGGAGE_DUAL_WORKER = fileURLToPath(new URL("./test-support/baggage-dual-w
 const BUNDLER = fileURLToPath(new URL("./test-support/bundle.ts", import.meta.url));
 const WORKERD = fileURLToPath(new URL("../node_modules/.bin/workerd", import.meta.url));
 const COMPATIBILITY_DATE = "2026-11-17";
+/** Before nodejs_compat became the default, so nodejs_als provides AsyncLocalStorage and no process. */
+const ALS_ONLY_DATE = "2026-07-01";
 const TRACE_ID = "0af7651916cd43dd8448eb211c80319c";
 const PARENT_ID = "b7ad6b7169203331";
 
@@ -405,6 +408,7 @@ test("Effect HttpRouter with instrument({ serve: false }) skips redundant metric
   });
 
   const port = await freePort();
+  const alsPort = await freePort();
   writeFileSync(
     join(dir, "config.capnp"),
     `using Workerd = import "/workerd/workerd.capnp";
@@ -412,9 +416,21 @@ test("Effect HttpRouter with instrument({ serve: false }) skips redundant metric
 const config :Workerd.Config = (
   services = [
     (name = "effect", worker = .effectWorker),
+    (name = "effectAls", worker = .effectAlsWorker),
     (name = "loopback", network = (allow = ["public", "private", "local"])),
   ],
-  sockets = [(name = "effect", address = "127.0.0.1:${port}", http = (), service = "effect")],
+  sockets = [
+    (name = "effect", address = "127.0.0.1:${port}", http = (), service = "effect"),
+    (name = "effectAls", address = "127.0.0.1:${alsPort}", http = (), service = "effectAls"),
+  ],
+);
+
+const effectAlsWorker :Workerd.Worker = (
+  modules = [(name = "effect.js", esModule = embed "effect.js")],
+  compatibilityDate = "${ALS_ONLY_DATE}",
+  compatibilityFlags = ["nodejs_als"],
+  globalOutbound = "loopback",
+  bindings = [(name = "OTEL_EXPORTER_OTLP_ENDPOINT", text = "${sink.url}")],
 );
 
 const effectWorker :Workerd.Worker = (
@@ -478,6 +494,19 @@ const effectWorker :Workerd.Worker = (
       metricPostsBefore,
       "read-only requests must not emit redundant /v1/metrics POSTs",
     );
+
+    // Tenants stay in their scopes, with and without the process global Effect restores contexts with.
+    for (const at of [port, alsPort]) {
+      const tenants = ["org_1", "org_2", "org_3"];
+      const seen = await Promise.all(
+        tenants.map(async (id) => (await fetch(`http://127.0.0.1:${at}/tenant/${id}`)).text()),
+      );
+      assert.deepEqual(
+        seen,
+        tenants.map((id) => `${id} none none none`),
+        output,
+      );
+    }
 
     // Effect's HttpServer span (SPAN_KIND_SERVER is 2) continues the inbound traceparent.
     const server = spans().find((s) => s.traceId === TRACE_ID && s.kind === 2);
