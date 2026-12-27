@@ -92,8 +92,8 @@ package struct SensitivityPolicy: Sendable {
   /// Applies the policy to the attributes of a span, an event, a link or a resource. An array or a map
   /// is judged by its own key.
   ///
-  /// The result is bounded. A map or an array 16 levels down is dropped, and so is what is left of an
-  /// attribute after 2048 nodes.
+  /// A map or an array 16 levels down is dropped, and so is what is left of an attribute after 2048 nodes.
+  /// The nodes are maps, arrays and members of maps, as in Go. An array of plain values has no bound.
   package func apply(to attributes: inout [String: AttributeValue]) -> Violations {
     apply(to: &attributes, judgesMembers: false)
   }

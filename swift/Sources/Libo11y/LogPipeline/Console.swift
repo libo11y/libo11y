@@ -14,13 +14,16 @@ import Logging
 
 /// Writes each record as a line of JSON to standard output, or to the unified log on iOS.
 struct ConsoleSink: Telemetry.LogSink {
+  /// Hears of a line that was lost after its caller had gone on.
+  let report: @Sendable (any Error) -> Void
+
   func write(_ record: Telemetry.LogRecord) throws {
     #if os(iOS)
       let logger = os.Logger(subsystem: "ing.o11y.libo11y", category: record.logger ?? "events")
       let line = String(decoding: record.jsonLine.dropLast(), as: UTF8.self)
       logger.log(level: record.level.logType, "\(line, privacy: .public)")
     #else
-      try LineWriter.standardOutput.write(record.jsonLine)
+      try LineWriter.standardOutput.write(record.jsonLine, record.token, reportLate: report)
     #endif
   }
 }
@@ -28,9 +31,10 @@ struct ConsoleSink: Telemetry.LogSink {
 /// Writes lines to a descriptor that the host owns, and that may have nobody at its other end.
 ///
 /// A queue of its own writes, and the caller waits for its line for 100 ms at most. A write to a pipe can wait
-/// for ever, and asking first whether there is room does not help when another writer takes that room. While a
-/// line is stuck, callers do not wait. Their lines follow it, up to 1 MiB, and then lines are left out. A
-/// closed pipe gives an error and not the signal that would stop the program.
+/// for ever, and asking first whether there is room does not help when another writer takes that room.
+/// After a wait that was too long, callers do not wait again until every line is out. Up to 1 MiB of lines is
+/// kept meanwhile, and what does not fit is left out. A closed pipe gives an error and not the signal that
+/// would stop the program.
 final class LineWriter: Sendable {
   struct Failure: Error, CustomStringConvertible {
     let code: Int32
@@ -50,12 +54,19 @@ final class LineWriter: Sendable {
   }
 
   static let standardOutput = LineWriter(STDOUT_FILENO)
-  static let standardError = LineWriter(STDERR_FILENO)
+  static let standardError = LineWriter(STDERR_FILENO, besides: standardOutput)
+
+  /// Whether two descriptors write to one place, as after `2>&1`.
+  private static func isOneFile(_ first: Int32, _ second: Int32) -> Bool {
+    var (one, other) = (stat(), stat())
+    return fstat(first, &one) == 0 && fstat(second, &other) == 0 && one.st_dev == other.st_dev
+      && one.st_ino == other.st_ino
+  }
 
   private struct State {
     /// The bytes of the lines that are on their way.
     var pending = 0
-    /// Whether a caller has waited too long, and no line has got through since.
+    /// Whether a caller has waited too long, and lines from that time are still on their way.
     var isStuck = false
     /// Whether an error stopped a line in its middle.
     var isInLine = false
@@ -65,37 +76,55 @@ final class LineWriter: Sendable {
   private final class Line: @unchecked Sendable {
     var isDone = false
     var failure: Failure?
+    /// Whether the caller has gone on, so the queue reports a failure.
+    var isLeft = false
     let finished = DispatchSemaphore(value: 0)
   }
 
   static let capacity = 1 << 20
 
   private let descriptor: Int32
-  let queue = DispatchQueue(label: "ing.o11y.libo11y.console")
+  let queue: DispatchQueue
   private let state = Lock(State())
 
-  init(_ descriptor: Int32) { self.descriptor = descriptor }
+  /// Two writers of one place share a queue, or their lines would mix. Another program can still write there.
+  init(_ descriptor: Int32, besides other: LineWriter? = nil) {
+    self.descriptor = descriptor
+    let shared = other.flatMap { Self.isOneFile($0.descriptor, descriptor) ? $0.queue : nil }
+    queue = shared ?? DispatchQueue(label: "ing.o11y.libo11y.console")
+  }
 
-  /// Throws when the line is lost.
-  func write(_ bytes: [UInt8]) throws {
+  /// Throws when the line is lost, or calls `reportLate` when that happens after this call. A line that has not
+  /// started when `token` is retired is not written.
+  func write(
+    _ bytes: [UInt8], _ token: RecordingToken? = nil, reportLate: @escaping @Sendable (any Error) -> Void = { _ in }
+  ) throws {
     let waits = try state.withLock { state in
-      guard state.pending == 0 || state.pending + bytes.count <= Self.capacity else { throw Failure(code: ETIMEDOUT) }
+      // Otherwise each caller waits for its own line, so there are never more lines than threads.
+      guard !state.isStuck || state.pending + bytes.count <= Self.capacity else { throw Failure(code: ETIMEDOUT) }
       state.pending += bytes.count
       return !state.isStuck
     }
     let line = Line()
     queue.async { [self] in
-      let failure = writeAll(bytes)
-      state.withLock { state in
+      let failure = token?.isRetired == true ? nil : writeAll(bytes)
+      let isLeft = state.withLock { state in
         state.pending -= bytes.count
-        state.isStuck = false
+        // The next caller would wait for all that is still ahead of it.
+        if state.pending == 0 { state.isStuck = false }
         (line.isDone, line.failure) = (true, failure)
+        return line.isLeft
       }
       line.finished.signal()
+      // Not on this queue, because the report can write a line itself.
+      if isLeft, let failure { DispatchQueue.global().async { reportLate(failure) } }
     }
     if waits { _ = line.finished.wait(timeout: .now() + .milliseconds(100)) }
     let failure = state.withLock { state in
-      if !line.isDone, waits { state.isStuck = true }
+      if !line.isDone {
+        line.isLeft = true
+        if waits { state.isStuck = true }
+      }
       return line.failure
     }
     if let failure { throw failure }
@@ -147,7 +176,9 @@ private func withoutBrokenPipeSignal<Result>(_ descriptor: Int32, _ body: () -> 
     // The signal goes to the process here, so no thread can hold it back. The descriptor can.
     quietWrites.withLock { writes in
       writes.count += 1
-      if fcntl(descriptor, F_GETNOSIGPIPE) == 0 { writes.descriptors.append(descriptor) }
+      if fcntl(descriptor, F_GETNOSIGPIPE) == 0, !writes.descriptors.contains(descriptor) {
+        writes.descriptors.append(descriptor)
+      }
       _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
     }
     defer {

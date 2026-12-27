@@ -15,11 +15,11 @@ private final class ManualExporter: TelemetryExporter {
   private let state = Lock(State())
 
   func export(
-    _ batch: [Int], _ token: RecordingToken, completion: @escaping @Sendable (Result<Void, any Error>) -> Void
+    _ batch: [Recorded<Int>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void
   ) {
     state.withLock {
-      $0.tokens.append(token)
-      $0.batches.append(batch)
+      $0.tokens += batch.map(\.token)
+      $0.batches.append(batch.map(\.item))
       $0.completions.append(completion)
     }
   }
@@ -111,7 +111,7 @@ private func eventually(_ condition: () -> Bool) async throws {
     final class ImmediateExporter: TelemetryExporter {
       let sizes = Lock<[Int]>([])
       func export(
-        _ batch: [Int], _ token: RecordingToken, completion: @escaping @Sendable (Result<Void, any Error>) -> Void
+        _ batch: [Recorded<Int>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void
       ) {
         sizes.withLock { $0.append(batch.count) }
         completion(.success(()))
@@ -155,6 +155,42 @@ private func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches == [[1]], "the first delay says nothing about the second item")
     try await exporter.complete()
     #expect(exporter.batches == [[1], [2]])
+  }
+
+  /// A timer of items that are gone says nothing about later ones.
+  @Test func anOldTimerSendsNothingEarly() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, delay: .milliseconds(600))
+    let token = try #require(token)
+    for item in 1...2 { processor.add(item, token) }
+    try await exporter.complete()
+    try await Task.sleep(nanoseconds: 400_000_000)
+    let added = Clock.monotonic()
+    processor.add(3, token)
+    try await exporter.complete()
+    #expect(exporter.batches == [[1, 2], [3]] && Clock.monotonic() - added >= 600_000_000)
+  }
+
+  /// Items of another handle can lose their permission anywhere in the queue.
+  @Test func leavesOutARetiredItemInTheMiddle() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let (own, other) = (try #require(token), try #require(gate.token))
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10, batch: 10)
+    let results = Lock<[Int]>([])
+    processor.queue.sync {
+      processor.add(1, own)
+      processor.flush { _ in results.withLock { $0.append(1) } }
+      processor.add(2, other)
+      processor.add(3, own)
+      gate.close()
+      processor.discard()
+      #expect(results.withLock { $0 }.isEmpty, "the first item is still waiting")
+    }
+    try await exporter.complete()
+    try await eventually { results.withLock { $0 } == [1] }
+    #expect(exporter.batches == [[1, 3]])
   }
 
   /// What a later grant sends says nothing about a flush of the one before.

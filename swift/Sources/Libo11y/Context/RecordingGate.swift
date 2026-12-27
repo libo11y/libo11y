@@ -6,12 +6,28 @@
 package final class RecordingToken: Sendable {
   /// nil for a gate that never closes, which then costs nothing to check.
   private let retired: Lock<Bool>?
+  /// Other permissions that the work depends on, because it continues what another handle gave out.
+  private let others: [RecordingToken]
+  /// The permission of the handle that does the work.
+  private let own: RecordingToken?
 
-  fileprivate init(canRetire: Bool) { retired = canRetire ? Lock(false) : nil }
+  fileprivate init(canRetire: Bool) {
+    retired = canRetire ? Lock(false) : nil
+    (others, own) = ([], nil)
+  }
+
+  fileprivate init(_ token: RecordingToken, and others: [RecordingToken]) {
+    retired = nil
+    self.others = [token] + others
+    own = token.handleToken
+  }
 
   fileprivate var canRetire: Bool { retired != nil }
 
-  package var isRetired: Bool { retired?.withLock { $0 } ?? false }
+  package var isRetired: Bool { retired?.withLock { $0 } ?? others.contains(where: \.isRetired) }
+
+  /// The token that the gate of the handle gave.
+  var handleToken: RecordingToken { own ?? self }
 
   fileprivate func retire() { retired?.withLock { $0 = true } }
 }
@@ -27,6 +43,16 @@ struct Provenance: Sendable, Hashable {
   mutating func add(_ token: RecordingToken) {
     // A server's permission never ends, so its values carry nothing.
     if token.canRetire, !tokens.contains(where: { $0 === token }) { tokens.append(token) }
+  }
+
+  mutating func add(_ other: Provenance) {
+    for token in other.tokens { add(token) }
+  }
+
+  /// A token for work with `token` that also uses this value. It is retired as soon as one of them is.
+  func joined(to token: RecordingToken) -> RecordingToken {
+    let others = tokens.filter { $0 !== token.handleToken }
+    return others.isEmpty ? token : RecordingToken(token, and: others)
   }
 
   static func == (left: Provenance, right: Provenance) -> Bool { true }

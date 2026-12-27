@@ -55,8 +55,9 @@ extension Telemetry {
     attributes: [String: AttributeValue] = [:], links: [Span.Link] = [], at time: Date? = nil
   ) -> Span {
     let context = currentContext
-    return startSpan(
-      name, kind, parentContext(parent, context), attributes, links, context?.token ?? gate.token, at: time)
+    // The token comes first. A parent that ends after this check ends its child too.
+    let token = context?.token ?? gate.token
+    return startSpan(name, kind, parentContext(parent, context), attributes, links, token, at: time)
   }
 
   /// The active span, or nil when this process has started none here.
@@ -106,12 +107,13 @@ extension Telemetry {
       context: context, parent: parent, kind: kind, startTime: time.map(nanoseconds) ?? Clock.now(), name: name)
     data.droppedAttributeCount = data.attributes.add(attributes, limit: spanLimits.attributeCount)
     for link in links { data.addLink(link, limits: spanLimits) }
-    return Span(data, self, token, startsNow: time == nil)
+    return Span(data, self, provenance.joined(to: token), startsNow: time == nil)
   }
 
   /// Applies the policy to a span that has ended and hands it to the processors.
   func finish(_ data: inout SpanData, _ token: RecordingToken) {
     guard !token.isRetired else { return }
+    data.links.removeAll { $0.context.provenance.isRetired }
     var found = Violations()
     /// Returns how many attributes had to go because they do not fit.
     func check(_ attributes: inout [String: AttributeValue]) -> Int {
@@ -131,7 +133,11 @@ extension Telemetry {
       data.links[index].droppedAttributeCount += dropped
     }
     violations.add(found, on: .traces, token)
-    for processor in spanProcessors { processor.add(data, token) }
+    // A link whose grant ends while the span waits takes the span with it. Nothing changes a stored span.
+    var linked = Provenance()
+    for link in data.links { linked.add(link.context.provenance) }
+    let stored = linked.joined(to: token)
+    for processor in spanProcessors { processor.add(data, stored) }
   }
 }
 

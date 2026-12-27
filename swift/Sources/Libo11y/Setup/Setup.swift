@@ -101,7 +101,7 @@ extension Libo11y {
 
     parts.logs.level = options.logLevel
     parts.logs.replace = options.replaceLogAttribute
-    parts.logs.sinks = (options.writesLogsToConsole ? [ConsoleSink()] : []) + options.logSinks
+    parts.logs.sinks = (options.writesLogsToConsole ? [ConsoleSink(report: report)] : []) + options.logSinks
     parts.logs.limits = LogLimits(variables)
     parts.logs.processors = options.logProcessors
 
@@ -178,7 +178,7 @@ extension Telemetry {
   /// trace on. Its loggers write to the console, except on iOS.
   public static let inert = {
     var logs = LogPipeline()
-    if Libo11y.Options().writesLogsToConsole { logs.sinks = [ConsoleSink()] }
+    if Libo11y.Options().writesLogsToConsole { logs.sinks = [ConsoleSink { _ in }] }
     var parts = Parts(policy: .standard)
     parts.logs = logs
     parts.isDisabled = true

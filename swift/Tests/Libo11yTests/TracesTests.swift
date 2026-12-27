@@ -579,6 +579,83 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     }
   }
 
+  /// Work of one handle that continues the work of another needs the permission of both until it is sent.
+  @Test func aGrantCoversWhatOtherHandlesMadeFromIt() throws {
+    let gate = RecordingGate.closed()
+    let logs = MemoryProcessor<Telemetry.LogRecord>()
+    let closes = Lock(false)
+    let first = try TestTelemetry { $0.gate = gate }.telemetry
+    let test = try TestTelemetry {
+      $0.logs.processors = [logs]
+      $0.logs.replace = { attribute in
+        if closes.withLock({ $0 }) { gate.close() }
+        return attribute
+      }
+    }
+    let second = test.telemetry
+    func given() throws -> Telemetry.SpanContext {
+      gate.open()
+      return try #require(first.withSpan("a") { $0.context })
+    }
+
+    let child = second.startSpan("child", parent: .context(try given()))
+    #expect(child.isRecording)
+    gate.close()
+    #expect(!child.isRecording)
+    child.end()
+    #expect(test.spans.items.isEmpty)
+
+    let linked = second.startSpan("linked", links: [.init(to: try given())])
+    gate.close()
+    linked.end()
+    #expect(try test.span("linked").links.isEmpty)
+
+    // What is stored already goes too.
+    second.startSpan("stored child", parent: .context(try given())).end()
+    second.startSpan("stored link", links: [.init(to: try given())]).end()
+    #expect(test.spans.items.count == 3)
+    gate.close()
+    test.spans.discard()
+    #expect(test.spans.items.map(\.name) == ["linked"])
+
+    try second.withPropagation(.init(spanContext: given())) {
+      second.event("kept", attributes: ["a": 1])
+      closes.withLock { $0 = true }
+      second.event("lost", attributes: ["a": 1])
+    }
+    #expect(logs.items.map(\.message) == ["kept"])
+    second.event("later", attributes: ["host.ip": "1"])
+    #expect(logs.items.last?.message == "later")
+  }
+
+  /// Violations belong to the handle, whatever its work continues.
+  @Test func aForeignParentDoesNotResetTheCounts() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let first = try TestTelemetry { $0.gate = gate }.telemetry
+    let second = try TestTelemetry().telemetry
+    for parent in [nil, first.startSpan("a").context, nil] {
+      second.startSpan("b", parent: parent.map { .context($0) } ?? .none, attributes: ["host.ip": "1"]).end()
+    }
+    #expect(second.violations.totals.values.reduce(0, +) == 3)
+  }
+
+  @Test func thePublicPropagatorsWriteNothingThatHasEnded() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let telemetry = try TestTelemetry { $0.gate = gate }.telemetry
+    let kept = telemetry.withBaggage(.init(header: "a=1")) { telemetry.withSpan("a") { _ in telemetry.propagation } }
+    var names: [String] = []
+    let propagators: [any Telemetry.Propagator] = [
+      Telemetry.TraceContextPropagator(), Telemetry.BaggagePropagator(),
+    ]
+    for propagator in propagators { propagator.inject(kept) { name, _ in names.append(name) } }
+    #expect(names == ["traceparent", "baggage"])
+    gate.close()
+    for propagator in propagators { propagator.inject(kept) { name, _ in names.append(name) } }
+    #expect(names.count == 2)
+  }
+
   private struct Described: Error, CustomStringConvertible {
     let reads: Lock<Int>
     var description: String {

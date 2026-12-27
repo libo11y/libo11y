@@ -16,37 +16,54 @@ struct LogPipeline: Sendable {
   static let reservedKeys = ["trace_id", "span_id"]
 
   /// Runs the replacer on every value that is not a map. The reserved keys are removed before it, so it cannot
-  /// save one under another name, and after it, so it cannot make one.
-  func prepare(_ attributes: [String: AttributeValue], isEvent: Bool) -> [String: AttributeValue] {
+  /// save one under another name, and after it, so it cannot make one. Returns also how many attributes were
+  /// left out whole because they are too large for it.
+  func prepare(
+    _ attributes: [String: AttributeValue], isEvent: Bool
+  ) -> (attributes: [String: AttributeValue], oversized: Int) {
     let reserved = Self.reservedKeys + (isEvent ? [Spec.eventNameKey, ""] : [""])
     var prepared = attributes
     for key in reserved { prepared[key] = nil }
-    guard let replace else { return prepared }
+    guard let replace else { return (prepared, 0) }
     var replaced: [String: AttributeValue] = [:]
+    var oversized = 0
     for key in prepared.keysInByteOrder() {
       // Each attribute has its own bound, so a very large one takes no other with it.
-      var room = 2048
-      let one = Self.replaceMembers([key: prepared[key] ?? ""], path: [], replace, &room)
+      var walk = ReplacerWalk(replace: replace)
+      let one = walk.members([key: prepared[key] ?? ""], path: [])
+      if one.isEmpty, walk.isCut { oversized += 1 }
       replaced.merge(one) { _, new in new }
     }
     for key in reserved { replaced[key] = nil }
-    return replaced
+    return (replaced, oversized)
   }
+}
 
-  private static func replaceMembers(
-    _ members: [String: AttributeValue], path: [String],
-    _ replace: (Telemetry.LogAttribute) -> Telemetry.LogAttribute?, _ room: inout Int
-  ) -> [String: AttributeValue] {
+/// Runs the replacer on one attribute.
+private struct ReplacerWalk {
+  let replace: (Telemetry.LogAttribute) -> Telemetry.LogAttribute?
+  var room = 2048
+  /// Whether a part was left out because of its depth or of the room.
+  var isCut = false
+
+  mutating func members(_ members: [String: AttributeValue], path: [String]) -> [String: AttributeValue] {
     var replaced: [String: AttributeValue] = [:]
     // In key order, so the same record always gives the same result when two keys become one.
-    for key in members.keysInByteOrder(first: max(room, 0)) {
+    for key in members.keysInByteOrder(first: max(room, 0) + 1) {
       // Dropping what is left keeps a value from passing without the replacer.
       room -= 1
-      guard room >= 0, let value = members[key] else { return replaced }
+      guard room >= 0, let value = members[key] else {
+        isCut = true
+        return replaced
+      }
       if case .map(let inner) = value {
-        guard path.count < 16, !key.isEmpty else { continue }
+        guard !key.isEmpty else { continue }
+        guard path.count < 16 else {
+          isCut = true
+          continue
+        }
         // A map that loses all it had goes too, as in the policy.
-        let kept = replaceMembers(inner, path: path + [key], replace, &room)
+        let kept = self.members(inner, path: path + [key])
         if !kept.isEmpty || inner.isEmpty { replaced[key] = .map(kept) }
       } else if let result = replace(.init(key: key, value: value, path: path)), !result.key.isEmpty {
         replaced[result.key] = result.value
@@ -136,13 +153,15 @@ extension Telemetry {
     exportsRejected: Bool = true
   ) throws {
     guard let permission, !permission.token.isRetired else { return }
-    let token = permission.token
+    let spanContext = permission.context?.spanContext
+    let token = spanContext?.provenance.joined(to: permission.token) ?? permission.token
+    let prepared = logs.prepare(attributes, isEvent: eventName != nil)
     var record = LogRecord(
       nanoseconds: Clock.now(), level: level, message: message, eventName: eventName,
-      spanContext: permission.context?.spanContext,
-      attributes: logs.prepare(attributes, isEvent: eventName != nil), logger: logger, source: source)
+      spanContext: spanContext, attributes: prepared.attributes, logger: logger,
+      source: source, token: token)
     let found = policy.applyToLog(&record.attributes)
-    record.droppedAttributeCount = found.oversized
+    record.droppedAttributeCount = prepared.oversized + found.oversized
     violations.add(found, on: .logs, token)
 
     var failure: (any Error)?

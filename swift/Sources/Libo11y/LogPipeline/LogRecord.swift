@@ -17,6 +17,8 @@ extension Telemetry {
     /// The label of the logger.
     public let logger: String?
     let source: Source?
+    /// The permission to write it, for a sink that does so later.
+    var token: RecordingToken?
     var droppedAttributeCount = 0
 
     public var time: Date { Date(timeIntervalSince1970: Double(nanoseconds) / 1e9) }

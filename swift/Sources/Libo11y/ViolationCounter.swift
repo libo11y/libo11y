@@ -23,6 +23,7 @@ final class ViolationCounter: Sendable {
     guard !violations.isEmpty else { return }
     state.withLock { state in
       guard !token.isRetired else { return }
+      let token = token.handleToken
       if state.token !== token { (state.ofWork, state.token) = ([:], token) }
       for (rule, count) in violations.byRule { state.ofWork[Key(signal: signal, rule: rule), default: 0] += count }
     }

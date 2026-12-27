@@ -64,7 +64,7 @@ extension AttributeValue {
   /// The value of swift-log's metadata. A number or a `Bool` in `.stringConvertible` keeps its type.
   ///
   /// The work is bounded. What is past either bound here is also past the bounds of the policy, which drops
-  /// it.
+  /// it, and past those of a PII token, which is the same as for an attribute.
   init(metadata: Logger.MetadataValue) {
     var room = 1 << 16
     self = Self.convert(metadata, depth: 0, &room)
@@ -84,14 +84,13 @@ extension AttributeValue {
       }
     case .array(let elements):
       var converted: [AttributeValue] = []
-      if depth < 16 {
+      if depth <= 16 {
         for element in elements where room > 0 { converted.append(convert(element, depth: depth + 1, &room)) }
       }
-      // An empty map at this depth is what the policy drops, and an empty array it would keep.
-      return depth < 16 ? .array(converted) : .map([:])
+      return .array(converted)
     case .dictionary(let members):
       var converted: [String: AttributeValue] = [:]
-      if depth < 16 {
+      if depth <= 16 {
         for key in members.keysInByteOrder(first: Swift.max(room, 1)) where room > 0 {
           if let member = members[key] { converted[key] = convert(member, depth: depth + 1, &room) }
         }

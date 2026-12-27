@@ -172,6 +172,31 @@ private struct TestLogs {
     #expect(calls.withLock { $0 } == 2_047)
   }
 
+  /// An array at the last level has the same token through a logger and as an attribute.
+  @Test func aDeepValueHasOneToken() throws {
+    let mode = PIIMode.hash(key: PIIHashKey([UInt8](repeating: 7, count: 32)))
+    let policy = try SensitivityPolicy(mode: mode)
+    let test = try TestLogs { $0.policy = policy }
+    for depth in [15, 16, 17, 18] {
+      var metadata = Logger.MetadataValue.array([])
+      var value = AttributeValue.array([])
+      for _ in 0..<depth { (metadata, value) = (.array([metadata]), [value]) }
+      test.telemetry.logger(label: "x").info("m", metadata: ["host.ip": metadata])
+      let token = try test.last().attributes["host.ip"]
+      test.telemetry.event("e", attributes: ["host.ip": value])
+      #expect(try token != nil && test.last().attributes["host.ip"] == token)
+    }
+  }
+
+  @Test func countsWhatIsTooLargeForTheReplacer() throws {
+    let test = try TestLogs { $0.logs.replace = { $0.key == "drop" ? nil : $0 } }
+    var deep: AttributeValue = 1
+    for _ in 0..<17 { deep = ["k": deep] }
+    test.telemetry.event("e", attributes: ["deep": deep, "drop": 1, "m": ["drop": 1], "a": 1])
+    let record = try #require(test.exported.items.last)
+    #expect(record.attributes == ["a": 1] && record.droppedAttributeCount == 1)
+  }
+
   @Test func theReplacerLeavesNoEmptyMap() throws {
     let test = try TestLogs { $0.logs.replace = { $0.key == "drop" ? nil : $0 } }
     var deep: AttributeValue = 1
@@ -476,17 +501,103 @@ private struct TestLogs {
   }
 
   /// Two writers of one pipe, as when standard output and standard error go to the same place.
-  @Test func anotherWriterOfTheSamePipeHoldsNoThread() throws {
+  @Test func twoWritersOfOnePipeHoldNoThreadAndMixNoLine() throws {
     let ends = try pipe()
+    let copy = dup(ends.write)
+    let first = LineWriter(ends.write)
+    let writers = [first, LineWriter(copy, besides: first)]
     let start = Clock.monotonic()
-    let writers = [LineWriter(ends.write), LineWriter(ends.write)]
     DispatchQueue.concurrentPerform(iterations: 8) { index in
-      #expect(throws: Never.self) { try writers[index % 2].write([UInt8](repeating: 1, count: 200_000)) }
+      let letter = UInt8(ascii: "a") + UInt8(index)
+      let line = [UInt8](repeating: letter, count: 200_000) + [UInt8(ascii: "\n")]
+      #expect(throws: Never.self) { try writers[index % 2].write(line) }
     }
     #expect(Clock.monotonic() - start < 2_000_000_000)
-    _ = try receive(8 * 200_000, from: ends.read)
+    let lines = try receive(8 * 200_001, from: ends.read).split(separator: UInt8(ascii: "\n"))
+    #expect(lines.count == 8 && lines.allSatisfy { $0.count == 200_000 && Set($0).count == 1 })
     for writer in writers { writer.queue.sync {} }
+    for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
+  }
+
+  /// After a pause the reader comes back slowly. Only the first caller waits, whatever is still ahead.
+  @Test func aSlowReaderHoldsAThreadOnce() throws {
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    let line = [UInt8](repeating: UInt8(ascii: "x"), count: 9_999) + [UInt8(ascii: "\n")]
+    try writer.write([UInt8](repeating: 1, count: 200_000))
+    for _ in 0..<50 { try writer.write(line) }
+    var slowCalls = 0
+    for _ in 0..<30 {
+      // This makes room for a line or two, with many still waiting.
+      _ = try receive(12_000, from: ends.read)
+      usleep(2_000)
+      let start = Clock.monotonic()
+      try writer.write([1])
+      if Clock.monotonic() - start >= 90_000_000 { slowCalls += 1 }
+    }
+    #expect(slowCalls == 0)
+    _ = try receive(200_000 + 50 * 10_000 + 30 - 30 * 12_000, from: ends.read)
+    writer.queue.sync {}
     close(ends.read)
+    close(ends.write)
+  }
+
+  /// The limit is for lines that nobody waits for.
+  @Test func longLinesAtOnceAllArriveWhenSomebodyReads() throws {
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    writer.queue.suspend()
+    let (sent, failures) = (DispatchGroup(), Lock(0))
+    for _ in 0..<4 {
+      DispatchQueue.global().async(group: sent) {
+        do { try writer.write([UInt8](repeating: 1, count: 600_000)) } catch { failures.withLock { $0 += 1 } }
+      }
+    }
+    usleep(20_000)
+    writer.queue.resume()
+    _ = try receive(4 * 600_000, from: ends.read)
+    sent.wait()
+    #expect(failures.withLock { $0 } == 0)
+    writer.queue.sync {}
+    close(ends.read)
+    close(ends.write)
+  }
+
+  @Test func aLineThatWaitsEndsWithItsGrant() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    writer.queue.suspend()
+    try writer.write(Array("old\n".utf8), gate.token)
+    gate.close()
+    gate.open()
+    try writer.write(Array("new\n".utf8), gate.token)
+    writer.queue.resume()
+    #expect(try receive(4, from: ends.read) == Array("new\n".utf8))
+    writer.queue.sync {}
+    close(ends.read)
+    close(ends.write)
+  }
+
+  /// Nobody waits for the line any more, so its loss goes to the error handler, once.
+  @Test func reportsALineThatIsLostLater() throws {
+    let handler = signal(SIGPIPE, SIG_DFL)
+    defer { signal(SIGPIPE, handler) }
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    let errors = Lock<[Int32?]>([])
+    let isReported = DispatchSemaphore(value: 0)
+    let report: @Sendable (any Error) -> Void = { error in
+      errors.withLock { $0.append((error as? LineWriter.Failure)?.code) }
+      isReported.signal()
+    }
+    for _ in 0..<2 { try writer.write([UInt8](repeating: 1, count: 200_000), reportLate: report) }
+    close(ends.read)
+    for _ in 0..<2 { #expect(isReported.wait(timeout: .now() + 10) == .success) }
+    #expect(throws: LineWriter.Failure.self) { try writer.write([1], reportLate: report) }
+    writer.queue.sync {}
+    #expect(errors.withLock { $0 } == [EPIPE, EPIPE])
     close(ends.write)
   }
 }

@@ -34,7 +34,7 @@ extension Telemetry {
     public var fields: [String] { ["traceparent", "tracestate"] }
 
     public func inject(_ propagation: Propagation, set: (String, String) -> Void) {
-      guard let context = propagation.spanContext else { return }
+      guard let context = propagation.spanContext, !context.provenance.isRetired else { return }
       if !context.traceState.isEmpty { set("tracestate", context.traceState.description) }
       set("traceparent", Self.traceparent(of: context))
     }
@@ -79,7 +79,9 @@ extension Telemetry {
     public var fields: [String] { ["baggage"] }
 
     public func inject(_ propagation: Propagation, set: (String, String) -> Void) {
-      if !propagation.baggage.isEmpty { set("baggage", propagation.baggage.description) }
+      if !propagation.baggage.isEmpty, !propagation.baggage.provenance.isRetired {
+        set("baggage", propagation.baggage.description)
+      }
     }
 
     public func extract(_ get: (String) -> [String], into propagation: inout Propagation) {
