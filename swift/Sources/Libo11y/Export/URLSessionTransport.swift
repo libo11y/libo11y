@@ -14,6 +14,10 @@
       configuration.urlCredentialStorage = nil
       configuration.urlCache = nil
       configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+      // The deadline of the request counts. The usual minute without an answer could come before it.
+      configuration.timeoutIntervalForRequest = 604_800
+      // The session would name the languages of the person.
+      configuration.httpAdditionalHeaders = ["Accept-Language": "*"]
       delegate = Delegate(anchors, configuration)
     }
 

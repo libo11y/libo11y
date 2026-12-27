@@ -11,4 +11,7 @@ int libo11y_signal_pipe(void);
 /// Sends `signal` to the pipe from now on, and writes to `before` what it did until then.
 bool libo11y_signal_catch(int signal, struct sigaction *before);
 
+/// Lets `signal` do again what is in `before`, unless the host has given it another handler since.
+void libo11y_signal_release(int signal, const struct sigaction *before);
+
 #endif

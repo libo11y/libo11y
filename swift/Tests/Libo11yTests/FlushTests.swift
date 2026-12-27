@@ -261,6 +261,19 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       #expect(action(SIGUSR2) && action(SIGUSR1), "both do what they did before")
     }
 
+    /// The host can take a signal over while somebody waits for it.
+    @Test func leavesAHandlerOfTheHostAlone() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      let telemetry = try make(server)
+      let task = Task { await telemetry.shutdownOnSignals([SIGUSR2]) }
+      try await eventually { !action(SIGUSR2) }
+      signal(SIGUSR2, SIG_IGN)
+      task.cancel()
+      #expect(await task.value.isComplete && !action(SIGUSR2))
+      signal(SIGUSR2, SIG_DFL)
+    }
+
     /// The signal ends the process if it does what it did before too early, which happens only now and then.
     @Test func aSignalIsTakenBeforeItIsGivenBack() async throws {
       let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }

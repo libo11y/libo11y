@@ -50,3 +50,10 @@ bool libo11y_signal_catch(int signal, struct sigaction *before) {
   sigemptyset(&action.sa_mask);
   return sigaction(signal, &action, before) == 0;
 }
+
+void libo11y_signal_release(int signal, const struct sigaction *before) {
+  struct sigaction now;
+  if (sigaction(signal, NULL, &now) == 0 && now.sa_handler == notify) {
+    sigaction(signal, before, NULL);
+  }
+}

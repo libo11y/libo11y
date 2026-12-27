@@ -74,6 +74,7 @@ let canExport = TransportProblem.start() == nil
     let sent = try #require(server.requests.first)
     #expect(sent.head.hasPrefix("POST /v1/x?k=a%20b HTTP/1.1\r\n") && sent.body == body)
     for (name, value) in headers.map({ ($0.name, $0.value) }) { #expect(sent.header(name) == value, "\(name)") }
+    #expect(["*", nil].contains(sent.header("Accept-Language")))
     #expect(sent.header("Expect") == nil && sent.header("Transfer-Encoding") == nil && sent.header("Cookie") == nil)
 
     // The connection is used again, also for an empty body.

@@ -12,8 +12,8 @@
     /// await telemetry.shutdownOnSignals()
     /// ```
     ///
-    /// The signals do what they did before from the first one on, so a second one ends a program that has no
-    /// handler of its own at once.
+    /// From the first signal on, all of them do again what they did before. So a second one ends a program that has
+    /// no handler of its own at once.
     @discardableResult
     public func shutdownOnSignals(
       _ signals: [Int32] = [SIGINT, SIGTERM], timeout: Duration = .seconds(5)
@@ -114,7 +114,7 @@
       caught.withLock { caught in
         caught[signal]?.waits.removeAll { $0 === wait }
         guard var found = caught[signal], found.waits.isEmpty else { return }
-        sigaction(signal, &found.before, nil)
+        libo11y_signal_release(signal, &found.before)
         caught[signal] = nil
       }
     }
