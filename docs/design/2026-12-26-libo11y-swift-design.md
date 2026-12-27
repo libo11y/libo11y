@@ -92,7 +92,7 @@ libo11y still uses libcurl on Linux, for these reasons:
 
 | Hazard | Measured | Rule |
 |---|---|---|
-| The process exits while the thread is sending over TLS | 114 and 124 of 200 processes crashed | An `atexit` handler stops and joins the thread. 0 of 200 crashed |
+| The process exits while the thread is sending over TLS | 114 and 124 of 200 processes crashed | An `atexit` handler stops and joins the thread. 0 of 200 crashed on each |
 | A cancelled transfer is waiting for a DNS server that does not answer | The thread stopped for 9.7 seconds | `CURLOPT_QUICK_EXIT` makes it immediate, from libcurl 7.87 |
 | The server closes the connection during a large upload | SIGPIPE killed the process on 7.81 | The thread blocks SIGPIPE |
 | libo11y stops reading a reply that is too long | libcurl reports a write error for a 200 | The HTTP status decides, not libcurl's error |
@@ -243,7 +243,7 @@ On Linux:
 
 - `curl_global_init` runs when the binary is loaded, before the host starts a thread. libo11y never calls `curl_global_cleanup`, because the host may share libcurl. Setup throws a typed error if libcurl has no TLS or a resolver that blocks.
 - Each handle has one transfer thread that owns every libcurl object, or one for each signal where libcurl is older than 7.87. Other threads only add to its queue and wake it. A request's memory stays alive until the thread has removed the transfer. The thread blocks SIGPIPE.
-- `shutdown` stops and joins the thread by its deadline. An `atexit` handler, registered after libcurl's own setup, stops and joins the threads of handles that were not shut down, and waits 2 seconds at most.
+- `shutdown` stops and joins the thread by its deadline. An `atexit` handler, registered after libcurl's own setup, stops and joins the threads of handles that were not shut down, and waits 2 seconds at most. Both use `pthread_join`, because OpenSSL frees memory while the thread ends, after its loop has finished.
 - libo11y sets `CURLOPT_QUICK_EXIT` where libcurl has it. On older versions a DNS server that does not answer can hold one signal's thread for about 10 seconds after a cancellation. Callers still return by their deadline, and the other signals carry on.
 - The proxy comes from the handle's own environment. A hermetic handle has none, and a handle with explicit values uses only those. The same goes for the CA file and directory.
 - A process that forks without calling `exec` cannot use its handle in the child. The README says so.
