@@ -35,44 +35,9 @@ package func goFloat(_ value: Double) -> String {
   return sign + digits.prefix(point) + "." + digits.dropFirst(point)
 }
 
-/// One character at the start of some bytes. A byte that starts no valid character is one on its own,
-/// with no `scalar`.
-struct GoRune {
-  let scalar: UInt32?
-  let width: Int
-
-  init(_ bytes: ArraySlice<UInt8>) {
-    let start = bytes.startIndex
-    let first = bytes[start]
-    let (count, second): (Int, ClosedRange<UInt8>)
-    switch first {
-    case 0..<0x80:
-      (scalar, width) = (UInt32(first), 1)
-      return
-    case 0xC2...0xDF: (count, second) = (2, 0x80...0xBF)
-    case 0xE0: (count, second) = (3, 0xA0...0xBF)
-    case 0xED: (count, second) = (3, 0x80...0x9F)
-    case 0xE1...0xEF: (count, second) = (3, 0x80...0xBF)
-    case 0xF0: (count, second) = (4, 0x90...0xBF)
-    case 0xF1...0xF3: (count, second) = (4, 0x80...0xBF)
-    case 0xF4: (count, second) = (4, 0x80...0x8F)
-    default: (count, second) = (0, 0...0)
-    }
-    guard count > 0, bytes.count >= count, second.contains(bytes[start + 1]),
-      bytes[(start + 2)..<(start + count)].allSatisfy({ (0x80...0xBF).contains($0) })
-    else {
-      (scalar, width) = (nil, 1)
-      return
-    }
-    scalar = bytes[(start + 1)..<(start + count)].reduce(UInt32(first) & (0x7F >> UInt32(count))) {
-      $0 << 6 | UInt32($1) & 0x3F
-    }
-    width = count
-  }
-}
-
 /// Whether Go's `unicode.IsPrint` accepts `scalar`.
 func isGoPrint(_ scalar: UInt32) -> Bool {
+  if (0x20..<0x7F).contains(scalar) { return true }
   // The number of bounds at or below the character. It is odd inside a range, and at a range's last
   // character it is even.
   var (low, high) = (0, goPrintRanges.count)
@@ -83,58 +48,40 @@ func isGoPrint(_ scalar: UInt32) -> Bool {
   return low % 2 == 1 || low > 0 && goPrintRanges[low - 1] == scalar
 }
 
-/// `bytes` as Go's `%q` quotes a string.
-package func goQuote(_ bytes: some Sequence<UInt8>) -> String {
+/// `text`, which is valid UTF-8, as Go's `%q` quotes a string.
+package func goQuote(_ text: some Collection<UInt8>) -> String {
   func hex(_ value: UInt32, _ digits: Int) -> String {
     let text = String(value, radix: 16)
     return String(repeating: "0", count: digits - text.count) + text
   }
-  var rest = Array(bytes)[...]
-  var out = "\""
-  while let first = rest.first {
-    let rune = GoRune(rest)
-    defer { rest = rest.dropFirst(rune.width) }
-    guard let scalar = rune.scalar else {
-      out += "\\x" + hex(UInt32(first), 2)
-      continue
-    }
-    switch scalar {
-    case 0x22: out += "\\\""
-    case 0x5C: out += "\\\\"
-    case 0x07: out += "\\a"
-    case 0x08: out += "\\b"
-    case 0x0C: out += "\\f"
-    case 0x0A: out += "\\n"
-    case 0x0D: out += "\\r"
-    case 0x09: out += "\\t"
-    case 0x0B: out += "\\v"
-    case _ where isGoPrint(scalar): out += String(decoding: rest.prefix(rune.width), as: UTF8.self)
-    case 0..<0x20, 0x7F: out += "\\x" + hex(scalar, 2)
-    case 0..<0x10000: out += "\\u" + hex(scalar, 4)
-    default: out += "\\U" + hex(scalar, 8)
+  var out = String.UnicodeScalarView()
+  out.append("\"")
+  for scalar in String(decoding: text, as: UTF8.self).unicodeScalars {
+    switch scalar.value {
+    case 0x22, 0x5C: out += ["\\", scalar]
+    case 0x07: out += "\\a".unicodeScalars
+    case 0x08: out += "\\b".unicodeScalars
+    case 0x0C: out += "\\f".unicodeScalars
+    case 0x0A: out += "\\n".unicodeScalars
+    case 0x0D: out += "\\r".unicodeScalars
+    case 0x09: out += "\\t".unicodeScalars
+    case 0x0B: out += "\\v".unicodeScalars
+    case let value where isGoPrint(value): out.append(scalar)
+    case let value where value < 0x20 || value == 0x7F: out += ("\\x" + hex(value, 2)).unicodeScalars
+    case let value where value < 0x10000: out += ("\\u" + hex(value, 4)).unicodeScalars
+    case let value: out += ("\\U" + hex(value, 8)).unicodeScalars
     }
   }
-  return out + "\""
+  out.append("\"")
+  return String(out)
 }
 
-/// `bytes` without the white space at each end, as Go's `strings.TrimSpace` returns them.
-func goTrimSpace(_ bytes: [UInt8]) -> ArraySlice<UInt8> {
-  func isSpace(_ rune: GoRune) -> Bool {
-    switch rune.scalar ?? 0 {
-    case 0x09...0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000: true
-    default: false
-    }
-  }
-  var (start, end) = (0, 0)
-  var index = 0
-  while index < bytes.count {
-    let rune = GoRune(bytes[index...])
-    index += rune.width
-    if !isSpace(rune) {
-      end = index
-    } else if end == 0 {
-      start = index
-    }
-  }
-  return end == 0 ? [] : bytes[start..<end]
+/// `text`, which is valid UTF-8, without the white space at each end, as Go's `strings.TrimSpace`
+/// returns it.
+func goTrimSpace(_ text: [UInt8]) -> [UInt8] {
+  let scalars = String(decoding: text, as: UTF8.self).unicodeScalars
+  guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
+    let end = scalars.lastIndex(where: { !$0.properties.isWhitespace })
+  else { return [] }
+  return Array(String(scalars[start...end]).utf8)
 }

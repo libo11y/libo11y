@@ -11,6 +11,10 @@ struct YAMLError: Error {
   let line: Int?
 }
 
+/// How many bytes aliases and tag prefixes may add to the text of a file. Without a limit, a small file
+/// that repeats one long text could fill the memory of a phone.
+let maximumExpansion = 1 << 20
+
 /// Returns YAML input as UTF-8 without a byte order mark, and refuses the characters yaml.v3 refuses.
 ///
 /// yaml.v3 reads its input in pieces, so it can miss a bad character after the point where it stopped.

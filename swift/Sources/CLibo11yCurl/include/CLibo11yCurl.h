@@ -20,9 +20,8 @@ typedef enum {
 /// constructor: a host that links libo11y may start libcurl itself, with its own allocator, and
 /// must not find it started already.
 ///
-/// A libcurl without CURL_VERSION_THREADSAFE, such as those of Ubuntu 22.04 and RHEL 9, may start only
-/// while the process has one thread. Later than that this returns LIBO11Y_CURL_TOO_LATE and leaves
-/// libcurl alone. An application there makes this call first in main.
+/// A libcurl before 7.86, such as those of Ubuntu 22.04 and RHEL 9, may start only while the process has
+/// one thread. Later than that this returns LIBO11Y_CURL_TOO_LATE and makes no call into libcurl. An application there makes this call first in main.
 libo11y_curl_state_t libo11y_curl_start(void);
 
 #endif

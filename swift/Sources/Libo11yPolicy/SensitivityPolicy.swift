@@ -2,9 +2,15 @@ import Libo11ySpec
 
 /// What libo11y does with attributes the specification or an application registry classifies as `pii`.
 ///
-/// Attributes are judged by their key. libo11y does not look inside log messages, span names or values
-/// under keys that nothing classifies. Metrics drop personal data in every mode but ``allow``, because a
+/// Attributes are judged by their key. Metrics drop personal data in every mode but ``allow``, because a
 /// token for each value would make a time series for each value.
+///
+/// These are not judged, so keep personal data out of them:
+/// - values under keys that neither the specification nor an ``AppRegistry`` classifies
+/// - log messages, span names, span status descriptions and event names
+/// - the members of a map on a span or a metric, where only the map's own key counts
+/// - attributes of an instrumentation scope, baggage, and what a span processor reads when a span starts
+@nonexhaustive
 public enum PIIMode: Sendable {
   /// Removes the attribute.
   case drop
@@ -90,7 +96,7 @@ package struct SensitivityPolicy: Sendable {
   /// Applies the policy to the attributes of a log record. The members of a map are judged too, each by
   /// the path to it, such as `host.ip` for `ip` in `host`.
   ///
-  /// The work is bounded. A map or an array 16 levels down is dropped, and so is what is left of an
+  /// The result is bounded. A map or an array 16 levels down is dropped, and so is what is left of an
   /// attribute after 2048 nodes.
   package func applyToLog(_ attributes: inout [String: AttributeValue]) -> Violations {
     var violations = Violations()
@@ -159,20 +165,22 @@ package struct SensitivityPolicy: Sendable {
     guard depth < 16, spend() else { return .drop }
 
     if case .map(let members) = value {
-      var kept = members
+      var kept: [String: AttributeValue] = [:]
       var changed = false
-      let names = members.keysInByteOrder()
-      for (index, name) in names.enumerated() {
+      for name in members.keysInByteOrder(first: budget + 1) {
         guard spend() else {
-          for rest in names[index...] { kept[rest] = nil }
           changed = true
           break
         }
         guard let member = members[name] else { continue }
-        let verdict = walk(key + "." + name, member, depth: depth + 1, &budget, &violations)
-        if case .keep = verdict { continue }
-        changed = true
-        Self.store(verdict, at: name, in: &kept)
+        // Under an empty key, a member is judged by its own name.
+        switch walk(key.isEmpty ? name : key + "." + name, member, depth: depth + 1, &budget, &violations) {
+        case .keep: kept[name] = member
+        case .replace(let replacement):
+          kept[name] = replacement
+          changed = true
+        case .drop: changed = true
+        }
       }
       return !changed ? .keep : kept.isEmpty ? .drop : .replace(.map(kept))
     }

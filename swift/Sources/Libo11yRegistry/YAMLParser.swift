@@ -58,6 +58,7 @@ struct YAMLParser {
   /// The states to return to once the current node is read.
   private var states: [State] = []
   private var tagPrefixes: [[UInt8]: [UInt8]] = [:]
+  private var prefixRoom = maximumExpansion
 
   /// `source` is what `decodeYAMLText` returned.
   init(_ source: [UInt8]) {
@@ -223,10 +224,12 @@ struct YAMLParser {
     }
     var tag = tagToken?.suffix ?? []
     if let tagToken, !tagToken.text.isEmpty {
-      tag = (tagPrefixes[tagToken.text] ?? []) + tag
-      if tagPrefixes[tagToken.text] == nil || tag.isEmpty {
+      guard let prefix = tagPrefixes[tagToken.text], !(prefix.isEmpty && tag.isEmpty) else {
         throw failure("found undefined tag handle", at: tagToken)
       }
+      prefixRoom -= prefix.count
+      if prefixRoom < 0 { throw failure("tag prefixes make the document too long", at: tagToken) }
+      tag = prefix + tag
     }
 
     var event = YAMLEvent(kind: .scalar, start: start, anchor: anchor ?? [], tag: tag)

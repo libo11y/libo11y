@@ -69,7 +69,7 @@ let package = Package(
       name: "Libo11yHTTP", dependencies: ["Libo11y"], path: "swift/Sources/Libo11yHTTP",
       swiftSettings: settings),
     .target(
-      name: "Libo11yRegistry", dependencies: ["Libo11yPolicy"], path: "swift/Sources/Libo11yRegistry",
+      name: "Libo11yRegistry", dependencies: ["Libo11ySpec", "Libo11yPolicy"], path: "swift/Sources/Libo11yRegistry",
       swiftSettings: settings),
     .target(
       name: "Libo11yTesting", dependencies: ["Libo11y"], path: "swift/Sources/Libo11yTesting",

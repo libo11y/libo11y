@@ -9,6 +9,8 @@ struct RegistryDecoder {
   private let nodes: [YAMLDocument.Node]
   /// The first problem of each kind that did not stop decoding.
   private var problems: [AppRegistryError.Malformation: YAMLError] = [:]
+  /// How much text may still be read. Aliases can read one long scalar many times.
+  private var textRoom: Int
   private var visits = 0
   private var visitsThroughAliases = 0
   /// The aliases being followed.
@@ -30,8 +32,9 @@ struct RegistryDecoder {
     var attributes: [[UInt8]: RegistryDocument.Attribute]?
   }
 
-  private init(_ nodes: [YAMLDocument.Node]) {
+  private init(_ nodes: [YAMLDocument.Node], textRoom: Int) {
     self.nodes = nodes
+    self.textRoom = textRoom
   }
 
   static func decode(_ raw: [UInt8]) throws(YAMLError) -> RegistryDocument {
@@ -39,7 +42,7 @@ struct RegistryDecoder {
     guard let root = try document.next() else {
       throw YAMLError(kind: .empty, reason: "application registry is empty", line: nil)
     }
-    var decoder = RegistryDecoder(document.nodes)
+    var decoder = RegistryDecoder(document.nodes, textRoom: raw.count + maximumExpansion)
     // yaml.v3 counts the document as a node.
     try decoder.countVisit()
     let registry = try decoder.readRegistry(root)
@@ -57,8 +60,8 @@ struct RegistryDecoder {
 
   // MARK: Problems
 
-  private mutating func note(_ kind: AppRegistryError.Malformation, _ reason: String, _ node: Int) {
-    if problems[kind] == nil { problems[kind] = YAMLError(kind: kind, reason: reason, line: nodes[node].line) }
+  private mutating func note(_ kind: AppRegistryError.Malformation, _ node: Int, _ reason: @autoclosure () -> String) {
+    if problems[kind] == nil { problems[kind] = YAMLError(kind: kind, reason: reason(), line: nodes[node].line) }
   }
 
   private func failure(_ reason: String, _ node: Int) -> YAMLError {
@@ -102,15 +105,15 @@ struct RegistryDecoder {
     var result = Scalar(kind: .string, text: scalar.text)
     if !scalar.isMarkedString {
       guard let (kind, tag) = resolveYAML(tag: scalar.tag, scalar.text) else {
-        // Go's test names a failure by the words of its message, which quotes the text and the tag.
-        let namesDuplicate = [scalar.text, scalar.tag].contains { text($0).contains("already defined") }
-        throw YAMLError(
-          kind: namesDuplicate ? .duplicateKey : .syntax,
-          reason: "cannot decode '\(text(scalar.text))' as a \(text(scalar.tag))", line: scalar.line)
+        throw failure("cannot decode '\(text(scalar.text))' as a \(text(scalar.tag))", node)
       }
       if tag == YAMLTag.binary {
         guard let bytes = decodeBase64(scalar.text) else {
           throw failure("!!binary value contains invalid base64 data", node)
+        }
+        // Go keeps any bytes. A Swift string holds only text, so other bytes would change unnoticed.
+        guard text(bytes).utf8.elementsEqual(bytes) else {
+          throw failure("!!binary value is not UTF-8 text", node)
         }
         result = Scalar(kind: .string, text: bytes)
       } else {
@@ -121,13 +124,9 @@ struct RegistryDecoder {
     return result
   }
 
-  /// Notes that `node` cannot be read as `expected`.
   private mutating func noteWrongType(_ node: Int, _ expected: String) {
-    let tag = text(nodes[node].tag)
-    note(.type, "cannot read \(tag) as \(expected)", node)
-    // Go's test looks for these words in the message, which names the tag.
-    if tag.contains("already defined") { note(.duplicateKey, "cannot read \(tag) as \(expected)", node) }
-    if tag.contains("not found in type") { note(.unknownKey, "cannot read \(tag) as \(expected)", node) }
+    let tag = nodes[node].tag
+    note(.type, node, "cannot read \(text(tag)) as \(expected)")
   }
 
   /// Whether `node` is a mapping that can be read. One that has a key twice is not.
@@ -177,7 +176,10 @@ struct RegistryDecoder {
     defer { close(node) }
     if nodes[target].kind == .scalar {
       let scalar = try resolve(target)
-      return scalar.kind == .null ? nil : scalar.text
+      if scalar.kind == .null { return nil }
+      textRoom -= scalar.text.count
+      if textRoom < 0 { throw failure("aliases make the document too long", node) }
+      return scalar.text
     }
     // yaml.v3 looks for a repeated key before it looks at what the mapping is for.
     if nodes[target].kind != .mapping || isMapping(target, "a string") { noteWrongType(target, "a string") }
@@ -247,16 +249,14 @@ struct RegistryDecoder {
     guard isMapping(target, expected) else { return false }
     var done: Set<String> = []
     try readPairs(of: target, expected) { decoder, pair throws(YAMLError) in
-      // A name with bytes that are not text is no key.
       let field = text(pair.name)
       if done.contains(field) {
         // Two keys can have one name through an alias.
-        decoder.note(.type, "key \(field) is set twice", pair.key)
+        decoder.note(.type, pair.key, "key \(field) is set twice")
       } else if try read(&decoder, field, pair.value) {
         done.insert(field)
       } else {
-        decoder.note(.unknownKey, "key \(goQuote(pair.name)) is not one of \(expected)", pair.key)
-        if field.contains("already defined") { decoder.note(.duplicateKey, "unknown key \(field)", pair.key) }
+        decoder.note(.unknownKey, pair.key, "key \(goQuote(pair.name)) is not one of \(expected)")
       }
     }
     return true

@@ -1,6 +1,6 @@
 import Libo11ySpec
 
-/// An application registry before its rules are checked. The text is bytes, because Swift compares
+/// An application registry before its rules are checked. The text is UTF-8 bytes, because Swift compares
 /// strings by their characters and the rules compare them as Go does.
 package struct RegistryDocument: Equatable {
   package struct Attribute: Equatable {
@@ -37,6 +37,9 @@ package struct RegistryDocument: Equatable {
 
   /// Every rule the registry breaks, with Go's words and in Go's order: first those about the whole
   /// registry, then each attribute's.
+  ///
+  /// The list ends early once its text is longer than a megabyte. A message can repeat a long name, so a
+  /// small file could otherwise fill the memory of a phone.
   func violations() -> [AppRegistryError.Violation] {
     var found: [AppRegistryError.Violation] = []
     func fail(_ rule: String, _ detail: String) {
@@ -56,20 +59,22 @@ package struct RegistryDocument: Equatable {
     }
     if attributes.isEmpty { fail("libo11y_app_attributes_empty", "the registry declares no attributes") }
 
-    for (index, attribute) in attributes.enumerated() {
+    var room = 1 << 20
+    for (index, attribute) in attributes.enumerated() where room > 0 {
       let repeated = index > 0 && attributes[index - 1].name == attribute.name
-      found += violations(of: attribute, repeated: repeated, namespaceText)
+      found += violations(of: attribute, repeated: repeated, namespaceText, &room)
     }
     return found
   }
 
   private func violations(
-    of attribute: Attribute, repeated: Bool, _ namespaceText: String
+    of attribute: Attribute, repeated: Bool, _ namespaceText: String, _ room: inout Int
   ) -> [AppRegistryError.Violation] {
     var found: [AppRegistryError.Violation] = []
     let name = String(decoding: attribute.name, as: UTF8.self)
     func fail(_ rule: String, _ detail: String) {
       found.append(.init(rule: rule, attribute: name, detail: detail))
+      room -= name.utf8.count + detail.utf8.count
     }
     func names<Case: RawRepresentable & CaseIterable>(_ text: [UInt8], _: Case.Type) -> Bool
     where Case.RawValue == String {
@@ -104,8 +109,8 @@ package struct RegistryDocument: Equatable {
     } else if !isEnum, !attribute.values.isEmpty {
       fail("libo11y_app_values_without_enum", "values need cardinality enum")
     }
-    var seen: Set<ArraySlice<UInt8>> = []
-    for value in attribute.values {
+    var seen: Set<[UInt8]> = []
+    for value in attribute.values where room > 0 {
       let trimmed = goTrimSpace(value)
       if trimmed.count != value.count { fail("libo11y_enum_value_whitespace", "value \(goQuote(value))") }
       if !seen.insert(trimmed).inserted { fail("libo11y_enum_duplicate_value", "value \(goQuote(value))") }

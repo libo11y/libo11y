@@ -3,6 +3,7 @@
 /// The names come from the registry that every libo11y implementation is generated from.
 public enum Spec {
   /// How the redaction layer treats an attribute.
+  @nonexhaustive
   public enum Sensitivity: String, CaseIterable, Sendable {
     /// Safe to send anywhere.
     case `public`

@@ -190,7 +190,11 @@ func TestSwiftRejectsNameCollisions(t *testing.T) {
 		{"member is nil on an optional", swiftEnumRegistry("o11y.speed", "            - {id: none, value: \"none\"}\n"), "none"},
 		{"member holds a backtick", swiftEnumRegistry("o11y.speed", "            - {id: \"`foo\", value: \"f\"}\n"), "`foo"},
 		{"value holds a backtick", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"a`b\"}\n"), "a`b"},
+		{"value is not ASCII", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"caf\u00e9\"}\n"), "caf"},
+		{"values repeat", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"x\"}\n            - {id: b, value: \"x\"}\n"), "a and b"},
+		{"attribute constant is a metatype", swiftEnumRegistry("o11y.Type", "            - {id: a, value: \"a\"}\n"), "Type"},
 		{"members collide", swiftEnumRegistry("o11y.speed", "            - {id: a_b, value: \"1\"}\n            - {id: a-b, value: \"2\"}\n"), "aB"},
+		{"attribute constant is the type itself", swiftEnumRegistry("o11y.self", "            - {id: a, value: \"a\"}\n"), "self"},
 		{"attribute constants collide", `
 groups:
   - id: registry.o11y
@@ -230,6 +234,9 @@ func TestSwiftTablesRejectWhatSwiftCannotCarry(t *testing.T) {
 	}{
 		{"repeated span kind", model{spans: []group{span("libo11y.span.a", "job"), span("libo11y.span.b", "job")}}},
 		{"span group without a kind", model{spans: []group{span("libo11y.span.a", "")}}},
+		{"span kind that is not ASCII", model{spans: []group{span("libo11y.span.a", "\u00e9")}}},
+		{"legacy key that is not ASCII", model{legacyKeys: map[string]string{"\u00e9": "a.b"}}},
+		{"classified key that is not ASCII", model{classByName: map[string]string{"\u00e9": "pii"}}},
 		{"unknown sensitivity", model{classByName: map[string]string{"a.b": "private"}}},
 		{"unknown instrument", model{metrics: []group{{MetricName: "o11y.a", Instrument: "summary"}}}},
 	} {

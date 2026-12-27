@@ -7,6 +7,12 @@ import Testing
 private let hashKey = PIIHashKey(0..<32)
 private let registry = AppRegistryFixture.shop
 
+extension PIIMode {
+  fileprivate var isDrop: Bool {
+    if case .drop = self { true } else { false }
+  }
+}
+
 private enum AppRegistryFixture {
   /// `shop.email` is `pii`, `shop.card` is `secret` and `shop.region` is `public`.
   static let shop = Result {
@@ -98,6 +104,24 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
       ])
   }
 
+  /// Under an empty key, a member's path is its own name.
+  @Test func anEmptyKeyHidesNothing() throws {
+    let members: AttributeValue = .map([
+      "http.request.header.authorization": .string("Bearer x"), "host": .map(["ip": .string("10.0.0.1")]),
+      "shop.email": .string("alice@example.com"), "x": .int(1),
+    ])
+    for holder in [members, .array([members]), .map(["": members])] {
+      for (mode, pii) in [(PIIMode.drop, 2), (.hash(key: hashKey), 2), (.allow, 0)] {
+        var log = ["": holder]
+        #expect(try policy(mode).applyToLog(&log) == violations(secret: 1, pii: pii))
+        let text = String(describing: log)
+        #expect(!text.contains("Bearer"))
+        #expect(text.contains("10.0.0.1") == (pii == 0) && text.contains("alice") == (pii == 0))
+        #expect(text.contains("hmac-sha256:a59fc578") == (pii == 2 && !mode.isDrop))
+      }
+    }
+  }
+
   @Test func aClassifiedMapIsJudgedWhole() throws {
     var log: [String: AttributeValue] = ["shop": .map(["email": .map(["a": .string("x"), "b": .int(2)])])]
     #expect(try policy(.hash(key: hashKey)).applyToLog(&log) == violations(pii: 1))
@@ -124,6 +148,30 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     #expect(log["a"] == .map(Dictionary(members.prefix(2047), uniquingKeysWith: { $1 })))
     #expect(log["b"] == before["b"], "each attribute has its own budget")
     #expect(log["text"] == before["text"], "scalars in an array cost nothing")
+  }
+
+  @Test func arraysCountTowardsTheLimits() throws {
+    func deep(_ arrays: Int) -> AttributeValue {
+      (0..<arrays).reduce(.map(["ip": .string("x"), "y": .int(1)])) { value, _ in .array([value]) }
+    }
+    // Fifteen arrays and the map are 16 levels.
+    var log: [String: AttributeValue] = ["a": deep(15), "b": deep(16)]
+    #expect(try policy(.drop).applyToLog(&log).isEmpty)
+    #expect(log == ["a": deep(15)])
+
+    // The array costs one node, and each map three: one as an element, one as a map, one for its member.
+    let address: AttributeValue = .map(["ip": .string("10.0.0.1")])
+    let name: AttributeValue = .map(["name": .string("web")])
+    log = ["host": .array([AttributeValue](repeating: name, count: 682) + [address, name])]
+    #expect(try policy(.drop).applyToLog(&log).isEmpty, "nothing past the budget is looked at")
+    #expect(log == ["host": .array([AttributeValue](repeating: name, count: 682))])
+  }
+
+  @Test func aHugeMapKeepsItsFirstMembers() throws {
+    let members = (0..<50_000).map { (String(format: "k%05d", $0), AttributeValue.int($0)) }
+    var log: [String: AttributeValue] = ["a": .map(Dictionary(members.shuffled(), uniquingKeysWith: { $1 }))]
+    #expect(try policy(.drop).applyToLog(&log).isEmpty)
+    #expect(log == ["a": .map(Dictionary(members.prefix(2047), uniquingKeysWith: { $1 }))])
   }
 
   @Test func refusesAShortKeyAndARepeatedNamespace() throws {
@@ -198,7 +246,8 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     func value(kind: String) throws -> AttributeValue {
       switch self {
       case .bool(let flag): return .bool(flag)
-      case .number(let number): return kind.hasPrefix("float") ? .double(number) : .int(Int(number))
+      case .number(let number):
+        return kind.hasPrefix("float") ? .double(number) : .int(try #require(Int(exactly: number)))
       case .string(let text):
         return kind == "bytes" ? .bytes(Array(try #require(Data(base64Encoded: text)))) : .string(text)
       case .array(let items): return .array(try items.map { try $0.value(kind: kind) })
@@ -215,7 +264,7 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     #expect(key.count == 32)
     #expect(vectors.cases.count > 25)
     for example in vectors.cases {
-      #expect(String(decoding: example.value.canonicalText, as: UTF8.self) == example.canonical, "\(example.name)")
+      #expect(example.value.canonicalText == Array(example.canonical.utf8), "\(example.name)")
       #expect(PIIHashKey(key).token(for: example.value) == example.token, "\(example.name)")
     }
   }
@@ -242,6 +291,14 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     #expect(goFloat(value) == want)
   }
 
+  /// Swift's own order puts the letter with a separate accent beside "e", and not after "z".
+  @Test func ordersKeysByTheirBytes() {
+    let map = AttributeValue.map(["\u{e9}": .int(1), "z": .int(2), "e\u{301}a": .int(3), "f": .int(4)])
+    #expect(
+      String(decoding: map.canonicalText, as: UTF8.self)
+        == "{\"e\u{301}a\":\"3\",\"f\":\"4\",\"z\":\"2\",\"\u{e9}\":\"1\"}")
+  }
+
   @Test func breaksALineSeparatorOnlyWhenItIsOne() {
     let text = AttributeValue.array([.string("\u{2028}\u{2027}\u{A8}\u{20A8}")])
     #expect(String(decoding: text.canonicalText, as: UTF8.self) == "[\"\\u2028\u{2027}\u{A8}\u{20A8}\"]")
@@ -258,19 +315,29 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     #expect(goQuote(text.utf8) == want)
   }
 
-  @Test func quotesBytesThatAreNotText() {
-    #expect(goQuote([0xFF, 0xC3]) == "\"\\xff\\xc3\"")
-    #expect(goQuote([0xED, 0xA0, 0x80]) == "\"\\xed\\xa0\\x80\"")
-    #expect(goQuote([0xF4, 0x90, 0x80, 0x80]) == "\"\\xf4\\x90\\x80\\x80\"")
-  }
-
   @Test func trimsWhiteSpaceAsGoDoes() {
     func trim(_ text: String) -> String { String(decoding: goTrimSpace(Array(text.utf8)), as: UTF8.self) }
     #expect(trim(" studio\t\n") == "studio")
     #expect(trim("\u{3000}\u{2028}a b\u{A0}\u{85}") == "a b")
     #expect(trim("\u{FEFF}y") == "\u{FEFF}y")
     #expect(trim(" \u{2009}").isEmpty)
-    #expect(goTrimSpace([0x20, 0xFF, 0x20]) == [0xFF])
-    #expect(goTrimSpace([0x61, 0xC2]) == [0x61, 0xC2])
+  }
+}
+
+@Suite struct AttributeValueTests {
+  @Test func equalValuesHaveTheSameBytes() {
+    let composed = AttributeValue.string("\u{e9}")
+    let separate = AttributeValue.string("e\u{301}")
+    for (left, right) in [
+      (composed, separate), (.double(0.0), .double(-0.0)), (.array([composed]), .array([separate])),
+      (.map(["a": composed]), .map(["a": separate])), (.map(["\u{e9}": .int(1)]), .map(["e\u{301}": .int(1)])),
+      (.int(1), .double(1)), (.string("1"), .int(1)),
+    ] {
+      #expect(left != right)
+      #expect(left == left && right == right)
+    }
+    #expect(Set((0..<100).map { _ in AttributeValue.double(.nan) }).count == 1)
+    #expect(Set([composed, separate, composed]).count == 2)
+    #expect(AttributeValue.map(["a": .int(1), "b": .bool(true)]) == .map(["b": .bool(true), "a": .int(1)]))
   }
 }

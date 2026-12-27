@@ -15,6 +15,7 @@ import Libo11ySpec
 /// ```
 public struct AppRegistry: Sendable, Hashable {
   /// The type of an attribute's values.
+  @nonexhaustive
   public enum ValueType: String, CaseIterable, Sendable {
     case string, boolean, int, double
     case strings = "string[]"
@@ -24,6 +25,7 @@ public struct AppRegistry: Sendable, Hashable {
   }
 
   /// How many different values an attribute can have.
+  @nonexhaustive
   public enum Cardinality: String, CaseIterable, Sendable {
     /// One of the attribute's declared values.
     case enumerated = "enum"
@@ -95,6 +97,7 @@ public struct AppRegistry: Sendable, Hashable {
 }
 
 /// Why an application registry was refused.
+@nonexhaustive
 public enum AppRegistryError: Error, Sendable, Equatable, CustomStringConvertible {
   /// The file could not be read.
   case unreadable(String)
@@ -104,6 +107,7 @@ public enum AppRegistryError: Error, Sendable, Equatable, CustomStringConvertibl
   case invalid([Violation])
 
   /// What is wrong with a file that is not a registry.
+  @nonexhaustive
   public enum Malformation: String, Sendable {
     /// It has no YAML document.
     case empty

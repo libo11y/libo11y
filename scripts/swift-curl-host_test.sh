@@ -7,7 +7,9 @@
 # A C host starts libcurl with its own allocator, with and without the
 # target linked. Its allocator must be called in both. A second host starts
 # the target with one thread, which must work, and with two, which must work
-# only for a libcurl that says it is thread-safe.
+# only for a libcurl that says it is thread-safe, also when the list of
+# threads cannot be read to its end. libo11y must not call libcurl before it
+# starts it.
 set -euo pipefail
 
 target="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/swift/Sources/CLibo11yCurl"
@@ -45,33 +47,58 @@ clang -Wall -Wextra -Werror -I"$target/include" "$tmp/host.c" "$target/curl.c" -
 cat >"$tmp/start.c" <<'C'
 #include "CLibo11yCurl.h"
 #include <curl/curl.h>
+#include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #ifndef CURL_VERSION_THREADSAFE
 #define CURL_VERSION_THREADSAFE (1 << 30)
 #endif
 
+// The linker sends the target's calls here.
+CURLcode __real_curl_global_init(long flags);
+curl_version_info_data *__real_curl_version_info(CURLversion version);
+struct dirent *__real_readdir(DIR *directory);
+static int started, asked_too_early, fail_after = -1;
+CURLcode __wrap_curl_global_init(long flags) { started++; return __real_curl_global_init(flags); }
+curl_version_info_data *__wrap_curl_version_info(CURLversion version) {
+  asked_too_early |= !started;
+  return __real_curl_version_info(version);
+}
+struct dirent *__wrap_readdir(DIR *directory) {
+  if (fail_after-- == 0) { errno = EIO; return NULL; }
+  return __real_readdir(directory);
+}
+
 static void *wait_for_ever(void *unused) { for (;;) pause(); return unused; }
 
 int main(int argc, char **argv) {
-  (void)argv;
-  int safe = (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_THREADSAFE) != 0;
+  const char *mode = argc > 1 ? argv[1] : "alone";
+  const curl_version_info_data *info = __real_curl_version_info(CURLVERSION_NOW);
+  int safe = (info->features & CURL_VERSION_THREADSAFE) != 0;
   pthread_t thread;
-  if (argc > 1 && pthread_create(&thread, NULL, wait_for_ever, NULL) != 0) return 2;
-  libo11y_curl_state_t want = argc > 1 && !safe ? LIBO11Y_CURL_TOO_LATE : LIBO11Y_CURL_READY;
+  if (strcmp(mode, "alone") != 0 && pthread_create(&thread, NULL, wait_for_ever, NULL) != 0) return 2;
+  // "unreadable" stops the list of threads after ".", ".." and the first thread.
+  if (strcmp(mode, "unreadable") == 0) fail_after = 3;
+  int too_late = strcmp(mode, "alone") != 0 && !safe;
+  libo11y_curl_state_t want = too_late ? LIBO11Y_CURL_TOO_LATE : LIBO11Y_CURL_READY;
   libo11y_curl_state_t got = libo11y_curl_start();
-  if (argc == 1) printf("libcurl %s, thread-safe start: %s\n", curl_version_info(CURLVERSION_NOW)->version, safe ? "yes" : "no");
-  return got == want && libo11y_curl_start() == want ? 0 : 1;
+  if (argc == 1) printf("libcurl %s, thread-safe start: %s\n", info->version, safe ? "yes" : "no");
+  return got == want && libo11y_curl_start() == want && started == !too_late && !asked_too_early ? 0 : 1;
 }
 C
-clang -Wall -Wextra -Werror -I"$target/include" "$tmp/start.c" "$target/curl.c" -lcurl -lpthread -o "$tmp/start"
+clang -Wall -Wextra -Werror -I"$target/include" "$tmp/start.c" "$target/curl.c" -lcurl -lpthread \
+	-Wl,--wrap=curl_global_init,--wrap=curl_version_info,--wrap=readdir -o "$tmp/start"
 "$tmp/start" || {
 	echo "swift-curl-host_test: libcurl does not start in a process with one thread" >&2
 	exit 1
 }
-"$tmp/start" threads || {
-	echo "swift-curl-host_test: the wrong answer in a process with two threads" >&2
-	exit 1
-}
+for mode in threads unreadable; do
+	"$tmp/start" "$mode" || {
+		echo "swift-curl-host_test: the wrong answer in a process with two threads ($mode)" >&2
+		exit 1
+	}
+done
 echo "swift-curl-host_test: ok"

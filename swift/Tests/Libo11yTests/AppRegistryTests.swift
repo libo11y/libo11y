@@ -103,8 +103,7 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     ("schema: a\nnamespaces: [x]\n", "unknown-key"), ("schema: [a]\n", "type"),
     ("schema: a\n---\n", "second-document"), ("schema: a\nschema: b\n---\n\"\\q\"\n", "syntax"),
     ("schema: [a]\nx: 1\nx: 2\n", "duplicate-key"), ("schema: [a]\nx: 1\n", "unknown-key"),
-    // Go's test names a failure by the words of its message, which holds the key.
-    ("x already defined: 1\n", "duplicate-key"), ("schema: !!int already defined\n", "duplicate-key"),
+    ("x already defined: 1\n", "unknown-key"),
     ("schema: !!int client\n", "syntax"), ("a: &a [*a]\n", "unknown-key"), ("schema: &a [*a]\n", "type"),
     ("attributes: &a {x.y: *a}\n", "unknown-key"), ("attributes: {shop.a: &a {<<: *a}}\n", "syntax"),
     ("<<: [x]\n", "syntax"), ("schema: *nope\n", "syntax"), ("schema: !!binary '*'\n", "syntax"),
@@ -140,6 +139,31 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     ] as [(String, String?)])
   func decodesBase64AsGoDoes(_ text: String, _ want: String?) {
     #expect(decodeBase64(Array(text.utf8)) == want.map { Array($0.utf8) })
+  }
+
+  /// Go keeps bytes that are not text. A Swift string would show different ones.
+  @Test func refusesBytesThatAreNotText() {
+    let yaml = header + "attributes: {shop.a: {type: int, sensitivity: public, cardinality: enum, values: ["
+    #expect(outcome(yaml + "!!binary w6k=, e\u{301}]}}") == "ok 1 shop")
+    #expect(outcome(yaml + "!!binary /w==, !!binary /g==]}}") == "parse: syntax")
+  }
+
+  @Test func aSmallFileCannotGrow() {
+    let long = String(repeating: "x", count: 50_000)
+    let attribute = "{type: string, sensitivity: public, cardinality: bounded, brief: "
+    var aliases = header + "attributes:\n  shop.a: \(attribute)&a \(long)}\n"
+    for index in 0..<100 { aliases += "  shop.b\(index): \(attribute)*a}\n" }
+    #expect(outcome(aliases) == "parse: syntax")
+
+    let tags = [String](repeating: "!a!b c", count: 100).joined(separator: ", ")
+    #expect(outcome("%TAG !a! \(long)\n--- [\(tags)]\n") == "parse: syntax")
+
+    // Each message repeats the namespace.
+    let names = (0..<2_000).map { "  a\($0): {}\n" }.joined()
+    let error = #expect(throws: AppRegistryError.self) {
+      try AppRegistry(yaml: "namespace: \(long)\nattributes:\n\(names)")
+    }
+    #expect((1_000_000..<1_300_000).contains(error?.description.utf8.count ?? 0))
   }
 
   /// The names that a merge leaves out are those of its own mapping, not of the values inside it.

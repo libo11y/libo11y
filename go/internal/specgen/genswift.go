@@ -37,6 +37,12 @@ var swiftReservedMembers = map[string]bool{
 	"Any": true, "Self": true, "Type": true, "Protocol": true,
 }
 
+// swiftReservedStatics are the names a static constant cannot have: Swift
+// refuses them, or reads Attr.self as the type.
+var swiftReservedStatics = map[string]bool{
+	"self": true, "init": true, "Any": true, "Self": true, "Type": true, "Protocol": true,
+}
+
 // swiftKeywords are the words Swift accepts as a declared name only in
 // backticks.
 var swiftKeywords = map[string]bool{
@@ -89,6 +95,17 @@ func swiftStrings(names []string) string {
 	return "[" + strings.Join(rustQuoteAll(names), ", ") + "]"
 }
 
+// swiftKey renders the key of a dictionary literal. It refuses a key that is
+// not ASCII, because Swift compares strings by their characters: two
+// spellings of one accented letter are one key to Swift, and a literal that
+// repeats a key stops the program that reads it.
+func swiftKey(key string) (string, error) {
+	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return "", fmt.Errorf("%w: table key %q is empty or not ASCII", errSwiftName, key)
+	}
+	return swiftQuote(key), nil
+}
+
 // swiftHeader writes the generated-file banner. The second line keeps
 // swift-format away from the file.
 func swiftHeader(b *strings.Builder, source string) {
@@ -112,6 +129,16 @@ func checkSwiftName(where, value, name string, seen map[string]string) error {
 	return nil
 }
 
+// checkSwiftValue refuses a value that would break out of the code span of
+// its doc comment, and one that is not ASCII, because Swift compares strings
+// by their characters and could take two values for one.
+func checkSwiftValue(where, value string) error {
+	if strings.ContainsFunc(value, func(r rune) bool { return r == '`' || r > unicode.MaxASCII || !unicode.IsPrint(r) }) {
+		return fmt.Errorf("%w: %s: the value %q holds a backtick or a character that is not printable ASCII", errSwiftName, where, value)
+	}
+	return nil
+}
+
 // writeSwiftEnum writes one closed value set.
 func writeSwiftEnum(b *strings.Builder, typeName, key string, members []enumMember) error {
 	if key == environmentKey {
@@ -121,7 +148,7 @@ func writeSwiftEnum(b *strings.Builder, typeName, key string, members []enumMemb
 	}
 	fmt.Fprintf(b, "  @nonexhaustive\n  public enum %s: String, CaseIterable, Sendable {\n", typeName)
 	fmt.Fprintf(b, "    /// The attribute key these values belong to.\n    public static let key = %s\n", swiftQuote(key))
-	seen := map[string]string{}
+	seen, values := map[string]string{}, map[string]string{}
 	for _, member := range members {
 		name := swiftMemberName(member.ID)
 		if err := checkSwiftName("attribute "+key, member.ID, name, seen); err != nil {
@@ -130,10 +157,13 @@ func writeSwiftEnum(b *strings.Builder, typeName, key string, members []enumMemb
 		if swiftReservedMembers[name] {
 			return fmt.Errorf("%w: attribute %s: member %s: Swift gives %s a meaning of its own", errSwiftName, key, member.ID, name)
 		}
-		// The value goes into a doc comment inside a code span.
-		if strings.Contains(member.Value, "`") || strings.ContainsFunc(member.Value, func(r rune) bool { return !unicode.IsPrint(r) }) {
-			return fmt.Errorf("%w: attribute %s: member %s: the value %q holds a backtick or an unprintable character", errSwiftName, key, member.ID, member.Value)
+		if err := checkSwiftValue("attribute "+key+": member "+member.ID, member.Value); err != nil {
+			return err
 		}
+		if other, dup := values[member.Value]; dup {
+			return fmt.Errorf("%w: attribute %s: members %s and %s have the value %q", errSwiftName, key, other, member.ID, member.Value)
+		}
+		values[member.Value] = member.ID
 		fmt.Fprintf(b, "    /// The value `%s`.\n", member.Value)
 		if brief := strings.TrimSpace(member.Brief); rustDocSafe(brief) {
 			fmt.Fprintf(b, "    ///\n    /// %s\n", brief)
@@ -152,6 +182,12 @@ func writeSwiftNames(b *strings.Builder, namespace, doc, kind string, groups ...
 	for _, value := range slices.Concat(groups...) {
 		name := swiftMemberName(value)
 		if err := checkSwiftName(namespace, value, name, seen); err != nil {
+			return err
+		}
+		if swiftReservedStatics[name] {
+			return fmt.Errorf("%w: %s: %s: Swift gives %s.%s a meaning of its own", errSwiftName, namespace, value, namespace, name)
+		}
+		if err := checkSwiftValue(namespace, value); err != nil {
 			return err
 		}
 		fmt.Fprintf(b, "    /// The `%s` %s.\n    public static let %s = %s\n", value, kind, swiftDeclared(name), swiftQuote(value))
@@ -243,19 +279,20 @@ func writeSwiftTable(b *strings.Builder, doc, name, typ, empty string, entries [
 }
 
 // swiftSpanShapes renders the attributes each span shape requires, keyed by
-// the annotation that names the shape. It refuses a group without a name
-// and a repeated one, because a Swift dictionary literal that repeats a key
-// stops the program that reads it.
+// the annotation that names the shape.
 func swiftSpanShapes(groups []group, annotation string) ([]string, error) {
 	entries := make([]string, len(groups))
 	seen := map[string]bool{}
 	for i, g := range groups {
-		shape := g.Annotations[annotation]
-		if shape == "" || seen[shape] {
-			return nil, fmt.Errorf("%w: group %s: %s %q is empty or repeated", errSwiftName, g.ID, annotation, shape)
+		shape, err := swiftKey(g.Annotations[annotation])
+		if err != nil {
+			return nil, fmt.Errorf("group %s: %s: %w", g.ID, annotation, err)
+		}
+		if seen[shape] {
+			return nil, fmt.Errorf("%w: group %s: %s %s is repeated", errSwiftName, g.ID, annotation, shape)
 		}
 		seen[shape] = true
-		entries[i] = swiftQuote(shape) + ": " + swiftStrings(requiredNames(g))
+		entries[i] = shape + ": " + swiftStrings(requiredNames(g))
 	}
 	return entries, nil
 }
@@ -309,12 +346,20 @@ func genSwiftTables(m *model) (string, error) {
 		if _, err := sensitivityConst(class); err != nil {
 			return "", fmt.Errorf("attribute %s: %w", name, err)
 		}
-		classes = append(classes, swiftQuote(name)+": ."+class)
+		key, err := swiftKey(name)
+		if err != nil {
+			return "", err
+		}
+		classes = append(classes, key+": ."+class)
 	}
 	writeSwiftTable(&b, "Every attribute the specification classifies.", "sensitivity", "[String: Spec.Sensitivity]", "[:]", classes)
 
 	for _, name := range slices.Sorted(maps.Keys(m.legacyKeys)) {
-		legacy = append(legacy, swiftQuote(name)+": "+swiftQuote(m.legacyKeys[name]))
+		key, err := swiftKey(name)
+		if err != nil {
+			return "", err
+		}
+		legacy = append(legacy, key+": "+swiftQuote(m.legacyKeys[name]))
 	}
 	writeSwiftTable(&b, "Each key an early release sent, and the key that replaces it.", "legacyKeys", "[String: String]", "[:]", legacy)
 

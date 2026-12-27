@@ -13,12 +13,16 @@
 #endif
 #include <curl/curl.h>
 #include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
 
-// The headers of libcurl before 7.84 do not have it.
-#ifndef CURL_VERSION_THREADSAFE
-#define CURL_VERSION_THREADSAFE (1 << 30)
+// libcurl has this function from 7.86, and can start beside other threads from 7.84. A weak reference
+// to it tells the two apart without a call into libcurl, which would not be safe yet: before the start
+// even curl_version_info is not thread-safe.
+#pragma weak curl_ws_meta
+#if LIBCURL_VERSION_NUM < 0x075600
+extern void curl_ws_meta(void);
 #endif
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -31,15 +35,23 @@ static bool alone(void) {
     return false;
   }
   int count = 0;
+  errno = 0;
   for (const struct dirent *task = readdir(tasks); task != NULL; task = readdir(tasks)) {
     count += task->d_name[0] != '.';
   }
+  bool complete = errno == 0;
   closedir(tasks);
-  return count == 1;
+  return complete && count == 1;
 }
 
 // Nothing calls curl_global_cleanup, because the host or FoundationNetworking may use the same libcurl.
 static libo11y_curl_state_t start(void) {
+  if (&curl_ws_meta == NULL && !alone()) {
+    return LIBO11Y_CURL_TOO_LATE;
+  }
+  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+    return LIBO11Y_CURL_FAILED;
+  }
   const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
   if ((info->features & CURL_VERSION_ASYNCHDNS) == 0) {
     return LIBO11Y_CURL_BLOCKING_RESOLVER;
@@ -47,10 +59,7 @@ static libo11y_curl_state_t start(void) {
   if ((info->features & CURL_VERSION_SSL) == 0) {
     return LIBO11Y_CURL_NO_TLS;
   }
-  if ((info->features & CURL_VERSION_THREADSAFE) == 0 && !alone()) {
-    return LIBO11Y_CURL_TOO_LATE;
-  }
-  return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? LIBO11Y_CURL_READY : LIBO11Y_CURL_FAILED;
+  return LIBO11Y_CURL_READY;
 }
 
 libo11y_curl_state_t libo11y_curl_start(void) {
