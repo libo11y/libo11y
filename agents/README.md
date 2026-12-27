@@ -20,4 +20,4 @@ In Claude Code, install the plugin from the repository marketplace:
 /plugin install libo11y --marketplace libo11y/libo11y
 ```
 
-Go users who prefer not to use `npx` can install the binary directly with `go install github.com/libo11y/libo11y/go/o11ymcp/cmd/libo11y-mcp@v0.1.0`.
+Go users who prefer not to use `npx` can install the binary directly with `go install github.com/libo11y/libo11y/go/o11ymcp/cmd/libo11y-mcp@v0.3.0`.

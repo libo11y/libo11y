@@ -298,8 +298,8 @@
       "path": "docs/SPEC.md",
       "title": "The libo11y telemetry specification",
       "category": "docs",
-      "sha256": "35cc4fbca0ce2742ff7a73fa5d32f3ffc7027f4d7334a34ffe187ff4847f5ae0",
-      "bytes": 44794
+      "sha256": "cc3165dbbf41b3e1cc706caeac87dfa6256da3b09a01d5bd44e341f083822a66",
+      "bytes": 44910
     },
     {
       "path": "docs/taxonomy/resource.md",
@@ -452,7 +452,7 @@
       "path": "ts/packages/mcp/README.md",
       "title": "`@libo11y/mcp`",
       "category": "readme",
-      "sha256": "0effdc50acd827d6b19b4ccdcf707f7540541a792f288582c552547abc8f2d49",
+      "sha256": "8d6160975e1a065a797893e5453c7cf6ce3ffabe5ead06feefaf21c5871c3309",
       "bytes": 1134
     },
     {
