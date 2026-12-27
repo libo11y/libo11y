@@ -43,6 +43,8 @@ let package = Package(
     .package(url: "https://github.com/open-telemetry/opentelemetry-swift.git", .upToNextMinor(from: "3.0.0")),
     .package(url: "https://github.com/apple/swift-distributed-tracing.git", from: "1.4.0"),
     .package(url: "https://github.com/apple/swift-metrics.git", from: "2.5.0"),
+    // Only the tests use it, to read what the exporters send. An application does not download it.
+    .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.41.0"),
   ],
   targets: [
     // The specification's names and tables, written by go/internal/specgen.
@@ -103,7 +105,10 @@ let package = Package(
       path: "swift/Sources/Libo11ySwiftServer", swiftSettings: settings),
     .testTarget(
       name: "Libo11yTests",
-      dependencies: ["Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec"],
+      dependencies: [
+        "Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec",
+        .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+      ],
       path: "swift/Tests/Libo11yTests", swiftSettings: settings),
     .testTarget(
       name: "Libo11yRUMTests", dependencies: ["Libo11yRUMEngine", "Libo11yRUM", "CLibo11yStart"],

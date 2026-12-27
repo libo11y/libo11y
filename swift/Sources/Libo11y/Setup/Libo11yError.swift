@@ -19,6 +19,22 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
   case unknownPropagator(String)
   /// An `OTEL_*_EXPORTER` variable names something other than `otlp` and `none`.
   case unknownExporter(variable: String, name: String)
+  /// An `OTEL_EXPORTER_OTLP_*PROTOCOL` variable names something other than `http/protobuf`.
+  case unsupportedProtocol(variable: String, name: String)
+  /// An `OTEL_EXPORTER_OTLP_*ENDPOINT` variable has no `http` or `https` URL that libo11y can use. `endpoint` has
+  /// no user information and no query.
+  case invalidEndpoint(variable: String, endpoint: String)
+  /// The file that this variable names cannot be read, or has no certificate or key in PEM form.
+  case invalidCertificate(variable: String, path: String)
+  /// This variable is set, and the other half of the client certificate is not.
+  case incompleteClientCertificate(variable: String)
+  /// This variable names a client certificate, which libo11y can use only on Linux.
+  case unsupportedClientCertificate(variable: String)
+  /// The libcurl of this system must start before the process has a second thread. Call
+  /// ``Libo11y/prepare()`` first in `main`.
+  case startedTooLate
+  /// The exporters cannot run in this process.
+  case exportUnavailable(reason: String)
   /// A log sink did not take the startup summary.
   case startupSummaryRejected(reason: String)
 
@@ -37,6 +53,19 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
     case .unknownPropagator(let name): "o11y: building propagator: \(goQuote(name.utf8)): unknown propagator"
     case .unknownExporter(let variable, let name):
       "o11y: \(variable): unknown exporter \(goQuote(name.utf8)), want otlp or none"
+    case .unsupportedProtocol(let variable, let name):
+      "o11y: \(variable): unsupported protocol \(goQuote(name.utf8)), want http/protobuf"
+    case .invalidEndpoint(let variable, let endpoint):
+      "o11y: \(variable): not an http or https URL: \(goQuote(endpoint.utf8))"
+    case .invalidCertificate(let variable, let path):
+      "o11y: \(variable): no certificate or key in \(goQuote(path.utf8))"
+    case .incompleteClientCertificate(let variable):
+      "o11y: \(variable): a client certificate needs both a certificate and a key"
+    case .unsupportedClientCertificate(let variable):
+      "o11y: \(variable): client certificates are supported only on Linux"
+    case .startedTooLate:
+      "o11y: this libcurl must start before the process has a second thread: call Libo11y.prepare() first in main"
+    case .exportUnavailable(let reason): "o11y: cannot export: \(reason)"
     case .startupSummaryRejected(let reason): "o11y: startup canary rejected by log pipeline: \(reason)"
     }
   }

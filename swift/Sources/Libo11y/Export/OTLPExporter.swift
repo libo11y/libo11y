@@ -1,0 +1,231 @@
+import Dispatch
+import Foundation
+
+/// Sends batches to a collector as OTLP over HTTP, and tries again what the collector may take later.
+///
+/// Its state belongs to `queue`.
+final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable {
+  /// How long to wait before each further try. The numbers are those of OpenTelemetry's Go exporter.
+  struct Retry {
+    var first: Double = 5
+    var factor = 1.5
+    var longest: Double = 30
+    /// Gives a number from 0 to 1, for a wait between half of the interval and one and a half of it.
+    var random: () -> Double = { .random(in: 0...1) }
+  }
+
+  private struct Body {
+    let bytes: [UInt8]
+    let isCompressed: Bool
+  }
+
+  /// A batch on its way.
+  private struct Export {
+    var batch: [Recorded<Item>]
+    let deadline: DispatchTime
+    let completion: @Sendable (Result<Void, any Error>) -> Void
+    /// The bytes of `batch`, until an item loses its permission.
+    var body: Body?
+    var interval: Double
+    var lastFailure: Telemetry.ExportError?
+    /// Cancels the request that is on its way, or nil while the export waits.
+    var cancel: (@Sendable () -> Void)?
+    /// When the collector wants the next try, if it said so.
+    var earliest: DispatchTime?
+    /// The number of the request or wait that counts. An answer to an earlier one says nothing.
+    var step = 0
+  }
+
+  private let configuration: ExporterConfiguration
+  private let transport: any HTTPTransport
+  private let encode: @Sendable ([Item]) -> [UInt8]
+  private let retry: Retry
+  private let report: @Sendable (any Error) -> Void
+  let queue = DispatchQueue(label: "ing.o11y.libo11y.export", qos: .utility)
+  private var current: Export?
+  /// The deadline of the shutdown.
+  private var end: DispatchTime?
+
+  init(
+    _ configuration: ExporterConfiguration, _ transport: any HTTPTransport, retry: Retry = Retry(),
+    report: @escaping @Sendable (any Error) -> Void, encode: @escaping @Sendable ([Item]) -> [UInt8]
+  ) {
+    self.configuration = configuration
+    self.transport = transport
+    self.encode = encode
+    self.retry = retry
+    self.report = report
+  }
+
+  func export(_ batch: [Recorded<Item>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
+    queue.async { [self] in
+      let deadline = DispatchTime.now() + .nanoseconds(Int(configuration.timeout))
+      current = Export(
+        batch: batch, deadline: min(deadline, end ?? deadline), completion: completion, interval: retry.first)
+      send()
+    }
+  }
+
+  func discard() {
+    queue.async { [self] in
+      guard var export = current, export.batch.contains(where: \.token.isRetired) else { return }
+      export.batch.removeAll(where: \.token.isRetired)
+      export.body = nil
+      current = export
+      if let cancel = export.cancel {
+        // Its answer comes as `cancelled`, and then the rest of the batch goes out.
+        cancel()
+      } else if export.batch.isEmpty {
+        finish(.success(()))
+      }
+    }
+  }
+
+  func stop(by deadline: DispatchTime) {
+    queue.async { [self] in
+      end = deadline
+      queue.asyncAfter(deadline: deadline) { [self] in
+        current?.cancel?()
+        finish(.failure(timedOut))
+      }
+      // There is no time left for a long wait, unless the collector asked for it.
+      guard let export = current, export.cancel == nil else { return }
+      if let earliest = export.earliest {
+        if earliest >= deadline { finish(.failure(timedOut)) }
+      } else {
+        send()
+      }
+    }
+  }
+
+  private var timedOut: Telemetry.ExportError {
+    if case .timedOut? = current?.lastFailure { return .timedOut(reason: "") }
+    return .timedOut(reason: current?.lastFailure?.description ?? "")
+  }
+
+  private func finish(_ result: Result<Void, any Error>) {
+    guard let export = current else { return }
+    current = nil
+    export.completion(result)
+  }
+
+  private func send() {
+    guard var export = current else { return }
+    if export.batch.contains(where: \.token.isRetired) {
+      export.batch.removeAll(where: \.token.isRetired)
+      export.body = nil
+    }
+    guard !export.batch.isEmpty else { return finish(.success(())) }
+    let deadline = min(export.deadline, end ?? export.deadline)
+    guard DispatchTime.now() < deadline else { return finish(.failure(timedOut)) }
+
+    let body = export.body ?? self.body(export.batch)
+    export.body = body
+    export.step += 1
+    let step = export.step
+    let tokens = export.batch.map(\.token).filter(\.canRetire)
+    let request = HTTPRequest(
+      url: configuration.url, headers: headers(body), body: body.bytes,
+      certificateAuthority: configuration.certificateAuthority, clientCertificate: configuration.clientCertificate,
+      proxy: configuration.proxy, deadline: deadline, isAllowed: { !tokens.contains(where: \.isRetired) })
+    // The answer goes through the queue, so it never comes before `cancel` is stored.
+    export.cancel = transport.send(request) { [self] outcome in queue.async { self.receive(outcome, step) } }
+    current = export
+  }
+
+  private func body(_ batch: [Recorded<Item>]) -> Body {
+    let plain = encode(batch.map(\.item))
+    guard configuration.compresses, let compressed = Gzip.compress(plain) else {
+      return Body(bytes: plain, isCompressed: false)
+    }
+    return Body(bytes: compressed, isCompressed: true)
+  }
+
+  private func headers(_ body: Body) -> [ExporterConfiguration.Header] {
+    var headers = configuration.headers
+    headers.append(.init(name: "Content-Type", value: "application/x-protobuf"))
+    headers.append(.init(name: "User-Agent", value: "libo11y-swift/\(libo11yVersion)"))
+    if body.isCompressed { headers.append(.init(name: "Content-Encoding", value: "gzip")) }
+    return headers
+  }
+
+  private func receive(_ outcome: HTTPOutcome, _ step: Int) {
+    guard current?.step == step else { return }
+    current?.cancel = nil
+    switch outcome {
+    case .reply(let reply) where (200..<300).contains(reply.status):
+      if !reply.isCut, let partial = PartialSuccess(reply.body) {
+        report(Telemetry.ExportError.partiallyRejected(count: partial.rejected, message: shortened(partial.message)))
+      }
+      finish(.success(()))
+    case .reply(let reply):
+      let failure = Telemetry.ExportError.rejected(status: reply.status, message: message(in: reply))
+      guard [408, 429, 502, 503, 504].contains(reply.status) else { return finish(.failure(failure)) }
+      waitAndSend(after: failure, throttle: reply.retryAfter.flatMap { retryAfter($0, now: Date()) })
+    case .failed(let reason): waitAndSend(after: .unreachable(reason: reason), throttle: nil)
+    case .timedOut:
+      let failure = current?.lastFailure ?? .unreachable(reason: "no answer")
+      current?.lastFailure = failure
+      finish(.failure(timedOut))
+    case .cancelled:
+      // A grant has ended, and the rest of the batch goes out without it. Nothing else cancels a request
+      // that still counts, except a transport that has stopped.
+      if current?.batch.contains(where: \.token.isRetired) == true || current?.body == nil {
+        send()
+      } else {
+        finish(.failure(timedOut))
+      }
+    }
+  }
+
+  private func waitAndSend(after failure: Telemetry.ExportError, throttle: Double?) {
+    guard var export = current else { return }
+    let wait = max(export.interval * (0.5 + retry.random()), throttle ?? 0)
+    export.interval = min(export.interval * retry.factor, retry.longest)
+    export.lastFailure = failure
+    export.step += 1
+    let step = export.step
+    // A year is longer than any deadline, and a larger number could overflow.
+    let time = DispatchTime.now() + min(wait, 31_536_000)
+    export.earliest = throttle.map { _ in time }
+    current = export
+    let deadline = min(export.deadline, end ?? export.deadline)
+    guard time < deadline else { return finish(.failure(failure)) }
+    queue.asyncAfter(deadline: time) { [self] in if current?.step == step { send() } }
+  }
+}
+
+/// The seconds in a `Retry-After` header, which are a number or a date. Returns nil when they are neither.
+func retryAfter(_ header: String, now: Date) -> Double? {
+  let text = trimmed(header)
+  if !text.isEmpty, text.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) {
+    return Double(text)
+  }
+  let formatter = DateFormatter()
+  formatter.locale = Locale(identifier: "en_US_POSIX")
+  formatter.timeZone = TimeZone(secondsFromGMT: 0)
+  // The form of today, and the two that a recipient must still read (RFC 9110, section 5.6.7).
+  for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
+    formatter.dateFormat = format
+    if let date = formatter.date(from: text) { return max(date.timeIntervalSince(now), 0) }
+  }
+  return nil
+}
+
+/// What a collector says about a request that it refused: the message of a `google.rpc.Status`, or text.
+private func message(in reply: HTTPReply) -> String {
+  var reader = ProtobufReader(reply.body[...])
+  var message = ""
+  do {
+    while let (field, value) = try reader.next() {
+      if field == 2, case .bytes(let text) = value { message = String(decoding: text, as: UTF8.self) }
+    }
+    return shortened(message)
+  } catch { return shortened(String(decoding: reply.body.prefix(2048), as: UTF8.self)) }
+}
+
+/// The first 256 characters, on one line and without control characters.
+private func shortened(_ text: String) -> String {
+  let visible = text.unicodeScalars.lazy.map { $0.properties.generalCategory == .control ? " " : $0 }
+  return trimmed(String(String.UnicodeScalarView(visible.prefix(256))))
+}
