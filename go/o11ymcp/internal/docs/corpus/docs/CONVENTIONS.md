@@ -51,7 +51,8 @@ module itself. Make targets from the repository root:
   `go/internal/spectables`, `docs/taxonomy`,
   `ts/packages/spec/src/generated`, `rust/libo11y-spec/src/generated`,
   `zig/src/spec/generated`, `python/src/libo11y/spec/_generated`,
-  `c/include/o11y/spec.h`, `ruby/lib/libo11y/spec/generated`, and the
+  `c/include/o11y/spec.h`, `ruby/lib/libo11y/spec/generated`,
+  `swift/Sources/Libo11ySpec/Generated`, and the
   OpenTelemetry schema files under `spec/schemas` from the registry. An invalid registry
   generates nothing. Generated files are never edited by hand.
 - `make spec-drift` fails if generated artifacts are stale or if the

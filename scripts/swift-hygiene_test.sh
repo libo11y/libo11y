@@ -50,6 +50,11 @@ expect "stored through its module" 1 "a.swift:1: print in library code" 'let f =
 expect "after ??" 1 "a.swift:1: fatalError in library code" 'let f = g ?? fatalError'
 expect "in backticks" 1 "a.swift:1: print in library code" '`print`(1)'
 expect "write to standard error" 1 "a.swift:1: write in library code" '_ = write(STDERR_FILENO, "x", 1)'
+expect "write through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(STDERR_FILENO, "x", 1)'
+expect "write through Darwin" 1 "a.swift:1: write in library code" '_ = Darwin . write(1, "x", 1)'
+expect "descriptor through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(Glibc.STDERR_FILENO, "x", 1)'
+expect "descriptor through Darwin" 1 "a.swift:1: write in library code" '_ = write(Darwin.STDOUT_FILENO, "x", 1)'
+expect "write of an object" 0 "no findings" '_ = file.write(1, x)'
 expect "write to a file" 0 "no findings" '_ = write(file, "x", 1)'
 expect "label and case" 0 "no findings" 'f(print: 1); switch a { case .exit: b() }'
 expect "C in parentheses" 1 "a.c:1: abort in library code" 'void f(void) { (abort)(); }' a.c

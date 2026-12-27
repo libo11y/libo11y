@@ -16,12 +16,13 @@ spec-check:
 	cd go && go run ./internal/specgen -root .. -check
 
 # Directories holding generated artifacts.
-GENERATED := go/spec go/internal/spectables docs/taxonomy spec/schemas ts/packages/spec/src/generated rust/libo11y-spec/src/generated zig/src/spec/generated python/src/libo11y/spec/_generated c/include/o11y/spec.h ruby/lib/libo11y/spec/generated dotnet/src/Libo11y.Spec/Generated java/libo11y-spec/src/main/java/ing/o11y/libo11y/spec/generated go/o11yrum/internal/rumspec go/o11ymcp/internal/registry/registry.json
+GENERATED := go/spec go/internal/spectables docs/taxonomy spec/schemas ts/packages/spec/src/generated rust/libo11y-spec/src/generated zig/src/spec/generated python/src/libo11y/spec/_generated c/include/o11y/spec.h ruby/lib/libo11y/spec/generated dotnet/src/Libo11y.Spec/Generated java/libo11y-spec/src/main/java/ing/o11y/libo11y/spec/generated swift/Sources/Libo11ySpec/Generated go/o11yrum/internal/rumspec go/o11ymcp/internal/registry/registry.json
 
 # Validate the registry, then regenerate go/spec, go/internal/spectables,
 # docs/taxonomy, spec/schemas, ts/packages/spec/src/generated,
-# rust/libo11y-spec/src/generated, zig/src/spec/generated and the o11yrum
-# gateway's go/o11yrum/internal/rumspec from it.
+# rust/libo11y-spec/src/generated, zig/src/spec/generated,
+# swift/Sources/Libo11ySpec/Generated and the o11yrum gateway's
+# go/o11yrum/internal/rumspec from it.
 # An invalid registry generates nothing.
 spec-generate:
 	cd go && go run ./internal/specgen -root ..

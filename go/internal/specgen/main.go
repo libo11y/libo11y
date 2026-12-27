@@ -2,9 +2,10 @@
 // at spec/registry: the public go/spec package (typed keys, enums, event
 // names, version constants), the go/internal/spectables validation tables,
 // the docs/taxonomy markdown, the TypeScript @libo11y/spec, Rust
-// libo11y-spec and Zig o11y.spec generated modules, the OpenTelemetry
-// schema file at spec/schemas/<version>, and the o11yrum gateway's
-// go/o11yrum/internal/rumspec tables. Run via `make spec-generate`.
+// libo11y-spec, Zig o11y.spec and Swift Libo11ySpec generated modules, the
+// OpenTelemetry schema file at spec/schemas/<version>, and the o11yrum
+// gateway's go/o11yrum/internal/rumspec tables. Run via
+// `make spec-generate`.
 // Every artifact is rendered in memory first and nothing is written unless
 // all of them render.
 //
@@ -539,6 +540,17 @@ func render(m *model) (map[string]string, error) {
 	outputs[javaTablesPath] = javaTables
 	outputs[javaGoPrintPath] = genJavaGoPrint()
 	outputs[javaPackageInfoPath] = genJavaPackageInfo(m)
+	swiftSpec, err := genSwiftSpec(m)
+	if err != nil {
+		return nil, err
+	}
+	swiftTables, err := genSwiftTables(m)
+	if err != nil {
+		return nil, err
+	}
+	outputs[swiftSpecPath] = swiftSpec
+	outputs[swiftTablesPath] = swiftTables
+	outputs[swiftGoPrintPath] = genSwiftGoPrint()
 	mcpRegistry, err := genMCPRegistry(m)
 	if err != nil {
 		return nil, err

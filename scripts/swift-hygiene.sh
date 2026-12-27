@@ -115,7 +115,7 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 		} else {
 			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c|stdout|stderr)\b/g;
 		}
-		push @what, [$-[1], $1] while $text =~ /(?<![\w.>])(write)\s*\(\s*(?:[12]|STDOUT_FILENO|STDERR_FILENO)\b/g;
+		push @what, [$-[1], $1] while $text =~ /(?:(?<![\w.>])|(?<![\w.])$module\s*\.\s*)(write)\s*\(\s*(?:[12]|(?:$module\s*\.\s*)?STD(?:OUT|ERR)_FILENO)\b/g;
 		for my $what (sort { $a->[0] <=> $b->[0] } @what) {
 			my $line = 1 + (substr($text, 0, $what->[0]) =~ tr/\n//);
 			print STDERR "$file:$line: $what->[1] in library code\n";
