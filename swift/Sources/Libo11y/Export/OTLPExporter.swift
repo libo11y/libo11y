@@ -32,8 +32,6 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     var cancel: (@Sendable () -> Void)?
     /// When the collector wants the next try, if it said so.
     var earliest: DispatchTime?
-    /// The number of the request or wait that counts. An answer to an earlier one says nothing.
-    var step = 0
   }
 
   private let configuration: ExporterConfiguration
@@ -43,6 +41,8 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private let report: @Sendable (any Error) -> Void
   let queue = DispatchQueue(label: "ing.o11y.libo11y.export", qos: .utility)
   private var current: Export?
+  /// The number of the request or wait that counts, over all exports. An answer to an earlier one says nothing.
+  private var step = 0
   /// The deadline of the shutdown.
   private var end: DispatchTime?
   /// The last failure of the current export, for any thread.
@@ -109,6 +109,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private func finish(_ result: Result<Void, Telemetry.ExportError>) {
     guard let export = current else { return }
     current = nil
+    step += 1
     lastProblem.withLock { $0 = "" }
     export.completion(result.mapError { $0 })
   }
@@ -125,8 +126,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
 
     let body = export.body ?? self.body(export.batch)
     export.body = body
-    export.step += 1
-    let step = export.step
+    step += 1
     let tokens = export.batch.map(\.token).filter(\.canRetire)
     var mayGoOn: (@Sendable () -> Bool)?
     if !tokens.isEmpty { mayGoOn = { !tokens.contains { $0.isRetired } } }
@@ -136,7 +136,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
       proxy: configuration.proxy, deadline: deadline,
       mayGoOn: mayGoOn)
     // The answer goes through the queue, so it never comes before `cancel` is stored.
-    export.cancel = transport.send(request) { [self] outcome in queue.async { self.receive(outcome, step) } }
+    export.cancel = transport.send(request) { [self, step] outcome in queue.async { self.receive(outcome, step) } }
     current = export
   }
 
@@ -157,7 +157,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   }
 
   private func receive(_ outcome: HTTPOutcome, _ step: Int) {
-    guard current?.step == step else { return }
+    guard step == self.step else { return }
     current?.cancel = nil
     switch outcome {
     case .reply(let reply) where (200..<300).contains(reply.status):
@@ -189,15 +189,14 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     export.interval = min(export.interval * retry.factor, retry.longest)
     export.lastFailure = failure
     lastProblem.withLock { $0 = failure.description }
-    export.step += 1
-    let step = export.step
+    step += 1
     // A year is longer than any deadline, and a larger number could overflow.
     let time = DispatchTime.now() + min(wait, 31_536_000)
     export.earliest = throttle.map { _ in time }
     current = export
     let deadline = min(export.deadline, end ?? export.deadline)
     guard time < deadline else { return finish(.failure(failure)) }
-    queue.asyncAfter(deadline: time) { [self] in if current?.step == step { send() } }
+    queue.asyncAfter(deadline: time) { [self, step] in if step == self.step { send() } }
   }
 }
 

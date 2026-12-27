@@ -202,10 +202,8 @@
         }
         for transfer in added {
           active.append(transfer)
-          if isStopping || !transfer.request.isAllowed || cancelled.contains(where: { $0 === transfer }) {
+          if isStopping || !transfer.request.isAllowed {
             end(transfer, .cancelled)
-          } else if transfer.request.deadline <= .now() {
-            end(transfer, .timedOut("no time left"))
           } else if !begin(transfer) {
             end(transfer, .failed("libcurl refused the request"))
           }

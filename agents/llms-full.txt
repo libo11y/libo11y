@@ -4303,7 +4303,8 @@ so `Package.swift` is there and the sources are in `swift/`.
   the tests with the bridge traits off and on and warnings as errors, the
   tests on the lowest dependency versions, Thread Sanitizer, Address
   Sanitizer, the runtime's actor data-race checks, and consumer packages that
-  link and run the bridges for each set of traits.
+  link and run the bridges for each set of traits. One of them exports to a
+  local server in many short processes (`scripts/swift-export_test.sh`).
   With `SWIFT_IMAGE` set, or without `swift` on `PATH`, it runs in that
   container image, on a copy of the package. `make swift-ios-check` builds and tests on an iOS simulator
   and needs Xcode. CI runs the first on Linux with Swift 6.2.4 and 6.4.4, and
@@ -4312,6 +4313,12 @@ so `Package.swift` is there and the sources are in `swift/`.
   `make swift-hygiene-test`) rejects writes to the host's output and calls
   that stop the host, such as `print`, `fatalError`, `precondition` and
   `try!`, in the Swift and C library code. The formatter rejects forced unwraps.
+- **OTLP types.** Only the tests use swift-protobuf, to read what the exporters
+  send. `swift/Tests/Libo11yTests/OTLPMessages` holds the output of
+  `protoc-gen-swift` 1.41.0 for opentelemetry-proto v1.11.0, with the option
+  `FileNaming=PathToUnderscores` and `opentelemetry_proto_` removed from the
+  file names. SwiftPM leaves that dependency out for applications, which the
+  consumer packages check.
 - **Tags.** SwiftPM finds versions in plain `X.Y.Z` tags. No other language
   may use a root tag that starts with a digit or with `v` and a digit.
 - **Commits.** Commits use `swift: <type>: <description>`.

@@ -96,9 +96,16 @@ run send "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "OTEL_EXPORTER_OTLP_CERTIFICATE=$tmp
 grep -q '^report: traces: .*cannot reach the collector' "$tmp/out" || fail "a server of another authority is trusted"
 
 serve $((base + 1)) leave
-run big "OTEL_EXPORTER_OTLP_ENDPOINT=https://127.0.0.1:$((base + 1))" "$trust" OTEL_EXPORTER_OTLP_COMPRESSION=none \
-	OTEL_EXPORTER_OTLP_TIMEOUT=2000
-grep -q '^report: traces: ' "$tmp/out" || fail "a server that goes away during an upload is no failure"
+for _ in $(seq 5); do
+	run big "OTEL_EXPORTER_OTLP_ENDPOINT=https://127.0.0.1:$((base + 1))" "$trust" OTEL_EXPORTER_OTLP_COMPRESSION=none \
+		OTEL_EXPORTER_OTLP_TIMEOUT=2000
+	grep -q '^report: traces: ' "$tmp/out" || fail "a server that goes away during an upload is no failure"
+done
+
+# A shutdown waits for lines that the reader has not taken yet.
+lines="$(OTEL_TRACES_EXPORTER=none "$program" export console 2>"$tmp/err" | (sleep 0.5 && cat) | grep -c '"msg":"line"')" ||
+	fail "a program that writes to a slow reader ends with an error"
+[[ "$lines" == 300 ]] || fail "a slow reader of the console gets $lines of 300 lines"
 
 serve $((base + 2)) ignore
 silent="OTEL_EXPORTER_OTLP_ENDPOINT=https://127.0.0.1:$((base + 2))"
@@ -144,7 +151,9 @@ if [[ "$(uname)" == Linux ]]; then
 	grep -qx 'report: everything was exported' "$tmp/out" || fail "the parent of a fork no longer exports"
 
 	run late "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "$trust"
-	if curl --version 2>/dev/null | head -n 1 | grep -qE 'libcurl/7\.([0-7]|8[0-5])' || [[ -e /etc/os-release && "$(. /etc/os-release && echo "$VERSION_ID")" == 22.04 ]]; then
+	# shellcheck disable=SC1091
+	is_old=$([[ "$(. /etc/os-release && echo "$VERSION_ID")" == 22.04 ]] && echo 1 || echo 0)
+	if ((is_old)); then
 		grep -q '^setup: .*Libo11y.prepare() first in main' "$tmp/out" || fail "an old libcurl starts beside other threads"
 	else
 		grep -qx 'report: everything was exported' "$tmp/out" || fail "a setup beside other threads does not export"
@@ -162,8 +171,9 @@ if [[ "$(uname)" == Linux ]]; then
 		took=$(($(now) - start))
 		cat "$tmp/resolv.conf" >/etc/resolv.conf
 		grep -q '^report: traces: timed out' "$tmp/out" || fail "a silent name server is no failure"
-		# At the end of the process an old libcurl gets 2 seconds more for its thread.
-		((took < 6000)) || fail "a shutdown of 1 second with a silent name server takes $took ms"
+		# An old libcurl gets 2 seconds more for its thread when the process ends.
+		((!is_old)) || grep -q 'the export thread is still running' "$tmp/err" || fail "nobody hears of a thread that goes on"
+		((took < (is_old ? 6000 : 2500))) || fail "a shutdown of 1 second with a silent name server takes $took ms"
 
 		link="/etc/ssl/certs/$(openssl x509 -hash -noout -in "$tmp/ca.crt").0"
 		cp "$tmp/ca.crt" "$link"

@@ -108,7 +108,7 @@ With these rules the prototype completed 4,000 HTTPS requests on each toolchain 
 
 **Swift's `Mutex` on Linux** makes Thread Sanitizer report races in correct code. A program that only locked and unlocked it had three reports, and the same program with a pthread mutex had none.
 
-**`URLSession` on macOS.** A private CA works through the session delegate. The delegate is asked for a client certificate. Supplying one is not tested yet. The body of a refused redirect is buffered whole, as on Linux.
+**`URLSession` on macOS.** A private CA works through the session delegate. The delegate is asked for a client certificate, and no public API makes an identity from PEM files, so libo11y does not support one there. A refused redirect is cancelled in its callback, before the session reads the body. M3 found three more things. The session reports text that is not HTTP as a reply with status 200. It passes a status on only with the first byte of the body, and keeps a short reply without a known content type back until it is complete. It does not repeat a POST that was lost on a kept connection.
 
 **Taps, on an iOS 27 simulator.** The observer saw each touch before the app's own handler ran, for SwiftUI buttons, tap gestures, a UIKit button and a long press of 0.5 seconds. The margin was 1 to 3 ms. Five taps on a sheet above named views took the sheet's name with the hosting-view rule and a covered view's name without it. A swipe looked like a tap, and a touch on the keyboard reached the observer. The rules under Taps cover both.
 
@@ -213,7 +213,7 @@ This works the same from `setup`, `make` and the recorder, and no handle depends
 
 ### Traces
 
-libo11y implements the four standard samplers and the parent-based form, span limits, events, links, status and exception recording. A batch processor keeps finished spans in a bounded queue and counts what it drops. The policy runs once, before a span enters the queue or reaches an injected processor. On every signal it also bounds an attribute to 16 levels and 2,048 nodes, which are maps, arrays and members of maps. The length limit comes after it, so a PII token stands for the whole value and is the same on every signal. A token that does not fit is left out and counted, never cut. An attribute replacer runs before the policy, so the token is that of the value it leaves, also when it leaves less than 2,048 nodes of a larger one. A span that ends with an error keeps an error status that the application set, and its own text with it.
+libo11y implements the four standard samplers and the parent-based form, span limits, events, links, status and exception recording. A batch processor keeps finished spans in a bounded queue and counts what it drops. The policy runs once, before a span enters the queue or reaches an injected processor. On every signal it also bounds an attribute to 16 levels and 2,048 nodes, which are maps, arrays and members of maps. The length limit comes after it, so a PII token stands for the whole value and is the same on every signal. A token that does not fit is left out and counted, never cut. An attribute replacer runs before the policy, so the token is that of the value it leaves, also when it leaves less than 2,048 nodes of a larger one. A span that ends with an error keeps an error status that the application set, and its own text with it. A span reads the time of day once and then counts on a clock that nobody sets. A child uses the clock of its active parent, so it always lies inside it.
 
 ### Logs
 
@@ -241,13 +241,23 @@ Process metrics are on by default on macOS and Linux and off on iOS.
 
 ### Export
 
-libo11y encodes OTLP protobuf itself. The encoder writes the message types that libo11y sends and nothing else, and stamps the resource schema URL on every signal. It gzips with zlib on every platform, which Apple's SDKs include. 
+libo11y encodes OTLP protobuf itself. The encoder writes the message types that libo11y sends and nothing else, and stamps the resource schema URL on every signal. Spans and events have libo11y's own scope, and the records of a logger have its label as their scope. A request is compressed with gzip unless `OTEL_EXPORTER_OTLP_COMPRESSION=none`, with zlib on every platform, which Apple's SDKs include.
+
+The settings come from the `OTEL_EXPORTER_OTLP_*` variables, where the variable of a signal wins over the general one. `Options.environment` can give them in code.
+
+- The default endpoint is `http://localhost:4318`, as OpenTelemetry specifies. A general endpoint gets `/v1/traces` or `/v1/logs` added to its path, and one of a signal is used as it is. The query stays, because some collectors take their key there.
+- Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate file without a certificate, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header.
+- User information in an endpoint is not sent, which is reported. Nobody can replace the headers that belong to the request itself.
 
 The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure.
 
-It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When libo11y stopped the reply, the collector's status decides the result, so a 200 that was cut short is a success with an unknown partial-success count and is not sent again. A final 2xx whose connection drops during the reply is the same. The status is the collector's final one, never a 1xx or a proxy's answer to `CONNECT`. Without one, the transfer failed and is retried.
+It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When libo11y stopped the reply, the collector's status decides the result, so a 200 that was cut short is a success with an unknown partial-success count and is not sent again. A final 2xx whose connection drops during the reply is the same, and so is one whose rest does not come in time. The status is the collector's final one, never a 1xx or a proxy's answer to `CONNECT`. Without one, the transfer failed and is retried. On Apple platforms a status without the first byte of a promised body is not known, so such a batch is sent again.
 
-A configured CA file replaces the system's roots on every platform. Without one, libcurl's own defaults stay as they are. On Apple platforms, Foundation buffers the whole body of a refused redirect first, and PARITY.md records this.
+A request that is lost on a kept connection, which the server has just closed, is sent again at once on a new one. libcurl does that itself, and libo11y does it on Apple platforms. An answer that is not HTTP is a failure on both.
+
+A gate that closes ends a request that is on its way. On Linux libcurl asks before each part of the body, and on Apple platforms libo11y looks every 50 ms and when the gate tells it. What other handles added to the batch goes out again without the rest.
+
+A configured CA file replaces the system's roots on every platform. Without one, libcurl's own defaults stay as they are.
 
 On Linux:
 
@@ -262,21 +272,27 @@ On Linux:
 
 It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
 
-Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variables. macOS honours the first. On macOS, setup fails with a typed error for a client certificate until M3 shows that it works. It never ignores the variable.
+The server profile is that of OpenTelemetry's Go exporter: 5 seconds at first, one and a half times as long each time, at most 30 seconds, and up to a half more or less. The whole export has 10 seconds unless a variable changes that. When the next try would come after the deadline, the export fails at once with what went wrong. `Retry-After` can only make a wait longer.
+
+Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variables. Apple platforms honour the first. There setup fails with a typed error for a client certificate, because no public API makes an identity from PEM files. It never ignores the variable of an `https` endpoint. A client key with a password is refused, because OpenSSL would ask for it on the terminal.
 
 ### Flush and shutdown
 
-`await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return a result for each signal.
+`await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return an `ExportReport`. It has the errors of each signal, the first five that differ and a count of the others. Neither throws, because an application has nothing to do about it. Cancelling the task that waits ends neither, because a program often shuts down when it is cancelled.
 
 - A flush covers everything recorded before the call, including a batch that is already being sent. Overlapping flushes each report on their own boundary.
 - Both collect metrics before exporting.
 - The caller resumes at the deadline whatever is still running. libo11y does not wait for it in a task group, because a group waits for children that ignore cancellation.
 - An export belongs to its processor and has its own timeout. A caller that reaches its deadline stops waiting and does not cancel an export that another caller may be waiting for. If the export succeeds later, its batch is still marked as sent.
-- The shutdown deadline cancels every request and retry wait. Each processor or callback may have one stuck operation.
+- The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. A retry wait that was not asked for by the collector ends when shutdown begins. Each processor or callback may have one stuck operation.
 - Shutdown runs once, and later callers get the same report or their own timeout.
-- When a signal fails, shutdown emits `o11y.telemetry.dropped` to the legs that still work.
+- When a signal fails, shutdown emits `o11y.telemetry.dropped` to the console and the extra sinks. The export of logs has ended by then, as in Go.
+- After that it drains the console, whose queue can hold lines that nobody has read yet, and ends the export threads.
+- `Libo11y.current` stays the handle that was shut down, so its loggers go on writing to the console, and `setup` may then replace it.
 
-A blocking form of both calls exists for programs without an async `main`. `shutdownOnSignals()` exists on macOS and Linux.
+`forceFlushAndWait` and `shutdownAndWait` block the caller's thread, for programs without an async `main`. The compiler refuses them in asynchronous code.
+
+`shutdownOnSignals()` exists on macOS and Linux. It waits for SIGINT or SIGTERM with a signal handler that writes to a pipe. A signal source of Dispatch is not enough: it hears of a signal before a thread has taken it, and giving the signal back then ended the process in tests. The signals do again what they did before from the first one on, so a second one ends a program at once, unless the host has set a handler meanwhile.
 
 ### HTTP client
 
@@ -472,8 +488,8 @@ Each example has tests, and CI builds and runs them. The routes, names and attri
 
 - Tests are written first, with Swift Testing. XCTest is used only for UI tests.
 - The conformance suite covers the instance ID, PII token, endpoint sanitizing, detached carrier, registry and RUM summary cases, each in the milestone that implements it.
-- Transport tests run on both platforms against a server with a private CA, a client certificate, a redirect, a 200 and a 503 that are too long, a dropped connection and a reply that never comes, and count the requests the server received. On macOS the client certificate case checks the typed error until M3 supports it. On Linux they also cover every hazard in the M0 table: a process that exits normally during a TLS handshake with and without `shutdown`, a DNS server that does not answer, SIGPIPE on libcurl 7.81, both proxy variables, a proxy that drops the tunnel, a server whose CA only the system trusts, a thread that is slow to end, a cancellation on each side of a request's start and end, and a fork. Those run in many short processes, and any crash fails them.
-- Encoder tests decode libo11y's bytes with types that swift-protobuf generates from the official OTLP definitions. Only the test target depends on them. They compare every value and allow no unknown field, and cover zero values in optional and one-of fields and negative integers. CI also sends payloads through the real Go gateway, which uses the Collector's decoder.
+- Transport tests run on both platforms against a server with a private CA, a client certificate, a redirect, a 200 and a 503 that are too long, a dropped connection and a reply that never comes, and count the requests the server received. On Apple platforms the client certificate case checks the typed error. On Linux they also cover every hazard in the M0 table: a process that exits normally during a TLS handshake with and without `shutdown`, a DNS server that does not answer, SIGPIPE on libcurl 7.81, both proxy variables, a proxy that drops the tunnel, a server whose CA only the system trusts, a thread that is slow to end, a cancellation on each side of a request's start and end, and a fork. Those run in many short processes, and any crash fails them.
+- Encoder tests decode libo11y's bytes with types that swift-protobuf generates from the official OTLP definitions. Only the test target depends on them. They compare every value and allow no unknown field, and cover zero values in optional and one-of fields and negative integers. From M8 on, CI also sends payloads through the real Go gateway, which uses the Collector's decoder.
 - Every upstream defect listed above has a test that asserts the correct value in libo11y.
 - Metric tests cover 1,999, 2,000 and 2,001 series, a filtering view, a duplicate instrument, two readers and concurrent delta collection, and check exact totals.
 - Deadline tests use a server that never replies, a callback and a processor that never return, a callback that records metrics, a callback that misses one collection, and a short flush that joins a longer one.

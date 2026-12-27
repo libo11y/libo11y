@@ -9,7 +9,7 @@ func runExport(_ mode: String) async throws {
   Thread { while true { sleep(1) } }.start()
 
   var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
-  options.writesLogsToConsole = false
+  options.writesLogsToConsole = mode == "console"
   options.errorHandler = { error in FileHandle.standardError.write(Data("error: \(error)\n".utf8)) }
   let telemetry: Telemetry
   do { telemetry = try Libo11y.setup(options) } catch {
@@ -24,6 +24,13 @@ func runExport(_ mode: String) async throws {
     telemetry.startSpan("s", attributes: mode == "big" ? ["text": .string(text(100_000))] : [:]).end()
   }
   switch mode {
+  case "console":
+    // More than a pipe holds, and less than libo11y keeps for a slow reader.
+    for number in 0..<300 {
+      telemetry.event("line", attributes: ["number": .int(number), "text": .string(text(1000))])
+    }
+    await telemetry.shutdown()
+    exit(0)
   case "exit":
     // The process ends while a request is on its way, also in the middle of a handshake.
     Thread { telemetry.forceFlushAndWait() }.start()

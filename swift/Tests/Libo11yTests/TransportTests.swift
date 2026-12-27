@@ -66,7 +66,7 @@ let canExport = TransportProblem.start() == nil
     }
     defer { server.stop() }
     let transport = try makeTransport()
-    let body = (0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7 >> 3) }
+    let body = (0..<1_200_000).map { UInt8(truncatingIfNeeded: $0 &* 7 >> 3) }
     let headers = [("Content-Type", "application/x-protobuf"), ("User-Agent", "me/1"), ("K", "a b=c"), ("Empty", "")]
       .map { ExporterConfiguration.Header(name: $0.0, value: $0.1) }
     let outcome = await transport.outcome(request(server.url + "/v1/x?k=a%20b", body: body, headers: headers))
@@ -245,6 +245,35 @@ let canExport = TransportProblem.start() == nil
 
 #if os(Linux)
   @Suite(.enabled(if: canExport)) struct CurlTests {
+    /// A server that goes away during an upload can make the system send SIGPIPE to the thread, which would end
+    /// the process.
+    @Test func theThreadTakesNoSignal() async throws {
+      let signals = [SIGPIPE, SIGINT, SIGTERM]
+      let made = Lock<CurlTransport?>(nil)
+      // A thread begins with the signals of the one that starts it, and those of Dispatch block them.
+      Thread {
+        var set = sigset_t()
+        sigemptyset(&set)
+        for signal in signals { sigaddset(&set, signal) }
+        pthread_sigmask(SIG_UNBLOCK, &set, nil)
+        made.withLock { $0 = CurlTransport() }
+      }.start()
+      try await eventually { made.withLock { $0 != nil } }
+      try await eventually {
+        let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
+        let blocked = tasks.compactMap { task -> UInt64? in
+          guard let status = try? String(contentsOfFile: "/proc/self/task/\(task)/status", encoding: .utf8),
+            status.contains("Name:\tlibo11y-export\n"),
+            let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") })
+          else { return nil }
+          return UInt64(line.dropFirst(7).trimmingCharacters(in: .whitespaces), radix: 16)
+        }
+        return !blocked.isEmpty
+          && blocked.allSatisfy { mask in signals.allSatisfy { mask & 1 << UInt64($0 - 1) != 0 } }
+      }
+      #expect(await made.withLock { $0 }?.stop() == true)
+    }
+
     @Test func usesOnlyTheGivenProxy() async throws {
       let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
       let proxy = try TestServer { _, _ in [.send(TestServer.reply(200, "proxy"))] }
@@ -268,6 +297,7 @@ let canExport = TransportProblem.start() == nil
     @Test(
       arguments: [
         [.send(Array("HTTP/1.1 200 X\r\n\r\n".utf8)), .close], [.send(TestServer.reply(407)), .close], [.close],
+        [.send(TestServer.reply(302, headers: "Retry-After: 1\r\n")), .close],
       ] as [[TestServer.Action]])
     func aTunnelIsNoAnswer(_ actions: [TestServer.Action]) async throws {
       let proxy = try TestServer { _, _ in actions }

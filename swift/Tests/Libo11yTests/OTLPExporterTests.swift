@@ -148,6 +148,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1], token)
     #expect(try await subject.result() == nil)
     let times = subject.transport.sent.map(\.time)
+    try #require(times.count == 3)
     #expect(subject.bodies == [[1], [1], [1]] && subject.reported.isEmpty)
     #expect(times[1] - times[0] >= 50_000_000 && times[2] - times[1] >= 75_000_000)
   }
@@ -166,6 +167,18 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     let throttled = Subject(ManualTransport(reply(429, retryAfter: "99999999999999999999999")))
     throttled.export([1], token)
     #expect(try await throttled.result() == .rejected(status: 429, message: ""))
+  }
+
+  @Test func noWaitGrowsPastTheLongest() async throws {
+    let failed = HTTPOutcome.failed("x")
+    let transport = ManualTransport(failed, failed, failed, failed, failed, failed, failed, failed, failed, failed, ok)
+    let subject = Subject(transport)
+    subject.export([1], token)
+    #expect(try await subject.result() == nil)
+    let times = subject.transport.sent.map(\.time)
+    // They would take 5.7 seconds, and take 2.2.
+    #expect(times.count == 11 && (times.last ?? 0) - (times.first ?? 0) < 5_000_000_000)
+    #expect(subject.exporter.problem.isEmpty, "a later export has not run into it")
   }
 
   @Test func waitsAsLongAsTheCollectorAsks() async throws {
@@ -294,21 +307,27 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([2], token)
     #expect(try await subject.result() == .timedOut(reason: ""))
     #expect(subject.bodies == [[1]], "there is no time for another one")
+    subject.transport.answer(ok)
   }
 
   @Test func aShutdownWaitsForNoRetryButTheOneTheCollectorNamed() async throws {
     let subject = Subject(ManualTransport(.failed("x"), ok), first: 9)
     subject.export([1], token)
     try await eventually { subject.bodies.count == 1 }
-    subject.exporter.stop(by: .now() + 60)
+    let end = DispatchTime.now() + 7
+    subject.exporter.stop(by: end)
     #expect(try await subject.result() == nil)
-    #expect(subject.bodies.count == 2)
+    let sent = subject.transport.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].time - sent[0].time < 8_000_000_000 && sent[1].request.deadline == end)
 
-    let throttled = Subject(ManualTransport(reply(503, retryAfter: "5"), ok))
+    let throttled = Subject(ManualTransport(reply(503, retryAfter: "9"), ok))
     throttled.export([1], token)
     try await eventually { throttled.bodies.count == 1 }
-    throttled.exporter.stop(by: .now() + 1)
+    let soon = DispatchTime.now() + 4
+    throttled.exporter.stop(by: soon)
     #expect(try await throttled.result() == .timedOut(reason: "the collector answered 503"))
+    #expect(DispatchTime.now() < soon, "waiting for the deadline would change nothing")
     #expect(throttled.bodies.count == 1)
   }
 

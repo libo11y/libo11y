@@ -158,7 +158,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
 
   /// Nothing that an application does in a log sink holds a caller longer than it wants.
   @Test func aBlockedSinkHoldsNoCaller() async throws {
-    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    let server = try TestServer { _, _ in [.pause(0.5), .send(TestServer.reply(400))] }
     defer { server.stop() }
     let (entered, leave) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
     let sink = Sink { record in
@@ -168,10 +168,39 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
     let telemetry = try make(server, sinks: [sink])
     telemetry.startSpan("a").end()
-    let report = await telemetry.shutdown(timeout: .seconds(3))
+    async let other = telemetry.shutdown(timeout: .seconds(3))
+    try await eventually { server.requests.count == 1 }
+    // Its report is known, so the sink is not its business.
+    #expect(await telemetry.shutdown(timeout: .seconds(600)).traces.count == 1)
+    let report = await other
     #expect(report.traces as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")])
     #expect(await telemetry.shutdown().traces.count == 1)
     leave.signal()
+  }
+
+  /// A processor that never answers hides nothing of what another one says.
+  @Test func aStuckProcessorHoldsNobody() async throws {
+    final class Stuck: TelemetryProcessor {
+      func add(_ item: SpanData, _ token: RecordingToken) {}
+      func discard() {}
+      func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {}
+      func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {}
+    }
+    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    defer { server.stop() }
+    var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
+    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url])
+    options.writesLogsToConsole = false
+    options.errorHandler = { _ in }
+    options.spanProcessors = [Stuck()]
+    let telemetry = try Libo11y.make(options)
+    for isLast in [false, true] {
+      telemetry.event("e")
+      let timeout = Duration.seconds(3)
+      let report = await isLast ? telemetry.shutdown(timeout: timeout) : telemetry.forceFlush(timeout: timeout)
+      #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")], "\(isLast)")
+      #expect(report.logs as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")], "\(isLast)")
+    }
   }
 
   @Test func cancellingTheTaskEndsNothing() async throws {
