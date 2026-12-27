@@ -12,6 +12,8 @@ extension Telemetry {
     case timedOut(reason: String)
     /// This many items did not fit in the queue since the last report.
     case queueFull(count: Int)
+    /// This many more exports failed.
+    case others(count: Int)
 
     public var description: String {
       switch self {
@@ -23,6 +25,7 @@ extension Telemetry {
       case .unreachable(let reason): "cannot reach the collector: \(reason)"
       case .timedOut(let reason): "timed out" + (reason.isEmpty ? "" : ": \(reason)")
       case .queueFull(let count): "\(count) items did not fit in the queue"
+      case .others(let count): "\(count) more failed exports"
       }
     }
   }

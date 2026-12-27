@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 /// Nanoseconds since 1970, and 0 for a date before that.
@@ -7,6 +8,21 @@ func nanoseconds(_ date: Date) -> UInt64 {
   // The largest `UInt64` is 18,446,744,073.7 seconds, in the year 2554.
   guard second >= 0, second < 18_446_744_073 else { return second > 0 ? .max : 0 }
   return UInt64(second) * 1_000_000_000 + UInt64((date.timeIntervalSince1970 - second) * 1e9)
+}
+
+extension DispatchQueue {
+  /// Runs `body` at `deadline`. `asyncAfter` may be late by a tenth of the time, for the battery, which is too
+  /// much when somebody waits.
+  func async(atDeadline deadline: DispatchTime, _ body: @escaping @Sendable () -> Void) {
+    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: self)
+    timer.schedule(deadline: deadline, leeway: .milliseconds(1))
+    timer.setEventHandler {
+      // This also ends the timer's hold on itself.
+      timer.cancel()
+      body()
+    }
+    timer.resume()
+  }
 }
 
 /// Reads the system's clocks in nanoseconds.

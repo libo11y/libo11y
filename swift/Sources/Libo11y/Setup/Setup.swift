@@ -13,16 +13,38 @@ extension Libo11y {
     /// A call to `setup` is on its way.
     case claimed
     case set(Telemetry)
+    /// The handle was shut down. Its loggers still work, so it stays until there is another one.
+    case released(Telemetry)
   }
 
   private static let processDefault = Lock(Default.unset)
 
   /// The handle that ``setup(_:)`` made, or one that records nothing before that.
   public static var current: Telemetry {
-    processDefault.withLock { if case .set(let telemetry) = $0 { telemetry } else { .inert } }
+    processDefault.withLock { state in
+      switch state {
+      case .set(let telemetry), .released(let telemetry): telemetry
+      case .unset, .claimed: .inert
+      }
+    }
   }
 
+  /// Lets another handle become the default of the process, when it is this one.
+  static func release(_ telemetry: Telemetry) {
+    processDefault.withLock { state in
+      if case .set(let current) = state, current === telemetry { state = .released(telemetry) }
+    }
+  }
+
+  /// Starts the libcurl of the system, which exports telemetry on Linux.
+  ///
+  /// Call it first in `main` on a system whose libcurl is older than 7.86, such as Ubuntu 22.04 and Red Hat
+  /// Enterprise Linux 9. That one can start only while the process has one thread, and ``setup(_:)`` throws
+  /// ``Libo11yError/startedTooLate`` when it comes after that. Elsewhere this call is not needed and does no harm.
+  public static func prepare() { _ = TransportProblem.start() }
+
   /// Builds a telemetry pipeline and makes it the default of the process. Call it once, early in the program.
+  /// It can be called again after ``Telemetry/shutdown(timeout:)``.
   ///
   /// ```swift
   /// let telemetry = try Libo11y.setup(.init(serviceName: "shop", deploymentEnvironment: .production))
@@ -32,12 +54,15 @@ extension Libo11y {
   /// It never waits for a collector. An application that must run without telemetry can go on with
   /// ``Telemetry/inert`` when this throws.
   public static func setup(_ options: Options) throws(Libo11yError) -> Telemetry {
-    let isClaimed = processDefault.withLock { state in
-      guard case .unset = state else { return false }
-      state = .claimed
-      return true
+    let before: Default? = processDefault.withLock { state in
+      switch state {
+      case .unset, .released:
+        defer { state = .claimed }
+        return state
+      case .claimed, .set: return nil
+      }
     }
-    guard isClaimed else { throw .alreadySetup }
+    guard let before else { throw .alreadySetup }
     // The log sinks of the application run from here on, so the lock is not held.
     do {
       let telemetry = try make(options)
@@ -45,7 +70,7 @@ extension Libo11y {
       processDefault.withLock { $0 = .set(telemetry) }
       return telemetry
     } catch {
-      processDefault.withLock { $0 = .unset }
+      processDefault.withLock { $0 = before }
       throw error
     }
   }
@@ -119,6 +144,11 @@ extension Libo11y {
       }
     }
     parts.configuration = .init(uniqueKeysWithValues: configuration.map { ("\(Spec.Attr.config).\($0)", $1) })
+
+    if !parts.isDisabled {
+      let signals = Signal.allCases.filter { configuration[$0.rawValue] == "otlp" }
+      try Exporters.add(signals, to: &parts, variables, report: problem)
+    }
 
     let telemetry = Telemetry(parts)
     for (rule, count) in parts.resource.violations.byRule { telemetry.violations.add(resourceRule: rule, count) }

@@ -1,0 +1,269 @@
+import Dispatch
+import Foundation
+import Testing
+
+@testable import Libo11y
+@testable import Libo11yPolicy
+
+private final class Sink: Telemetry.LogSink {
+  let records = Lock<[Telemetry.LogRecord]>([])
+  let onWrite: @Sendable (Telemetry.LogRecord) -> Void
+
+  init(_ onWrite: @escaping @Sendable (Telemetry.LogRecord) -> Void = { _ in }) { self.onWrite = onWrite }
+
+  func write(_ record: Telemetry.LogRecord) {
+    records.withLock { $0.append(record) }
+    onWrite(record)
+  }
+
+  var dropped: [Telemetry.LogRecord] {
+    records.withLock { $0.filter { $0.eventName == "o11y.telemetry.dropped" } }
+  }
+}
+
+/// A handle that exports to `server`.
+private func make(
+  _ server: TestServer, _ variables: [String: String] = [:], sinks: [Sink] = [], gate: RecordingGate = .alwaysOpen(),
+  errors: @escaping @Sendable (any Error) -> Void = { _ in }
+) throws -> Telemetry {
+  var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
+  options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url].merging(variables) { $1 })
+  options.writesLogsToConsole = false
+  options.logSinks = sinks
+  options.errorHandler = errors
+  return try Libo11y.make(options, gate: gate)
+}
+
+/// The names of the spans and the messages of the records that `server` got.
+private func received(_ server: TestServer) throws -> [String] {
+  try server.requests.flatMap { request -> [String] in
+    let isCompressed = request.header("Content-Encoding") == "gzip"
+    let body = isCompressed ? try gunzip(request.body, capacity: 1 << 20) : request.body
+    if request.head.hasPrefix("POST /v1/traces ") {
+      return try TraceRequest(serializedBytes: body).resourceSpans.flatMap(\.scopeSpans).flatMap(\.spans).map(\.name)
+    }
+    try #require(request.head.hasPrefix("POST /v1/logs "))
+    return try LogsRequest(serializedBytes: body).resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
+      .map(\.body.stringValue)
+  }
+}
+
+private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() - start) / 1e9 }
+
+@Suite(.enabled(if: canExport)) struct FlushTests {
+  @Test func exportsSpansAndLogs() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_HEADERS": "key=a%20b"])
+    telemetry.withSpan("span") { _ in telemetry.event("event") }
+    #expect(await telemetry.forceFlush().isComplete)
+    #expect(try received(server).sorted() == ["event", "span"])
+    #expect(server.requests.allSatisfy { $0.header("key") == "a b" })
+    #expect(server.requests.allSatisfy { $0.header("User-Agent") == "libo11y-swift/\(libo11yVersion)" })
+    let traces = try #require(server.requests.first { $0.head.hasPrefix("POST /v1/traces") })
+    let resource = try TraceRequest(serializedBytes: gunzip(traces.body, capacity: 1 << 20)).resourceSpans.first?
+      .resource
+    #expect(resource?.attributes.contains { $0.key == "service.name" && $0.value.stringValue == "shop" } == true)
+
+    telemetry.startSpan("last").end()
+    #expect(await telemetry.shutdown().isComplete)
+    #expect(try received(server).sorted() == ["event", "last", "span"])
+    telemetry.startSpan("too late").end()
+    #expect(await telemetry.forceFlush().isComplete)
+    #expect(await telemetry.shutdown().isComplete)
+    #expect(server.requests.count == 3)
+  }
+
+  @Test func reportsWhatTheCollectorRefused() async throws {
+    let server = try TestServer { _, request in
+      [.send(request.head.contains("logs") ? TestServer.reply(200) : TestServer.reply(401, "who are you"))]
+    }
+    defer { server.stop() }
+    let (sink, errors) = (Sink(), Lock<[String]>([]))
+    let telemetry = try make(server, sinks: [sink]) { error in errors.withLock { $0.append("\(error)") } }
+    telemetry.startSpan("a").end()
+    telemetry.event("e")
+    let report = await telemetry.shutdown()
+    #expect(!report.isComplete && report.logs.isEmpty && report.metrics.isEmpty)
+    #expect(report.traces as? [Telemetry.ExportError] == [.rejected(status: 401, message: "who are you")])
+    #expect(report.description == "traces: the collector answered 401: who are you")
+    #expect(errors.withLock { $0 } == ["the collector answered 401: who are you"])
+    #expect(
+      sink.dropped.map(\.attributes) == [["o11y.signal": "traces", "error.type": "Libo11y.Telemetry.ExportError"]])
+    #expect(try !received(server).contains("o11y.telemetry.dropped"), "the export of logs has ended by then")
+  }
+
+  @Test func aFlushEndsInTimeAndItsExportGoesOn() async throws {
+    let server = try TestServer { _, _ in [.pause(1.5), .send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server)
+    telemetry.startSpan("a").end()
+    async let longer = telemetry.forceFlush(timeout: .seconds(30))
+    let start = Clock.monotonic()
+    let report = await telemetry.forceFlush(timeout: .milliseconds(500))
+    #expect(seconds(since: start) < 1.4)
+    #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")] && report.logs.isEmpty)
+    #expect(await longer.isComplete, "another caller still waits for the same export")
+    #expect(try received(server) == ["a"])
+    #expect(await telemetry.forceFlush(timeout: .zero).isComplete, "there is nothing to wait for")
+  }
+
+  @Test func aShutdownEndsInTime() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    let sink = Sink()
+    let telemetry = try make(server, sinks: [sink])
+    telemetry.startSpan("a").end()
+    telemetry.event("e")
+    let start = Clock.monotonic()
+    async let first = telemetry.shutdown(timeout: .seconds(4))
+    try await Task.sleep(nanoseconds: 50_000_000)
+    let second = await telemetry.shutdown(timeout: .milliseconds(100))
+    #expect(seconds(since: start) < 3)
+    #expect(second.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")])
+    let report = await first
+    #expect((3.8..<8).contains(seconds(since: start)))
+    for errors in [report.traces, report.logs] {
+      guard case .timedOut? = errors.first as? Telemetry.ExportError else {
+        Issue.record("\(errors)")
+        continue
+      }
+    }
+    #expect(sink.dropped.map { $0.attributes["o11y.signal"] } == ["traces", "logs"])
+    #expect(await telemetry.shutdown().traces.count == 1, "a later call gets the same report")
+    #expect(sink.dropped.count == 2)
+  }
+
+  @Test func saysWhatWentWrongBeforeTheTimeEnded() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(503, "busy", headers: "Retry-After: 60\r\n"))] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
+    telemetry.startSpan("a").end()
+    let want = Telemetry.ExportError.timedOut(reason: "the collector answered 503: busy")
+    #expect(await telemetry.forceFlush(timeout: .seconds(1)).traces as? [Telemetry.ExportError] == [want])
+    #expect(await telemetry.shutdown(timeout: .seconds(1)).traces as? [Telemetry.ExportError] == [want])
+    #expect(server.requests.count == 1)
+  }
+
+  /// Nothing that an application does in a log sink holds a caller longer than it wants.
+  @Test func aBlockedSinkHoldsNoCaller() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    defer { server.stop() }
+    let (entered, leave) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    let sink = Sink { record in
+      guard record.eventName == "o11y.telemetry.dropped" else { return }
+      entered.signal()
+      leave.wait()
+    }
+    let telemetry = try make(server, sinks: [sink])
+    telemetry.startSpan("a").end()
+    let report = await telemetry.shutdown(timeout: .seconds(1))
+    #expect(report.traces as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")])
+    #expect(await telemetry.shutdown().traces.count == 1)
+    leave.signal()
+  }
+
+  @Test func cancellingTheTaskEndsNothing() async throws {
+    let server = try TestServer { _, _ in [.pause(0.2), .send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server)
+    telemetry.startSpan("a").end()
+    let task = Task { await telemetry.shutdown() }
+    task.cancel()
+    #expect(await task.value.isComplete)
+    #expect(try received(server) == ["a"])
+  }
+
+  @Test func waitsWithoutATask() async throws {
+    let server = try TestServer { index, _ in index < 2 ? [.send(TestServer.reply(200))] : [.hang] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"])
+    let isDone = Lock(false)
+    Thread {
+      telemetry.startSpan("a").end()
+      #expect(telemetry.forceFlushAndWait().isComplete)
+      telemetry.startSpan("b").end()
+      #expect(telemetry.forceFlushAndWait().isComplete)
+      telemetry.startSpan("c").end()
+      let start = Clock.monotonic()
+      #expect(telemetry.shutdownAndWait(timeout: .milliseconds(200)).traces.count == 1)
+      #expect(seconds(since: start) < 5)
+      isDone.withLock { $0 = true }
+    }.start()
+    try await eventually { isDone.withLock { $0 } }
+  }
+
+  /// Consent ends while a batch is on its way and another one waits.
+  @Test func aClosedGateStopsWhatIsOnItsWay() async throws {
+    let server = try TestServer { index, _ in index == 0 ? [.hang] : [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let gate = RecordingGate.closed()
+    gate.open()
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"], gate: gate)
+    telemetry.startSpan("old").end()
+    async let flushed = telemetry.forceFlush(timeout: .seconds(20))
+    try await eventually { server.requests.count == 1 }
+    telemetry.startSpan("waiting").end()
+    let start = Clock.monotonic()
+    telemetry.stopRecording()
+    #expect(await flushed.isComplete, "there is nothing left to wait for")
+    #expect(seconds(since: start) < 5)
+    gate.open()
+    telemetry.startSpan("new").end()
+    #expect(await telemetry.forceFlush().isComplete)
+    #expect(try received(server) == ["old", "new"])
+  }
+
+  @Test(arguments: [
+    (Duration.seconds(-1), 0.0), (.zero, 0), (.milliseconds(1500), 1.5), (.seconds(Int64.max), 31_536_000),
+  ])
+  func boundsEveryTimeout(_ duration: Duration, _ want: Double) {
+    let now = DispatchTime.now().uptimeNanoseconds
+    let got = Double(DispatchTime(after: duration).uptimeNanoseconds - now) / 1e9
+    #expect((want..<want + 1).contains(got))
+  }
+}
+
+#if os(macOS) || os(Linux)
+  @Suite(.serialized, .enabled(if: canExport)) struct SignalTests {
+    private func action(_ signal: Int32) -> Bool {
+      var action = sigaction()
+      sigaction(signal, nil, &action)
+      #if canImport(Darwin)
+        return action.__sigaction_u.__sa_handler == nil
+      #else
+        return action.__sigaction_handler.sa_handler == nil
+      #endif
+    }
+
+    @Test func shutsDownOnASignal() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      let handles = try [make(server), make(server)]
+      #expect(action(SIGUSR2), "the signal would end the tests")
+      let tasks = handles.map { telemetry in Task { await telemetry.shutdownOnSignals([SIGUSR2, SIGUSR1]) } }
+      for telemetry in handles { telemetry.startSpan("a").end() }
+      try await eventually { !action(SIGUSR2) }
+      // The sources take a moment more, and the second handle waits on its own.
+      try await Task.sleep(nanoseconds: 200_000_000)
+      kill(getpid(), SIGUSR2)
+      for task in tasks { #expect(await task.value.isComplete) }
+      #expect(try received(server) == ["a", "a"])
+      #expect(action(SIGUSR2) && action(SIGUSR1), "both do what they did before")
+    }
+
+    @Test func shutsDownWhenItsTaskEnds() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      for pause in [0, 100_000_000] as [UInt64] {
+        let telemetry = try make(server)
+        telemetry.startSpan("a").end()
+        let task = Task { await telemetry.shutdownOnSignals([SIGUSR2]) }
+        try await Task.sleep(nanoseconds: pause)
+        task.cancel()
+        #expect(await task.value.isComplete && action(SIGUSR2))
+      }
+      #expect(try received(server) == ["a", "a"])
+    }
+  }
+#endif

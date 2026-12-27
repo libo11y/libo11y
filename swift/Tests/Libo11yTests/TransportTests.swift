@@ -57,7 +57,7 @@ extension HTTPOutcome {
 }
 
 /// Only with an old libcurl under Thread Sanitizer this is false.
-private let canExport = TransportProblem.start() == nil
+let canExport = TransportProblem.start() == nil
 
 @Suite(.enabled(if: canExport)) struct TransportTests {
   @Test func sendsAPost() async throws {

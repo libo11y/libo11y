@@ -89,7 +89,7 @@
         let id = task.taskIdentifier
         transfers[id] = Transfer(task: task, request: request, completion: completion)
         // The limits of a session begin again with every byte that arrives.
-        queue.asyncAfter(deadline: request.deadline) { [weak self] in self?.end(id, .timedOut("no answer")) }
+        queue.async(atDeadline: request.deadline) { [weak self] in self?.end(id, .timedOut("no answer")) }
         if request.mayGoOn != nil { watch(id) }
         task.resume()
       }
@@ -124,7 +124,7 @@
           if isFirst { completion(hasEnded) }
         }
         waiting.append(once)
-        queue.asyncAfter(deadline: deadline) { once(false) }
+        queue.async(atDeadline: deadline) { once(false) }
       }
     }
 

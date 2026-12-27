@@ -57,6 +57,9 @@ struct ExporterConfiguration: Sendable, Equatable {
     guard endpoint.isSecure else { return }
     if let (variable, path) = reader.value("CERTIFICATE") {
       try Self.checkPEM(variable, path)
+      #if canImport(Darwin)
+        if certificates(atPath: path) == nil { throw .invalidCertificate(variable: variable, path: path) }
+      #endif
       certificateAuthority = path
     }
     if let (certificate, key) = try reader.clientCertificate() {

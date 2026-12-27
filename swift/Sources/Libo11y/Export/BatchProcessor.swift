@@ -1,21 +1,25 @@
 import Dispatch
 
 /// Takes finished spans or log records.
-package protocol TelemetryProcessor<Item>: Sendable {
+package protocol TelemetryProcessor<Item>: FlushableProcessor {
   associatedtype Item: Sendable
 
   /// Stores `item`, unless `token` is retired.
   func add(_ item: Item, _ token: RecordingToken)
+}
 
+/// What a processor of any kind of item can do.
+package protocol FlushableProcessor: Sendable {
   /// Forgets what is stored with a retired token, and stops sending it. The gate has closed, and may be open
   /// again.
   func discard()
 
-  /// Calls `completion` once everything that was added before this call is done, with what failed until then.
-  func flush(completion: @escaping @Sendable (ExportFailures) -> Void)
+  /// Calls `completion` once everything that was added before this call is done, with what failed until then, or
+  /// at `deadline`. What is on its way then goes on.
+  func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void)
 
-  /// Takes no more items, and calls `completion` once all others are done, which is soon after `deadline` at
-  /// the latest.
+  /// Takes no more items, and calls `completion` once all others are done, or at `deadline`. Nothing is sent
+  /// after that.
   func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void)
 }
 
@@ -37,6 +41,11 @@ package struct ExportFailures: Sendable {
   }
 
   package var isEmpty: Bool { errors.isEmpty }
+
+  /// The errors, and one more that counts the others.
+  package var summary: [any Error] {
+    errors + (otherCount > 0 ? [Telemetry.ExportError.others(count: otherCount)] : [])
+  }
 }
 
 /// An item and the permission it was made with.
@@ -59,6 +68,9 @@ package protocol TelemetryExporter<Item>: Sendable {
 
   /// Completes the export that is on its way, and every later one, by `deadline`.
   func stop(by deadline: DispatchTime)
+
+  /// What the export that is on its way has run into, or an empty text.
+  var problem: String { get }
 }
 
 /// Keeps items in a bounded queue and exports them in batches.
@@ -104,10 +116,13 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     /// Whether the delay has passed for what is in the queue.
     var isDue = false
     var flushes: [Flush] = []
+    /// How many flushes there were.
+    var flushCount = 0
   }
 
   /// Someone waits until the first `target` items are done.
   fileprivate struct Flush {
+    let number: Int
     let target: Int
     var failures = ExportFailures()
     let completion: @Sendable (ExportFailures) -> Void
@@ -158,17 +173,29 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 
   package func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
     state.withLock { $0.isClosed = true }
+    // The flush comes first, so it hears of what the exporter gives up at once.
+    flush(by: deadline, completion: completion)
     exporter.stop(by: deadline)
-    flush(completion: completion)
   }
 
-  package func flush(completion: @escaping @Sendable (ExportFailures) -> Void) {
-    let (finished, step) = state.withLock { state in
-      state.flushes.append(Flush(target: state.added, completion: completion))
-      return (state.takeFinishedFlushes(), state.nextStep(limits))
+  package func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+    let (number, finished, step) = state.withLock { state in
+      state.flushCount += 1
+      state.flushes.append(Flush(number: state.flushCount, target: state.added, completion: completion))
+      return (state.flushCount, state.takeFinishedFlushes(), state.nextStep(limits))
     }
     take(step)
     for flush in finished { flush() }
+    if !finished.isEmpty { return }
+    queue.async(atDeadline: deadline) { [self] in
+      let late: Flush? = state.withLock { state in
+        guard let index = state.flushes.firstIndex(where: { $0.number == number }) else { return nil }
+        return state.flushes.remove(at: index)
+      }
+      guard var late else { return }
+      late.failures.add(Telemetry.ExportError.timedOut(reason: exporter.problem))
+      late.completion(late.failures)
+    }
   }
 
   fileprivate enum Step { case nothing, export, wait(timer: Int) }
@@ -286,7 +313,9 @@ package final class MemoryProcessor<Item: Sendable>: TelemetryProcessor {
 
   package func discard() { state.withLock { $0.removeAll { $0.token.isRetired } } }
 
-  package func flush(completion: @escaping @Sendable (ExportFailures) -> Void) { completion(ExportFailures()) }
+  package func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+    completion(ExportFailures())
+  }
 
   package func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
     completion(ExportFailures())

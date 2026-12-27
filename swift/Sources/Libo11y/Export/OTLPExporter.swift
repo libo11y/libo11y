@@ -45,6 +45,8 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private var current: Export?
   /// The deadline of the shutdown.
   private var end: DispatchTime?
+  /// The last failure of the current export, for any thread.
+  private let lastProblem = Lock("")
 
   init(
     _ configuration: ExporterConfiguration, _ transport: any HTTPTransport, retry: Retry = Retry(),
@@ -84,7 +86,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   func stop(by deadline: DispatchTime) {
     queue.async { [self] in
       end = deadline
-      queue.asyncAfter(deadline: deadline) { [self] in
+      queue.async(atDeadline: deadline) { [self] in
         current?.cancel?()
         finish(.failure(timedOut))
       }
@@ -98,6 +100,8 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     }
   }
 
+  var problem: String { lastProblem.withLock { $0 } }
+
   private var timedOut: Telemetry.ExportError {
     .timedOut(reason: current?.lastFailure?.description ?? "")
   }
@@ -105,6 +109,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   private func finish(_ result: Result<Void, Telemetry.ExportError>) {
     guard let export = current else { return }
     current = nil
+    lastProblem.withLock { $0 = "" }
     export.completion(result.mapError { $0 })
   }
 
@@ -183,6 +188,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     let wait = max(export.interval * (0.5 + retry.random()), throttle ?? 0)
     export.interval = min(export.interval * retry.factor, retry.longest)
     export.lastFailure = failure
+    lastProblem.withLock { $0 = failure.description }
     export.step += 1
     let step = export.step
     // A year is longer than any deadline, and a larger number could overflow.

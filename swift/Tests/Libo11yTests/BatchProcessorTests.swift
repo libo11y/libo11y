@@ -27,7 +27,13 @@ private final class ManualExporter: TelemetryExporter {
   }
 
   func discard() { state.withLock { $0.discards += 1 } }
-  func stop(by deadline: DispatchTime) { state.withLock { $0.end = deadline } }
+  func stop(by deadline: DispatchTime) {
+    state.withLock { $0.end = deadline }
+    if failsOnStop { state.withLock { $0.completions.removeFirst() }(.failure(Failed())) }
+  }
+  let problem = "refused"
+  private let failsOnStop: Bool
+  init(failsOnStop: Bool = false) { self.failsOnStop = failsOnStop }
 
   var discards: Int { state.withLock { $0.discards } }
   var end: DispatchTime? { state.withLock { $0.end } }
@@ -127,6 +133,7 @@ func eventually(_ condition: () -> Bool) async throws {
       }
       func discard() {}
       func stop(by deadline: DispatchTime) {}
+      let problem = ""
     }
     let exporter = ImmediateExporter()
     var limits = BatchProcessor<Int>.Limits()
@@ -196,7 +203,7 @@ func eventually(_ condition: () -> Bool) async throws {
     let results = Lock<[Bool]>([])
     processor.queue.sync {
       for item in 1...2 { processor.add(item, other) }
-      processor.flush { failures in results.withLock { $0.append(failures.isEmpty) } }
+      processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures.isEmpty) } }
       gate.close()
       for item in 3...5 { processor.add(item, own) }
       #expect(processor.droppedCount == 1 && results.withLock { $0 } == [true])
@@ -215,7 +222,7 @@ func eventually(_ condition: () -> Bool) async throws {
     let results = Lock<[Int]>([])
     processor.queue.sync {
       processor.add(1, own)
-      processor.flush { _ in results.withLock { $0.append(1) } }
+      processor.flush(by: .now() + 60) { _ in results.withLock { $0.append(1) } }
       processor.add(2, other)
       processor.add(3, own)
       gate.close()
@@ -237,7 +244,7 @@ func eventually(_ condition: () -> Bool) async throws {
     // The processor starts its work only after all of this.
     try processor.queue.sync {
       processor.add(1, try #require(gate.token))
-      processor.flush { failures in results.withLock { $0.append(failures.isEmpty) } }
+      processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures.isEmpty) } }
       gate.close()
       gate.open()
       processor.add(2, try #require(gate.token))
@@ -257,9 +264,9 @@ func eventually(_ condition: () -> Bool) async throws {
     for item in 1...2 { processor.add(item, token) }
     try await eventually { exporter.batches == [[1, 2]] }
     let results = Lock<[Bool]>([])
-    processor.flush { failures in results.withLock { $0.append(failures.isEmpty) } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures.isEmpty) } }
     for item in 3...4 { processor.add(item, token) }
-    processor.flush { failures in results.withLock { $0.append(failures.isEmpty) } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures.isEmpty) } }
     gate.close()
     processor.discard()
     processor.queue.sync {}
@@ -283,14 +290,14 @@ func eventually(_ condition: () -> Bool) async throws {
     processor.add(5, try #require(gate.token))
     // Two retired items make a batch of nothing, and the flush goes on behind them.
     let flushed = Lock(false)
-    processor.flush { _ in flushed.withLock { $0 = true } }
+    processor.flush(by: .now() + 60) { _ in flushed.withLock { $0 = true } }
     try await exporter.complete()
     try await exporter.complete()
     try await eventually { flushed.withLock { $0 } }
     #expect(exporter.batches == [[1, 2], [5]])
     processor.add(6, try #require(gate.token))
     processor.discard()
-    processor.flush { _ in }
+    processor.flush(by: .now() + 60) { _ in }
     try await exporter.complete()
     #expect(exporter.batches.last == [6])
   }
@@ -306,7 +313,7 @@ func eventually(_ condition: () -> Bool) async throws {
       if item == 1 { gate.close() }
     }
     let token = try #require(gate.token)
-    processor.flush { _ in }
+    processor.flush(by: .now() + 60) { _ in }
     try await exporter.complete()
     #expect(exporter.batches == [[2]] && exporter.tokens.first === token)
     gate.close()
@@ -319,17 +326,17 @@ func eventually(_ condition: () -> Bool) async throws {
     let token = try #require(token)
     for item in 1...3 { processor.add(item, token) }
     let results = Lock<[String]>([])
-    processor.flush { failures in results.withLock { $0.append("first \(failures.isEmpty)") } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append("first \(failures.isEmpty)") } }
     processor.queue.sync {}
     #expect(exporter.batches == [[1, 2]], "a flush starts no second export")
     processor.add(4, token)
-    processor.flush { failures in results.withLock { $0.append("second \(failures.isEmpty)") } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append("second \(failures.isEmpty)") } }
     try await exporter.complete()
     #expect(results.withLock { $0 }.isEmpty)
     try await exporter.complete(.failure(Failed()))
     try await eventually { results.withLock { $0 } == ["first false", "second false"] }
     #expect(exporter.batches == [[1, 2], [3, 4]])
-    processor.flush { failures in results.withLock { $0.append("third \(failures.isEmpty)") } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append("third \(failures.isEmpty)") } }
     #expect(results.withLock { $0.last } == "third true", "nothing is waiting")
   }
 
@@ -346,7 +353,7 @@ func eventually(_ condition: () -> Bool) async throws {
     processor.add(2, old)
     gate.open()
     processor.add(3, try #require(gate.token))
-    processor.flush { _ in flushed.withLock { $0 = true } }
+    processor.flush(by: .now() + 60) { _ in flushed.withLock { $0 = true } }
     try await exporter.complete()
     try await eventually { flushed.withLock { $0 } }
     #expect(exporter.batches == [[3]])
@@ -360,7 +367,7 @@ func eventually(_ condition: () -> Bool) async throws {
     processor.add(1, try #require(gate.token))
     gate.close()
     let flushed = Lock(false)
-    processor.flush { _ in flushed.withLock { $0 = true } }
+    processor.flush(by: .now() + 60) { _ in flushed.withLock { $0 = true } }
     try await eventually { flushed.withLock { $0 } }
     #expect(exporter.batches.isEmpty)
   }
@@ -380,8 +387,40 @@ func eventually(_ condition: () -> Bool) async throws {
     try await eventually { failures.withLock { $0 != nil } }
     #expect(exporter.batches == [[1, 2], [3]] && failures.withLock { $0?.errors.first is Failed })
     let isDone = Lock(false)
-    processor.flush { found in isDone.withLock { $0 = found.isEmpty } }
+    processor.flush(by: .now() + 60) { found in isDone.withLock { $0 = found.isEmpty } }
     #expect(isDone.withLock { $0 }, "nothing came after it")
+  }
+
+  /// An exporter can give up at once when there is no time left.
+  @Test func aShutdownHearsOfWhatItEnds() async throws {
+    let exporter = ManualExporter(failsOnStop: true)
+    let processor = processor(exporter)
+    let token = try #require(token)
+    for item in 1...2 { processor.add(item, token) }
+    try await eventually { !exporter.batches.isEmpty }
+    let failures = Lock<ExportFailures?>(nil)
+    processor.shutdown(by: .now() + 60) { found in failures.withLock { $0 = found } }
+    try await eventually { failures.withLock { $0?.errors.first is Failed } }
+  }
+
+  @Test func aFlushEndsAtItsDeadlineAndTheExportGoesOn() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10)
+    let token = try #require(token)
+    for item in 1...3 { processor.add(item, token) }
+    let results = Lock<[ExportFailures]>([])
+    let start = Clock.monotonic()
+    processor.flush(by: .now() + 2) { failures in results.withLock { $0.append(failures) } }
+    processor.flush(by: .now() + 60) { failures in results.withLock { $0.append(failures) } }
+    try await exporter.complete(.failure(Failed()))
+    try await eventually { results.withLock { $0.count } == 1 }
+    #expect(Clock.monotonic() - start >= 2_000_000_000)
+    let errors = results.withLock { $0.first?.errors } ?? []
+    #expect(errors.count == 2 && errors.first is Failed)
+    #expect(errors.last as? Telemetry.ExportError == .timedOut(reason: "refused"))
+    try await exporter.complete()
+    try await eventually { results.withLock { $0.count } == 2 }
+    #expect(exporter.batches == [[1, 2], [3]] && results.withLock { $0.last?.errors.count } == 1)
   }
 
   @Test func theExporterHearsOfAClosedGate() {
@@ -396,6 +435,7 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(failures.isEmpty)
     for number in [1, 1, 2, 3, 4, 5, 6] { failures.add(Failed(number: number)) }
     #expect(failures.errors.compactMap { ($0 as? Failed)?.number } == [1, 2, 3, 4, 5] && failures.otherCount == 2)
+    #expect(failures.summary.count == 6 && failures.summary.last as? Telemetry.ExportError == .others(count: 2))
   }
 
   @Test func reportsWhatDidNotFitOnce() async throws {

@@ -18,6 +18,8 @@ public final class Telemetry: Sendable {
     var spanLimits = SpanLimits()
     var spanProcessors: [any TelemetryProcessor<SpanData>] = []
     var logs = LogPipeline()
+    /// What the exporters of the processors send with.
+    var transports: [any HTTPTransport] = []
     var report: @Sendable (any Error) -> Void = { _ in }
   }
 
@@ -35,6 +37,8 @@ public final class Telemetry: Sendable {
   let spanLimits: SpanLimits
   let spanProcessors: [any TelemetryProcessor<SpanData>]
   let logs: LogPipeline
+  let transports: [any HTTPTransport]
+  let lifecycle = Lock(Lifecycle.running)
   /// Reports a problem of libo11y itself. It never logs through this handle.
   let report: @Sendable (any Error) -> Void
   let violations = ViolationCounter()
@@ -53,6 +57,7 @@ public final class Telemetry: Sendable {
     var logs = parts.logs
     if parts.isDisabled { logs.processors = [] }
     self.logs = logs
+    transports = parts.transports
     report = parts.report
   }
 

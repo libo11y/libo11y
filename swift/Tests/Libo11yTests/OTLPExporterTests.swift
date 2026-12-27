@@ -264,7 +264,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
 
   @Test func aWaitLeavesOutWhatWasRetiredInIt() async throws {
     let (gate, mine) = try openGate()
-    let subject = Subject(ManualTransport(.failed("x"), ok), first: 1)
+    let subject = Subject(ManualTransport(.failed("x"), ok), first: 3)
     subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
     try await eventually { subject.bodies.count == 1 }
     gate.close()

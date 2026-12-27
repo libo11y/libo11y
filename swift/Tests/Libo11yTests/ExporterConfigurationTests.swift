@@ -18,6 +18,20 @@ private func configuration(_ variables: [String: String], reports: Int = 0) thro
   try configuration(.traces, variables, reports: reports)
 }
 
+private let certificate = """
+  -----BEGIN CERTIFICATE-----
+  MIIBdDCCARugAwIBAgIUNWrJ4h0UgfLGSBbERFfWP30A5DUwCgYIKoZIzj0EAwIw
+  DzENMAsGA1UEAwwEdGVzdDAgFw0yNjEyMjcxODQwMDFaGA8yMTI2MTIwMzE4NDAw
+  MVowDzENMAsGA1UEAwwEdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABEao
+  o/I8fQmp8qbtXgkNZlhBl+HdpJMl2pRQCU6GhlHPO7EFHRW1l45aGvjcAEwPROXk
+  8LM/J3OOLHOWIomJ0J6jUzBRMB0GA1UdDgQWBBROzY09+mH0/cHJSdYvLe3lga31
+  6zAfBgNVHSMEGDAWgBROzY09+mH0/cHJSdYvLe3lga316zAPBgNVHRMBAf8EBTAD
+  AQH/MAoGCCqGSM49BAMCA0cAMEQCIB48knYqnfZcv+tU3ptZfSEoACCDkfDo/UNF
+  OCntIyrpAiAgOYej4KI6SZ3sNhabbjZ66eCr+AgboQv0SECb3a/r5Q==
+  -----END CERTIFICATE-----
+
+  """
+
 @Suite struct ExporterConfigurationTests {
   @Test(arguments: Signal.allCases) func defaults(_ signal: Signal) throws {
     let found = try configuration(signal, [:])
@@ -110,7 +124,7 @@ private func configuration(_ variables: [String: String], reports: Int = 0) thro
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let (good, bad) = (directory.appendingPathComponent("a.pem").path, directory.appendingPathComponent("b.pem").path)
-    try Data("# mine\n-----BEGIN CERTIFICATE-----\n".utf8).write(to: URL(fileURLWithPath: good))
+    try Data(("# mine\n" + certificate).utf8).write(to: URL(fileURLWithPath: good))
     try Data("nothing".utf8).write(to: URL(fileURLWithPath: bad))
     let secure = ["ENDPOINT": "https://c"]
     func with(_ more: [String: String]) -> [String: String] { secure.merging(more) { $1 } }
