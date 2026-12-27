@@ -6,6 +6,8 @@ import Libo11yPolicy
 public final class Telemetry: Sendable {
   /// What a handle is made of.
   struct Parts {
+    var resource = Resource.empty
+    var configuration: [String: String] = [:]
     var gate = RecordingGate.alwaysOpen()
     var carrier: any ContextCarrier = TaskLocalCarrier()
     var policy: SensitivityPolicy
@@ -19,6 +21,10 @@ public final class Telemetry: Sendable {
     var report: @Sendable (any Error) -> Void = { _ in }
   }
 
+  let resource: Resource
+  /// The configuration that this handle works with, as `o11y.config.*` attributes. The startup summary has
+  /// the same.
+  public let effectiveConfiguration: [String: String]
   package let gate: RecordingGate
   let carrier: any ContextCarrier
   let policy: SensitivityPolicy
@@ -33,6 +39,8 @@ public final class Telemetry: Sendable {
   let violations = ViolationCounter()
 
   init(_ parts: Parts) {
+    resource = parts.resource
+    effectiveConfiguration = parts.configuration
     gate = parts.gate
     carrier = parts.carrier
     policy = parts.policy

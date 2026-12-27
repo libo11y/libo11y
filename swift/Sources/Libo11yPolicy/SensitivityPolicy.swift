@@ -51,6 +51,11 @@ package struct SensitivityPolicy: Sendable {
   private let mode: PIIMode
   private let appClasses: [String: Spec.Sensitivity]
 
+  /// Drops personal data and knows no application registry.
+  package static let standard = SensitivityPolicy()
+
+  private init() { (mode, appClasses) = (.drop, [:]) }
+
   package init(mode: PIIMode, registries: [AppRegistry] = []) throws(Failure) {
     if case .hash(let key) = mode, key.bytes.count < PIIHashKey.minimumByteCount { throw .hashKeyTooShort }
     var namespaces: Set<String> = []

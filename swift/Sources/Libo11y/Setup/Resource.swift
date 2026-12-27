@@ -12,6 +12,13 @@ struct Resource: Sendable {
   /// The identity rules that are not met, by the value of `o11y.rule`.
   let identityViolations: [String]
 
+  /// The resource of a handle that sends nothing.
+  static let empty = Resource()
+
+  private init() {
+    (attributes, usesVersionFallback, violations, identityViolations) = ([:], false, Violations(), [])
+  }
+
   static let fallbackVersion = "0.0.0-unknown"
 
   /// Finds the attributes, checks the identity and applies `policy`. `report` gets each problem that does

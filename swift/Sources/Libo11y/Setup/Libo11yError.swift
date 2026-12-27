@@ -17,6 +17,10 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
   case duplicateNamespace(String)
   /// `OTEL_PROPAGATORS` names a propagator that libo11y does not have.
   case unknownPropagator(String)
+  /// An `OTEL_*_EXPORTER` variable names something other than `otlp` and `none`.
+  case unknownExporter(variable: String, name: String)
+  /// A log sink did not take the startup summary.
+  case startupSummaryRejected(reason: String)
 
   public var description: String {
     switch self {
@@ -31,6 +35,9 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
     case .duplicateNamespace(let namespace):
       "o11y: invalid application registry: two declare namespace \(goQuote(namespace.utf8))"
     case .unknownPropagator(let name): "o11y: building propagator: \(goQuote(name.utf8)): unknown propagator"
+    case .unknownExporter(let variable, let name):
+      "o11y: \(variable): unknown exporter \(goQuote(name.utf8)), want otlp or none"
+    case .startupSummaryRejected(let reason): "o11y: startup canary rejected by log pipeline: \(reason)"
     }
   }
 }

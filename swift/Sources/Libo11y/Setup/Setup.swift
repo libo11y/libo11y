@@ -1,0 +1,199 @@
+import Libo11yPolicy
+import Libo11ySpec
+import Logging
+
+/// A setting that libo11y could not use. Setup goes on with the default.
+struct ConfigurationProblem: Error, CustomStringConvertible {
+  let description: String
+}
+
+extension Libo11y {
+  private enum Default {
+    case unset
+    /// A call to `setup` is on its way.
+    case claimed
+    case set(Telemetry)
+  }
+
+  private static let processDefault = Lock(Default.unset)
+
+  /// The handle that ``setup(_:)`` made, or one that records nothing before that.
+  public static var current: Telemetry {
+    processDefault.withLock { if case .set(let telemetry) = $0 { telemetry } else { .inert } }
+  }
+
+  /// Builds a telemetry pipeline and makes it the default of the process. Call it once, early in the program.
+  ///
+  /// ```swift
+  /// let telemetry = try Libo11y.setup(.init(serviceName: "shop", deploymentEnvironment: .production))
+  /// LoggingSystem.bootstrap(telemetry.logHandler(label:))
+  /// ```
+  ///
+  /// It never waits for a collector. An application that must run without telemetry can go on with
+  /// ``Telemetry/inert`` when this throws.
+  public static func setup(_ options: Options) throws(Libo11yError) -> Telemetry {
+    let isClaimed = processDefault.withLock { state in
+      guard case .unset = state else { return false }
+      state = .claimed
+      return true
+    }
+    guard isClaimed else { throw .alreadySetup }
+    // The log sinks of the application run from here on, so the lock is not held.
+    do {
+      let telemetry = try make(options)
+      if options.writesStartupSummary { try telemetry.writeStartupSummary() }
+      processDefault.withLock { $0 = .set(telemetry) }
+      return telemetry
+    } catch {
+      processDefault.withLock { $0 = .unset }
+      throw error
+    }
+  }
+
+  /// Builds a telemetry pipeline that is not the default of the process, for a test or for a second pipeline.
+  public static func make(_ options: Options) throws(Libo11yError) -> Telemetry {
+    try make(options, gate: .alwaysOpen())
+  }
+
+  /// Builds a pipeline whose recording `gate` decides about, and which keeps its context in `carrier`.
+  package static func make(
+    _ options: Options, gate: RecordingGate, carrier: (any ContextCarrier)? = nil
+  ) throws(Libo11yError) -> Telemetry {
+    let report = options.errorHandler ?? { [handler = DefaultErrorHandler()] in handler.report(String(describing: $0)) }
+    let problem: (String) -> Void = { report(ConfigurationProblem(description: $0)) }
+    let variables = options.environment.variables
+
+    let policy: SensitivityPolicy
+    do {
+      policy = try SensitivityPolicy(mode: options.piiMode, registries: options.appRegistries)
+    } catch {
+      switch error {
+      case .hashKeyTooShort: throw .hashKeyTooShort
+      case .duplicateNamespace(let namespace): throw .duplicateNamespace(namespace)
+      }
+    }
+    var parts = Telemetry.Parts(policy: policy)
+    parts.resource = try Resource(options, variables: variables, policy: policy, report: problem)
+    parts.gate = gate
+    if let carrier { parts.carrier = carrier }
+    parts.report = report
+
+    let disabled = variables["OTEL_SDK_DISABLED"]?.lowercased()
+    parts.isDisabled = disabled == "true"
+    if let disabled, disabled != "true", disabled != "false" {
+      problem("OTEL_SDK_DISABLED is neither true nor false. Telemetry stays on")
+    }
+
+    let propagators: [any Telemetry.Propagator]
+    if let chosen = options.propagators {
+      propagators = chosen
+    } else {
+      propagators = try propagatorNames(variables["OTEL_PROPAGATORS"]).compactMap(propagator(named:))
+    }
+    parts.propagators = Propagators(propagators, allowsBaggage: options.allowsBaggage)
+
+    parts.sampler =
+      options.sampler
+      ?? .init(
+        name: variables["OTEL_TRACES_SAMPLER"], argument: variables["OTEL_TRACES_SAMPLER_ARG"], report: problem)
+    parts.spanLimits = SpanLimits(variables)
+    parts.spanProcessors = options.spanProcessors
+
+    parts.logs.level = options.logLevel
+    parts.logs.replace = options.replaceLogAttribute
+    parts.logs.sinks = (options.writesLogsToConsole ? [ConsoleSink()] : []) + options.logSinks
+    parts.logs.limits = LogLimits(variables)
+    parts.logs.processors = options.logProcessors
+
+    var configuration = [
+      "console": options.writesLogsToConsole ? "json" : "off", "level": options.logLevel.severityText,
+      "sampler": samplerName(options, variables), "propagators": propagatorSummary(parts.propagators, options),
+    ]
+    for signal in ["traces", "metrics", "logs"] {
+      configuration[signal] = try exporterName(signal, options, variables, isDisabled: parts.isDisabled)
+    }
+    if parts.resource.usesVersionFallback { configuration["service_version_fallback"] = "true" }
+    for name in ["endpoint", "traces_endpoint", "metrics_endpoint", "logs_endpoint"] {
+      if let endpoint = variables["OTEL_EXPORTER_OTLP_" + name.uppercased()] {
+        configuration[name] = sanitizedEndpoint(endpoint)
+      }
+    }
+    parts.configuration = .init(uniqueKeysWithValues: configuration.map { ("\(Spec.Attr.config).\($0)", $1) })
+
+    let telemetry = Telemetry(parts)
+    telemetry.violations.add(parts.resource.violations, on: .resource)
+    for rule in parts.resource.identityViolations { telemetry.violations.add(rule, on: .resource) }
+    return telemetry
+  }
+
+  /// The names in `OTEL_PROPAGATORS`, or the default ones.
+  private static func propagatorNames(_ list: String?) throws(Libo11yError) -> [String] {
+    let names = (list ?? "").split(separator: ",").map { trimmed(String($0)) }.filter { !$0.isEmpty }
+    for name in names where propagator(named: name) == nil && name != "none" { throw .unknownPropagator(name) }
+    if names.contains("none") { return [] }
+    return names.isEmpty ? ["tracecontext", "baggage"] : names
+  }
+
+  private static func propagator(named name: String) -> (any Telemetry.Propagator)? {
+    switch name {
+    case "tracecontext": Telemetry.TraceContextPropagator()
+    case "baggage": Telemetry.BaggagePropagator()
+    default: nil
+    }
+  }
+
+  private static func propagatorSummary(_ propagators: Propagators, _ options: Options) -> String {
+    if !propagators.fields.isEmpty { return propagators.fields.joined(separator: ",") }
+    return options.propagators == nil ? "none" : "custom"
+  }
+
+  /// The name of the sampler as `OTEL_TRACES_SAMPLER` spells it, or the description of the option.
+  private static func samplerName(_ options: Options, _ variables: [String: String]) -> String {
+    if let sampler = options.sampler { return sampler.description }
+    let known = [
+      "always_on", "always_off", "traceidratio", "parentbased_always_on", "parentbased_always_off",
+      "parentbased_traceidratio",
+    ]
+    let name = trimmed(variables["OTEL_TRACES_SAMPLER"] ?? "").lowercased()
+    return known.contains(name) ? name : "parentbased_always_on"
+  }
+
+  private static func exporterName(
+    _ signal: String, _ options: Options, _ variables: [String: String], isDisabled: Bool
+  ) throws(Libo11yError) -> String {
+    let variable = "OTEL_\(signal.uppercased())_EXPORTER"
+    let name = trimmed(variables[variable] ?? "")
+    guard ["", "otlp", "none"].contains(name) else { throw .unknownExporter(variable: variable, name: name) }
+    if isDisabled { return "none" }
+    let isInjected =
+      signal == "traces" && !options.spanProcessors.isEmpty || signal == "logs" && !options.logProcessors.isEmpty
+    if isInjected { return "injected" }
+    if case .hermetic = options.environment { return "none" }
+    return name.isEmpty ? "otlp" : name
+  }
+}
+
+extension Telemetry {
+  /// A handle for an application that goes on without telemetry. It records nothing and passes an inbound
+  /// trace on. Its loggers write to the console, except on iOS.
+  public static let inert = {
+    var logs = LogPipeline()
+    if Libo11y.Options().writesLogsToConsole { logs.sinks = [ConsoleSink()] }
+    var parts = Parts(policy: .standard)
+    parts.logs = logs
+    parts.isDisabled = true
+    return Telemetry(parts)
+  }()
+
+  /// Writes the configuration through the whole log pipeline, so a sink that does not work fails setup and
+  /// not a record that somebody needs later.
+  fileprivate func writeStartupSummary() throws(Libo11yError) {
+    var attributes = effectiveConfiguration.mapValues { AttributeValue.string($0) }
+    for key in ["service.name", "service.version"] { attributes[key] = resource.attributes[key] }
+    do {
+      try write(.info, Spec.Event.telemetryConfigured, attributes, eventName: Spec.Event.telemetryConfigured)
+    } catch {
+      throw .startupSummaryRejected(reason: String(describing: error))
+    }
+  }
+}
