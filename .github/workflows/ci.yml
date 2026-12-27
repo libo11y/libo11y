@@ -428,14 +428,15 @@ jobs:
         run: make zig-integrations-check ZIG_BUILD_J=4
 
   # The Swift package on Linux with the lowest and current toolchains. The
-  # lowest is the first that lets an app turn on a package trait.
+  # lowest is the first that lets an app turn on a package trait. Ubuntu
+  # 22.04 (jammy) has the oldest libcurl.
   swift:
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        swift: ["6.2.4", "6.4.4"]
+        swift: ["6.2.4", "6.2.4-jammy", "6.4.4"]
     steps:
       - uses: actions/checkout@v7
         with:

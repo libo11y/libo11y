@@ -182,7 +182,7 @@ State is guarded by one internal lock type, which wraps `OSAllocatedUnfairLock` 
 
 Every handle has a recording gate. On a server handle it is always open. On a RUM handle it is open while consent is granted, and it covers every leg. Two other switches are separate from the gate, and neither retires a token or clears a queue.
 
-- **`OTEL_SDK_DISABLED=true`** stops spans, metrics, OTLP and header injection. An inbound trace is still read, and records, the console leg and extra sinks keep working and stay correlated with it, as in Go.
+- **`OTEL_SDK_DISABLED=true`** stops spans, metrics and OTLP. An inbound trace is still read and still passed on: the HTTP clients inject the inbound trace and baggage under the usual destination rules, so a disabled service does not cut a trace in two. With no inbound trace there is no `traceparent` to send. Records, the console leg and extra sinks keep working and stay correlated. Go does the same. A RUM handle never reads this variable.
 - **Remote configuration with `enabled: false`** stops the RUM collectors and header injection. It first ends the open view, whose summary is sent, because consent still holds.
 
 Opening the gate creates a new recording token. Closing it retires that token.
@@ -191,9 +191,9 @@ Opening the gate creates a new recording token. Closing it retires that token.
 - A span, record, measurement or request keeps the token it started with. The pipeline checks the token under the lock that commits the work: in an instrument, in a queue, before a file is written and before each send. Work with a retired token is discarded.
 - The task-local context holds a token. If the token is retired, the context reads as empty, so a suspended task cannot pass an old trace, baggage or session into a new grant.
 - Closing the gate clears series, observable baselines, exemplars and queues, and cancels sends.
-- On a RUM handle, an observable counter series without a baseline only sets one, and that value is never exported. The baseline belongs to the series as the callback reported it, before the policy or a view merges series. libo11y takes the change of each source series first and merges the changes. It keeps a hash of the source attributes and not their values, for at most 2000 source series, and drops the rest. This covers the first value after a grant, a series that appears late, one that stops and comes back, and a callback that was stuck. The cost is the first value of a new series. An observable up-down counter reports a level, so a RUM handle refuses it like a gauge.
+- On a RUM handle, an observable counter series without a baseline only sets one, and that value is never exported. This covers the first value after a grant, a series that appears late, one that stops and comes back, and a callback that was stuck. The cost is the first value of a new series. An observable up-down counter reports a level, so a RUM handle refuses it like a gauge.
 - A recording made inside an observable callback uses the token the callback started with.
-- While the gate is closed or either switch is off, the HTTP client injects nothing and removes propagation headers.
+- While the gate is closed, or remote configuration has `enabled: false`, the HTTP client injects nothing and removes propagation headers.
 
 Closing the gate cannot recall bytes that a server already received. No new send starts, and a late reply changes nothing.
 
@@ -228,7 +228,7 @@ libo11y implements counters, up-down counters, histograms with explicit buckets,
 - An instrument that no view matches uses the default aggregation. A matching view replaces the default.
 - For each measurement the policy runs first, then the view's attribute filter, then the series limit. A stream holds 2000 series for each reader, plus one overflow series with `otel.metric.overflow=true`. Delta collection resets the count.
 - When a callback reports one attribute set twice in a collection, counters and up-down counters add the values and gauges keep the last one.
-- A delta observable counter reports the change since the reader's previous collection. A series loses its baseline when its callback finishes without reporting it, as in Go. A callback that did not finish changes no baseline. A lower value than before counts as a restart from zero. Go reports a negative change there, and PARITY.md records the difference.
+- A delta observable counter reports the change since the reader's previous collection. The baseline belongs to the series as the callback reported it, before the policy or a view merges series. libo11y takes the change of each source series first and merges the changes, on every handle. It keeps a hash of the source attributes and not their values, for at most 2000 source series, and drops the rest. A series loses its baseline when its callback finishes without reporting it, as in Go. A callback that did not finish changes no baseline. A lower value than before counts as a restart from zero. Go reports a negative change there, and PARITY.md records the difference.
 - An integer sum that would overflow stays at the limit and is reported to the error handler.
 - Exemplars use the aligned histogram and fixed-size reservoirs and are kept when they have no attributes. The default filter is trace-based.
 - PII attributes are dropped in `drop` and `hash` mode and kept in explicit `allow` mode, as SPEC.md section 5 requires.
@@ -243,18 +243,19 @@ libo11y encodes OTLP protobuf itself. The encoder writes the message types that 
 
 The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure.
 
-It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When libo11y stopped the reply, the collector's status decides the result, so a 200 that was cut short is a success with an unknown partial-success count and is not sent again. The status is the collector's final one, never a 1xx or a proxy's answer to `CONNECT`. Without one, the transfer failed and is retried.
+It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When libo11y stopped the reply, the collector's status decides the result, so a 200 that was cut short is a success with an unknown partial-success count and is not sent again. A final 2xx whose connection drops during the reply is the same. The status is the collector's final one, never a 1xx or a proxy's answer to `CONNECT`. Without one, the transfer failed and is retried.
 
-A configured CA file replaces the system's roots on every platform. On Apple platforms, Foundation buffers the whole body of a refused redirect first, and PARITY.md records this.
+A configured CA file replaces the system's roots on every platform. Without one, libcurl's own defaults stay as they are. On Apple platforms, Foundation buffers the whole body of a refused redirect first, and PARITY.md records this.
 
 On Linux:
 
-- Setup calls `curl_global_init` once for the process. Loading the binary does not, because a host may start libcurl itself with its own allocator. libo11y never calls `curl_global_cleanup`, because the host may share libcurl. Before libcurl 7.84 the call is not safe while another thread uses libcurl, and the README says to set up libo11y before that. Setup throws a typed error if libcurl has no TLS or a resolver that blocks.
+- Setup calls `curl_global_init` once for the process. Loading the binary does not, because a host may start libcurl itself with its own allocator. libo11y never calls `curl_global_cleanup`, because the host may share libcurl. A host that gives libcurl its own allocator starts libcurl first and then sets up libo11y. Setup throws a typed error if libcurl has no TLS or a resolver that blocks.
+- A libcurl that does not say it is thread-safe may start only while the process has one thread. Ubuntu 22.04 and RHEL 9 have such a version. There, an application calls `Libo11y.prepare()` first in `main`. If setup finds that libcurl has not started and the process has more threads, it throws a typed error that names this call and leaves libcurl alone. CI runs every Linux check on Ubuntu 22.04 too.
 - Each handle has one transfer thread that owns every libcurl object, or one for each signal where libcurl refuses `CURLOPT_QUICK_EXIT`. libo11y asks the loaded library, not the headers it was built with. Other threads only add to its queue and wake it. A request's memory stays alive until the thread has removed the transfer. The thread blocks SIGPIPE.
-- `shutdown` stops and joins the thread by its deadline. An `atexit` handler, registered after libcurl's own setup, stops and joins the threads of handles that were not shut down, and waits 2 seconds at most. Both really join it, because OpenSSL frees memory while the thread ends, after its loop has finished. The join is `pthread_timedjoin_np`, so it keeps the caller's deadline. One caller joins, and others wait for the same end by their own deadlines. If a thread has not ended by the deadline, shutdown reports it, the thread still owns its transfers, and a later handle or the `atexit` handler joins it. Dropping a handle without `shutdown` only tells the thread to stop and never waits.
+- `shutdown` stops and joins the thread by its deadline. An `atexit` handler, registered after libcurl's own setup, stops and joins the threads of handles that were not shut down, and waits 2 seconds at most. Both really join it, because OpenSSL frees memory while the thread ends, after its loop has finished. The join is `pthread_timedjoin_np`, or `pthread_clockjoin_np` with a monotonic clock where glibc has it, so it keeps the caller's deadline. For `await shutdown` it runs on a thread that libo11y owns, never on one of Swift's cooperative threads. Only the blocking form and the `atexit` handler join on their own thread. One caller joins, and others wait for the same end by their own deadlines. If a thread has not ended by the deadline, shutdown reports it, the thread still owns its transfers, and a later handle or the `atexit` handler joins it. Dropping a handle without `shutdown` only tells the thread to stop and never waits.
 - The `atexit` handler does nothing in a process other than the one that registered it.
 - libcurl has `CURLOPT_QUICK_EXIT` from 7.87. On older versions a DNS server that does not answer can hold one signal's thread for about 10 seconds after a cancellation. Callers still return by their deadline, and the other signals carry on.
-- The proxy and the no-proxy list come from the handle's own environment, and libo11y always sets both. A hermetic handle has none, and a handle with explicit values uses only those. The same goes for the CA file and directory.
+- The proxy and the no-proxy list come from the handle's own environment, and libo11y always sets both. A hermetic handle has none, and a handle with explicit values uses only those. 
 - A process that forks without calling `exec` cannot use its handle in the child. The README says so.
 
 It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
@@ -305,7 +306,7 @@ AsyncHTTPClient has no callback for a redirect, so the example's adapter turns i
 
 ### Bridges
 
-swift-distributed-tracing binds its own task-local value, `ServiceContext`. Each handle has one context carrier, which binds a value for a synchronous or an asynchronous closure. The server bridge gives the handle a carrier that uses `ServiceContext` and nothing else, so both libraries read and bind one value. Another handle in the same process keeps its own. The bridge takes the parent from the context it is given, which makes an explicit root, a context extracted from request headers and a stored context work as that library documents. Each stored context names its handle and recording token, and any other handle or a retired token reads it as empty.
+swift-distributed-tracing binds its own task-local value, `ServiceContext`. Each handle has one context carrier, which binds a value for a synchronous or an asynchronous closure. The server bridge gives the handle a carrier that uses `ServiceContext` and nothing else, so both libraries read and bind one value. Another handle in the same process keeps its own. The task-local value holds one context for each handle, so a span of one handle inside a span of another hides neither. The bridge takes the parent from the context it is given, which makes an explicit root, a context extracted from request headers and a stored context work as that library documents. Each stored context names its handle and recording token, and any other handle or a retired token reads it as empty.
 
 The `OpenTelemetryApi` bridge supports closure-based context in both directions. In the Swift 6 language mode the compiler rejects that API's async closures inside an actor, and the README points such code to libo11y's own `withSpan`. Two parts of that API cannot be made safe, so the bridge ignores them, reports each once, and PARITY.md records them: the imperative calls that set the active span, and observable instruments, whose callbacks may be tied to an actor that libo11y cannot see.
 
@@ -349,7 +350,7 @@ Every summary, tap, request and error needs to know its view.
 - A tap belongs to the scene it happened in. Anything else uses the most recently active scene, and a request falls back only to an open action in that scene. Visible time and frames are measured for each scene.
 - Before the first screen appears, the view is named `app`. The first screen renames that view, so a launch counts as one view, as in React Native.
 - When a session ends while a screen is open, the new session starts a new view with the same name, already rendered, at sequence 0. The browser client does the same.
-- A request, a span or a view-scoped event gets `session.id` and `o11y.rum.view.id` together or not at all, because the gateway drops a span with only the first. The session start and end events carry only `session.id`, as RUM.md requires. Metrics carry neither.
+- A request, a span or a view-scoped event gets `session.id` and `o11y.rum.view.id` together or not at all, because the gateway drops a span with only the first. The session start and end events leave out the view ID and keep their other required attributes, which for the end event includes `o11y.rum.session.retained`. Metrics carry neither ID.
 
 ### Consent
 
@@ -395,7 +396,7 @@ The app flushes when it enters the background, inside a background task. If iOS 
 - The user agent is fixed as `libo11y-swift/<version>`. The system default starts with the app's name, and the gateway labels a name that contains "bot" or "spider" as a bot.
 - Every request carries `sent_at`, set again on each attempt, and `client_token` when configured.
 - The remote configuration request uses the same isolated session as export, with its own reply limit of 2 MiB, because the gateway serves documents of up to 1 MiB. If a document is too large or invalid, the last good one stays in force and libo11y reports it.
-- Application metrics use delta temporality for every instrument. libo11y does not send gauges, observable up-down counters, `o11y.*` metrics or overflow series from a RUM handle. The gateway refuses the first and third and removes the marker from the last, and a level sent as changes from an unknown start would be wrong. It reports each once through the error handler. It applies the gateway's other fixed limits too: the `o11yrum.` prefix, its reserved scope name, 64 histogram bounds, a required histogram sum, 16 labels for each point and 256 bytes for a label key. The gateway shortens long label values.
+- Application metrics use delta temporality for every instrument. libo11y does not send gauges, observable up-down counters, `o11y.*` metrics or overflow series from a RUM handle. The gateway refuses the first and third and removes the marker from the last, and a level sent as changes from an unknown start would be wrong. It reports each once through the error handler. It applies the gateway's other fixed limits too, which are the rules in `go/o11yrum/appmetrics.go`. M8 tests each limit against a real gateway at its boundary.
 - The application's gateway entry needs `allow_missing_origin: true`, and `app_metric_labels` for any metric label it wants to keep that the specification does not already class as bounded or an enum. The README shows both.
 
 ### Taps
@@ -423,7 +424,7 @@ A slow frame takes at least one and a half times its expected interval, which is
 
 `Libo11yRUM` ports both halves of the React Native implementation: the store in Swift and the matching rules in TypeScript. That covers consent at the time of the crash, the context history, acknowledgement, deduplication, reports about an earlier app version, a hang in the current process and the late view summary. The React Native package keeps its own copy until a later release.
 
-One rule changes. libo11y subscribes to MetricKit and reads its past reports only once consent is granted in the current launch, so nothing is written while consent is pending.
+libo11y subscribes to MetricKit and reads its past reports only once consent is granted in the current launch, so nothing is written while consent is pending. The React Native module does the same since #502.
 
 ### App Store
 
@@ -474,7 +475,9 @@ Each example has tests, and CI builds and runs them. The routes, names and attri
 - Every upstream defect listed above has a test that asserts the correct value in libo11y.
 - Metric tests cover 1,999, 2,000 and 2,001 series, a filtering view, a duplicate instrument, two readers and concurrent delta collection, and check exact totals.
 - Deadline tests use a server that never replies, a callback and a processor that never return, a callback that records metrics, a callback that misses one collection, and a short flush that joins a longer one.
-- Baseline tests merge two source series with a view and with a dropped attribute, where one appears late, stops, or crosses a revoke.
+- Baseline tests run on a RUM handle and on a server handle with delta temporality. They merge two source series with a view and with a dropped attribute, where one appears late, stops, or crosses a revoke.
+- A disabled server handle forwards an inbound `traceparent`, sends none without one, and starts a linked root without it.
+- Session tests send a start event and an end event for each retention reason to a real gateway and check that it keeps them.
 - Gate tests take a span, a counter, an observable counter, a request and a suspended task across pending to granted and across revoked to granted. Others revoke during a send, during a write, and before the first unlock followed by a restart and a new grant.
 - Bridge tests cover an explicit root, an extracted parent, a stored context, a linked root, two handles and a retired token, checking logs, parents and exemplars.
 - View tests cover a session that ends on an open screen, a closed sheet, two active scenes and a request before the first screen.
@@ -486,7 +489,7 @@ Each example has tests, and CI builds and runs them. The routes, names and attri
 - UI tests run the iOS example on a simulator against a real gateway with a metric producer, and check the trace shape, the summaries and the derived metrics.
 - MetricKit does not deliver reports in a simulator. Tests use recorded payloads and take them through gateway symbolication. A crash and a prewarmed launch on a physical device are manual checks, and are reported as not done until someone runs them.
 
-`make swift-check` runs the format check, the build with warnings as errors, and the tests, with the traits off and then on. A hygiene script rejects `print`, `NSLog`, `fatalError`, `precondition`, `preconditionFailure`, `try!`, `as!` and forced unwraps in shipped code. Linux CI runs it, with the sanitizers, in pinned `swift` images for the lowest and current toolchains. macOS CI also builds for iOS and runs the simulator tests. Development on NixOS uses the same image, capped at a quarter of the cores.
+`make swift-check` runs the format check, the build with warnings as errors, and the tests, with the traits off and then on. A hygiene script rejects `print`, `NSLog`, `fatalError`, `precondition`, `preconditionFailure`, `try!`, `as!` and forced unwraps in shipped code. Linux CI runs it, with the sanitizers, in pinned `swift` images for the lowest and current toolchains and for Ubuntu 22.04. macOS CI also builds for iOS and runs the simulator tests. Development on NixOS uses the same image, capped at a quarter of the cores.
 
 ## Delivery
 

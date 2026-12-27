@@ -4485,6 +4485,11 @@ active (consent granted, SDK enabled, not killed) and the target URL passes the
 destination and ignore-URL gates, stripping configured propagator headers on
 blocked requests.
 
+A server SDK turned off with `OTEL_SDK_DISABLED` is the exception. It records
+nothing, but it still passes an inbound trace on, so a disabled service does not
+cut a trace in two. The OpenTelemetry specification says that the variable has no
+effect on propagators.
+
 Redirect enforcement depends on what the host platform's HTTP stack exposes:
 
 - **Server and edge runtimes** (Node, Bun, Cloudflare Workers, and other

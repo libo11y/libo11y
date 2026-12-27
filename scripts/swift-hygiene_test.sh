@@ -45,6 +45,16 @@ expect "split call" 1 "a.swift:1: fatalError in library code" $'let a = f() ?? f
 expect "passed as an argument" 1 "a.swift:1: print in library code" 'items.forEach(print)'
 expect "passed with its module" 1 "a.swift:1: fatalError in library code" 'x.map(Swift.fatalError)'
 expect "standard error by its short name" 1 "a.swift:1: .standardError in library code" 'let h: FileHandle = .standardError'
+expect "stored in a value" 1 "a.swift:1: exit in library code" 'let stop = exit'
+expect "stored through its module" 1 "a.swift:1: print in library code" 'let f = Swift.print'
+expect "after ??" 1 "a.swift:1: fatalError in library code" 'let f = g ?? fatalError'
+expect "in backticks" 1 "a.swift:1: print in library code" '`print`(1)'
+expect "write to standard error" 1 "a.swift:1: write in library code" '_ = write(STDERR_FILENO, "x", 1)'
+expect "write to a file" 0 "no findings" '_ = write(file, "x", 1)'
+expect "label and case" 0 "no findings" 'f(print: 1); switch a { case .exit: b() }'
+expect "C in parentheses" 1 "a.c:1: abort in library code" 'void f(void) { (abort)(); }' a.c
+expect "C passed on" 1 "a.c:1: abort in library code" 'void f(void) { atexit(abort); }' a.c
+expect "C write" 1 "a.c:1: write in library code" 'void f(void) { write(2, p, n); }' a.c
 expect "submodule" 1 "a.swift:1: exit in library code" 'Darwin.C.exit(1)'
 expect "C split call" 1 "a.c:2: abort in library code" $'void f(void) {\n  abort\n    ();\n}' a.c
 expect "C stream" 1 "a.c:1: stdout in library code" 'void f(void) { fwrite(b, 1, 1, stdout); }' a.c

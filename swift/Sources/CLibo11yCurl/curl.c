@@ -12,29 +12,55 @@
 #endif
 #endif
 #include <curl/curl.h>
+#include <dirent.h>
 #include <pthread.h>
+#include <stdbool.h>
 
-static pthread_once_t once = PTHREAD_ONCE_INIT;
-static libo11y_curl_state_t state = LIBO11Y_CURL_FAILED;
+// The headers of libcurl before 7.84 do not have it.
+#ifndef CURL_VERSION_THREADSAFE
+#define CURL_VERSION_THREADSAFE (1 << 30)
+#endif
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static libo11y_curl_state_t state = LIBO11Y_CURL_UNUSED;
+
+// Whether this is the only thread. False when /proc does not say.
+static bool alone(void) {
+  DIR *tasks = opendir("/proc/self/task");
+  if (tasks == NULL) {
+    return false;
+  }
+  int count = 0;
+  for (const struct dirent *task = readdir(tasks); task != NULL; task = readdir(tasks)) {
+    count += task->d_name[0] != '.';
+  }
+  closedir(tasks);
+  return count == 1;
+}
 
 // Nothing calls curl_global_cleanup, because the host or FoundationNetworking may use the same libcurl.
-static void start(void) {
-  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-    return;
-  }
+static libo11y_curl_state_t start(void) {
   const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
   if ((info->features & CURL_VERSION_ASYNCHDNS) == 0) {
-    state = LIBO11Y_CURL_BLOCKING_RESOLVER;
-  } else if ((info->features & CURL_VERSION_SSL) == 0) {
-    state = LIBO11Y_CURL_NO_TLS;
-  } else {
-    state = LIBO11Y_CURL_READY;
+    return LIBO11Y_CURL_BLOCKING_RESOLVER;
   }
+  if ((info->features & CURL_VERSION_SSL) == 0) {
+    return LIBO11Y_CURL_NO_TLS;
+  }
+  if ((info->features & CURL_VERSION_THREADSAFE) == 0 && !alone()) {
+    return LIBO11Y_CURL_TOO_LATE;
+  }
+  return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? LIBO11Y_CURL_READY : LIBO11Y_CURL_FAILED;
 }
 
 libo11y_curl_state_t libo11y_curl_start(void) {
-  pthread_once(&once, start);
-  return state;
+  pthread_mutex_lock(&lock);
+  if (state == LIBO11Y_CURL_UNUSED) {
+    state = start();
+  }
+  libo11y_curl_state_t result = state;
+  pthread_mutex_unlock(&lock);
+  return result;
 }
 
 #else

@@ -51,6 +51,8 @@ if [[ -z "${SWIFT_CHECK_VERSION+set}" ]] && { [[ -n "${SWIFT_IMAGE:-}" ]] || ! c
 fi
 
 cd "$repo"
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
 both=OpenTelemetryBridge,SwiftServerBridge
 swift --version 2>&1 | head -n 1
 if [[ -n "${SWIFT_CHECK_VERSION:-}" ]] && ! swift --version 2>&1 | grep -qF "Swift version $SWIFT_CHECK_VERSION "; then
@@ -95,8 +97,8 @@ pin() {
 }
 
 lowest() {
-	local tmp
-	tmp="$(mktemp -d)"
+	local tmp="$scratch/lowest"
+	mkdir -p "$tmp"
 	mkdir "$tmp/a" "$tmp/b"
 	cp -r Package.swift swift "$tmp/a/"
 	cp -r Package.swift swift "$tmp/b/"
@@ -104,7 +106,6 @@ lowest() {
 	(cd "$tmp/a" && strict_test SwiftServerBridge)
 	pin "$tmp/b" 'opentelemetry-swift\.git'
 	(cd "$tmp/b" && strict_test OpenTelemetryBridge)
-	rm -rf -- "$tmp"
 }
 
 sanitize() {
@@ -121,9 +122,7 @@ sanitize() {
 }
 
 consumer() {
-	local tmp
-	tmp="$(mktemp -d)"
-	trap 'rm -rf -- "$tmp"' RETURN
+	local tmp="$scratch/consumer"
 	mkdir -p "$tmp/libo11y"
 	cp -r Package.swift swift "$tmp/libo11y/"
 	(

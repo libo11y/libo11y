@@ -12,13 +12,14 @@
 #   Swift  print, debugPrint, dump, NSLog, puts, fputs, putchar, perror,
 #          .standardOutput, .standardError, fatalError, precondition,
 #          preconditionFailure, assert, assertionFailure, abort, exit,
-#          _exit, try!, as!. A name counts when it is called, also through
-#          its module, such as Swift.print or Darwin.C.exit, and when it is
-#          passed as an argument. A method of another value does not.
+#          _exit, try!, as!, and write to descriptor 1 or 2. Any mention of a
+#          name counts, also through its module, such as Swift.print. A
+#          declaration, a label and a member of another value do not.
 #   C      printf, fprintf, vprintf, vfprintf, dprintf, puts, fputs, putchar,
 #          putc, perror, stdout, stderr, assert, abort, exit, _exit, raise,
-#          __builtin_trap, __builtin_abort
-# A call may be split over several lines.
+#          __builtin_trap, __builtin_abort, and write to descriptor 1 or 2
+# It looks for these names. It cannot follow what a function that is stored
+# elsewhere does.
 # `swift format lint` rejects forced unwraps, because telling `x!` from the
 # `!` operator needs a parser. Exits 0 with a summary line when there are no
 # findings, 1 when there are, and 2 when DIR is not a directory or holds no
@@ -104,17 +105,17 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 			$text =~ s{(/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27)}{$1 =~ s/[^\n]/ /gr}gse;
 		}
 		my @what;
+		# Any mention counts, not only a call. A declaration, a label and a member of a value do not.
 		if ($is_swift) {
-			while ($text =~ /(?:(?<![\w.`])|(?<![\w.`])$module\s*\.\s*)($swift)\s*\(/g) {
-				push @what, [$-[1], $1] unless substr($text, 0, $-[0]) =~ /\bfunc\s+$/;
+			while ($text =~ /(?:(?<![\w.])|(?<![\w.])$module\s*\.\s*)`?($swift)\b`?(?!\s*:)/g) {
+				push @what, [$-[1], $1] unless substr($text, 0, $-[0]) =~ /\b(?:func|var|let|case)\s+$/;
 			}
-			push @what, [$-[1], $1] while $text =~ /[(,:]\s*(?:$module\s*\.\s*)?($swift)\s*(?=[,)])/g;
 			push @what, [$-[1], $1] while $text =~ /\b(try!|as!)/g;
 			push @what, [$-[1], $1] while $text =~ /(\.\s*standard(?:Output|Error))\b/g;
 		} else {
-			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c)\s*\(/g;
-			push @what, [$-[1], $1] while $text =~ /\b(stdout|stderr)\b/g;
+			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c|stdout|stderr)\b/g;
 		}
+		push @what, [$-[1], $1] while $text =~ /(?<![\w.>])(write)\s*\(\s*(?:[12]|STDOUT_FILENO|STDERR_FILENO)\b/g;
 		for my $what (sort { $a->[0] <=> $b->[0] } @what) {
 			my $line = 1 + (substr($text, 0, $what->[0]) =~ tr/\n//);
 			print STDERR "$file:$line: $what->[1] in library code\n";
