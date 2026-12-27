@@ -30,7 +30,7 @@ public final class Telemetry: Sendable {
   let policy: SensitivityPolicy
   let propagators: Propagators
   let isDisabled: Bool
-  let sampler: Sampler
+  let sampler: SamplingRule
   let spanLimits: SpanLimits
   let spanProcessors: [any TelemetryProcessor<SpanData>]
   let logs: LogPipeline
@@ -46,7 +46,7 @@ public final class Telemetry: Sendable {
     policy = parts.policy
     propagators = parts.propagators
     isDisabled = parts.isDisabled
-    sampler = parts.sampler
+    sampler = SamplingRule(parts.sampler)
     spanLimits = parts.spanLimits
     spanProcessors = parts.isDisabled ? [] : parts.spanProcessors
     var logs = parts.logs

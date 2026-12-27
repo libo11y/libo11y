@@ -12,19 +12,6 @@ extension Telemetry {
     /// here.
     case parentBased(root: Sampler)
 
-    func samples(_ traceID: TraceID, parent: SpanContext?) -> Bool {
-      switch self {
-      case .alwaysOn: return true
-      case .alwaysOff: return false
-      case .ratio(let ratio):
-        if ratio >= 1 { return true }
-        // This also refuses a ratio that is not a number.
-        guard ratio > 0 else { return false }
-        return traceID.low >> 1 < UInt64(ratio * 0x1p63)
-      case .parentBased(let root): return parent?.isSampled ?? root.samples(traceID, parent: nil)
-      }
-    }
-
     /// The text of OpenTelemetry's Go SDK, which the startup summary of every implementation shows.
     public var description: String {
       switch self {
@@ -61,5 +48,28 @@ extension Telemetry {
         self = .parentBased(root: .alwaysOn)
       }
     }
+  }
+}
+
+/// A sampler as one comparison, which every new span makes.
+struct SamplingRule: Sendable {
+  /// Whether a parent decides about its children.
+  private let followsParent: Bool
+  /// A trace is sampled when the low 63 bits of its ID that count are below this.
+  private let threshold: UInt64
+
+  init(_ sampler: Telemetry.Sampler) {
+    switch sampler {
+    case .alwaysOn: (followsParent, threshold) = (false, 1 << 63)
+    case .alwaysOff: (followsParent, threshold) = (false, 0)
+    // The comparison also refuses a ratio that is not a number.
+    case .ratio(let ratio): (followsParent, threshold) = (false, ratio > 0 ? UInt64(min(ratio, 1) * 0x1p63) : 0)
+    case .parentBased(let root): (followsParent, threshold) = (true, SamplingRule(root).threshold)
+    }
+  }
+
+  func samples(_ traceID: Telemetry.TraceID, parent: Telemetry.SpanContext?) -> Bool {
+    if followsParent, let parent { return parent.isSampled }
+    return traceID.low >> 1 < threshold
   }
 }

@@ -126,18 +126,19 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
   private let high = Telemetry.TraceID(high: 1, low: .max)
 
   @Test func followsTheParent() {
-    let sampler = Telemetry.Sampler.parentBased(root: .alwaysOff)
+    let sampler = SamplingRule(.parentBased(root: .alwaysOff))
     let sampled = Telemetry.SpanContext(traceID: low, spanID: .random(), flags: 1)
     #expect(sampler.samples(low, parent: sampled) && !sampler.samples(low, parent: nil))
     let unsampled = Telemetry.SpanContext(traceID: low, spanID: .random())
-    #expect(!Telemetry.Sampler.parentBased(root: .alwaysOn).samples(low, parent: unsampled))
+    #expect(!SamplingRule(.parentBased(root: .alwaysOn)).samples(low, parent: unsampled))
+    #expect(SamplingRule(.alwaysOn).samples(high, parent: unsampled))
   }
 
   @Test func picksAShareOfTheTraces() {
-    #expect(Telemetry.Sampler.ratio(0.5).samples(low, parent: nil))
-    #expect(!Telemetry.Sampler.ratio(0.5).samples(high, parent: nil))
+    #expect(SamplingRule(.parentBased(root: .ratio(0.5))).samples(low, parent: nil))
+    #expect(!SamplingRule(.ratio(0.5)).samples(high, parent: nil))
     for (ratio, samples) in [(0.0, false), (-1, false), (.nan, false), (1, true), (2, true), (0.999_999_999, false)] {
-      #expect(Telemetry.Sampler.ratio(ratio).samples(high, parent: nil) == samples, "\(ratio)")
+      #expect(SamplingRule(.ratio(ratio)).samples(high, parent: nil) == samples, "\(ratio)")
     }
   }
 
