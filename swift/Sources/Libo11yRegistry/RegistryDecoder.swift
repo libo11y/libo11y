@@ -9,8 +9,8 @@ struct RegistryDecoder {
   private let nodes: [YAMLDocument.Node]
   /// The first problem of each kind that did not stop decoding.
   private var problems: [AppRegistryError.Malformation: YAMLError] = [:]
-  /// How much text may still be read. Aliases can read one long scalar many times.
-  private var textRoom: Int
+  /// How much more text aliases may add. They can read one long scalar many times.
+  private var aliasRoom = maximumExpansion
   private var visits = 0
   private var visitsThroughAliases = 0
   /// The aliases being followed.
@@ -32,9 +32,8 @@ struct RegistryDecoder {
     var attributes: [[UInt8]: RegistryDocument.Attribute]?
   }
 
-  private init(_ nodes: [YAMLDocument.Node], textRoom: Int) {
+  private init(_ nodes: [YAMLDocument.Node]) {
     self.nodes = nodes
-    self.textRoom = textRoom
   }
 
   static func decode(_ raw: [UInt8]) throws(YAMLError) -> RegistryDocument {
@@ -42,7 +41,7 @@ struct RegistryDecoder {
     guard let root = try document.next() else {
       throw YAMLError(kind: .empty, reason: "application registry is empty", line: nil)
     }
-    var decoder = RegistryDecoder(document.nodes, textRoom: raw.count + maximumExpansion)
+    var decoder = RegistryDecoder(document.nodes)
     // yaml.v3 counts the document as a node.
     try decoder.countVisit()
     let registry = try decoder.readRegistry(root)
@@ -177,8 +176,8 @@ struct RegistryDecoder {
     if nodes[target].kind == .scalar {
       let scalar = try resolve(target)
       if scalar.kind == .null { return nil }
-      textRoom -= scalar.text.count
-      if textRoom < 0 { throw failure("aliases make the document too long", node) }
+      if !following.isEmpty { aliasRoom -= scalar.text.count }
+      if aliasRoom < 0 { throw failure("aliases make the document too long", node) }
       return scalar.text
     }
     // yaml.v3 looks for a repeated key before it looks at what the mapping is for.

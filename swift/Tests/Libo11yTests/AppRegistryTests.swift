@@ -30,9 +30,9 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     #expect(cases.count > 40)
     for name in cases {
       let yaml = try Conformance.data("appregistry/\(name).yaml")
-      var want = String(decoding: try Conformance.data("appregistry/\(name).want"), as: UTF8.self)
-      if want.hasSuffix("\n") { want.removeLast() }
-      #expect(outcome(Array(yaml)) == want, "\(name)")
+      var want = Array(try Conformance.data("appregistry/\(name).want"))
+      while want.last == 0x0A { want.removeLast() }
+      #expect(Array(outcome(Array(yaml)).utf8) == want, "\(name)")
     }
   }
 
@@ -53,6 +53,18 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
       ])
     #expect(registry == declared)
     #expect(registry.attributes.map(\.name) == ["shop.plan", "shop.z.last"])
+  }
+
+  @Test func comparesValuesByTheirBytes() throws {
+    let registries = try ["\u{e9}", "e\u{301}"].map { value in
+      try AppRegistry(
+        namespace: "shop",
+        attributes: [
+          .init("shop.a", type: .string, sensitivity: .public, cardinality: .enumerated, values: [value])
+        ])
+    }
+    #expect(registries[0] != registries[1] && registries[0] == registries[0])
+    #expect(Set(registries).count == 2)
   }
 
   @Test func readsAFile() throws {
@@ -122,12 +134,15 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
           shop.b: {<<: *a, type: int}
           shop.c: {<<: [{sensitivity: pii}, *a]}
           shop.d: {<<: {<<: *a, type: double}, brief: own}
+          shop.e: &e {<<: *a, type: boolean}
+          shop.f: {<<: *e}
         """)
     let read = registry.attributes.map { "\($0.name) \($0.type) \($0.sensitivity) \($0.brief)" }
     #expect(
       read == [
         "shop.a string public from a", "shop.b int public from a", "shop.c string pii from a",
         "shop.d double public own",
+        "shop.e boolean public from a", "shop.f boolean public from a",
       ])
   }
 
@@ -155,8 +170,23 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     for index in 0..<100 { aliases += "  shop.b\(index): \(attribute)*a}\n" }
     #expect(outcome(aliases) == "parse: syntax")
 
+    // The text of a list counts too, and a comment gives no room.
+    let list = "{type: string, sensitivity: public, cardinality: enum, values: "
+    var lists = header + "attributes:\n  shop.a: \(list)&a [\(long)]}\n"
+    for index in 0..<25 { lists += "  shop.b\(index): \(list)*a}\n" }
+    #expect(outcome(lists) == "parse: syntax")
+    #expect(outcome(lists + "# " + String(repeating: "x", count: 2_000_000)) == "parse: syntax")
+
     let tags = [String](repeating: "!a!b c", count: 100).joined(separator: ", ")
     #expect(outcome("%TAG !a! \(long)\n--- [\(tags)]\n") == "parse: syntax")
+
+    // Each message repeats the name.
+    let values = [String](repeating: "x", count: 2_000).joined(separator: ", ")
+    let fields = "type: string, sensitivity: public, cardinality: enum, values: [\(values)]"
+    let repeated = #expect(throws: AppRegistryError.self) {
+      try AppRegistry(yaml: header + "attributes:\n  ? shop.\(long)\n  : {\(fields)}\n")
+    }
+    #expect((1_000_000..<1_300_000).contains(repeated?.description.utf8.count ?? 0))
 
     // Each message repeats the namespace.
     let names = (0..<2_000).map { "  a\($0): {}\n" }.joined()
@@ -164,6 +194,14 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
       try AppRegistry(yaml: "namespace: \(long)\nattributes:\n\(names)")
     }
     #expect((1_000_000..<1_300_000).contains(error?.description.utf8.count ?? 0))
+  }
+
+  /// In UTF-16 this text is shorter than in UTF-8, and only aliases use up the limit.
+  @Test func aLongTextWithoutAliasesIsFine() {
+    let brief = String(repeating: "\u{732B}", count: 1_100_000)
+    let yaml =
+      header + "attributes: {shop.a: {type: int, sensitivity: public, cardinality: bounded, brief: \(brief)}}\n"
+    #expect(outcome([0xFF, 0xFE] + yaml.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }) == "ok 1 shop")
   }
 
   /// The names that a merge leaves out are those of its own mapping, not of the values inside it.

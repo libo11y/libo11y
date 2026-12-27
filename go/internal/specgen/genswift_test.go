@@ -176,6 +176,19 @@ groups:
 `
 }
 
+// swiftStringRegistry is a registry with one string attribute.
+func swiftStringRegistry(id string) string {
+	return `
+groups:
+  - id: registry.o11y
+    type: attribute_group
+    attributes:
+      - id: ` + id + `
+        type: string
+        annotations: {o11y.sensitivity: public, o11y.cardinality: unbounded}
+`
+}
+
 // TestSwiftRejectsNameCollisions pins that the generator refuses a registry
 // whose names Swift cannot carry, rather than emit code that fails to
 // compile.
@@ -192,9 +205,10 @@ func TestSwiftRejectsNameCollisions(t *testing.T) {
 		{"value holds a backtick", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"a`b\"}\n"), "a`b"},
 		{"value is not ASCII", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"caf\u00e9\"}\n"), "caf"},
 		{"values repeat", swiftEnumRegistry("o11y.speed", "            - {id: a, value: \"x\"}\n            - {id: b, value: \"x\"}\n"), "a and b"},
-		{"attribute constant is a metatype", swiftEnumRegistry("o11y.Type", "            - {id: a, value: \"a\"}\n"), "Type"},
+		{"attribute constant is a metatype", swiftStringRegistry("o11y.Type"), "Attr.Type"},
 		{"members collide", swiftEnumRegistry("o11y.speed", "            - {id: a_b, value: \"1\"}\n            - {id: a-b, value: \"2\"}\n"), "aB"},
-		{"attribute constant is the type itself", swiftEnumRegistry("o11y.self", "            - {id: a, value: \"a\"}\n"), "self"},
+		{"attribute constant is the type itself", swiftStringRegistry("o11y.self"), "Attr.self"},
+		{"attribute constant is the initializer", swiftStringRegistry("o11y.init"), "Attr.init"},
 		{"attribute constants collide", `
 groups:
   - id: registry.o11y
@@ -231,18 +245,19 @@ func TestSwiftTablesRejectWhatSwiftCannotCarry(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		model model
+		want  string
 	}{
-		{"repeated span kind", model{spans: []group{span("libo11y.span.a", "job"), span("libo11y.span.b", "job")}}},
-		{"span group without a kind", model{spans: []group{span("libo11y.span.a", "")}}},
-		{"span kind that is not ASCII", model{spans: []group{span("libo11y.span.a", "\u00e9")}}},
-		{"legacy key that is not ASCII", model{legacyKeys: map[string]string{"\u00e9": "a.b"}}},
-		{"classified key that is not ASCII", model{classByName: map[string]string{"\u00e9": "pii"}}},
-		{"unknown sensitivity", model{classByName: map[string]string{"a.b": "private"}}},
-		{"unknown instrument", model{metrics: []group{{MetricName: "o11y.a", Instrument: "summary"}}}},
+		{"repeated span kind", model{spans: []group{span("libo11y.span.a", "job"), span("libo11y.span.b", "job")}}, "repeated"},
+		{"span group without a kind", model{spans: []group{span("libo11y.span.a", "")}}, "o11y.span.kind"},
+		{"span kind that is not ASCII", model{spans: []group{span("libo11y.span.a", "\u00e9")}}, "not ASCII"},
+		{"legacy key that is not ASCII", model{legacyKeys: map[string]string{"\u00e9": "a.b"}}, "legacy keys"},
+		{"classified key that is not ASCII", model{classByName: map[string]string{"\u00e9": "pii"}}, "sensitivity table"},
+		{"unknown sensitivity", model{classByName: map[string]string{"a.b": "private"}}, "private"},
+		{"unknown instrument", model{metrics: []group{{MetricName: "o11y.a", Instrument: "summary"}}}, "summary"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if src, err := genSwiftTables(&c.model); err == nil {
-				t.Errorf("genSwiftTables gave no error:\n%s", src)
+			if _, err := genSwiftTables(&c.model); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("genSwiftTables error = %v, want one that names %s", err, c.want)
 			}
 		})
 	}

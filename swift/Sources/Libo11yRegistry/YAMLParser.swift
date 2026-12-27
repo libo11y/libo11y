@@ -227,7 +227,7 @@ struct YAMLParser {
       guard let prefix = tagPrefixes[tagToken.text], !(prefix.isEmpty && tag.isEmpty) else {
         throw failure("found undefined tag handle", at: tagToken)
       }
-      prefixRoom -= prefix.count
+      prefixRoom -= max(prefix.count - tagToken.text.count, 0)
       if prefixRoom < 0 { throw failure("tag prefixes make the document too long", at: tagToken) }
       tag = prefix + tag
     }

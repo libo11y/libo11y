@@ -28,7 +28,7 @@ public enum AttributeValue: Sendable {
 extension AttributeValue: Hashable {
   public static func == (left: AttributeValue, right: AttributeValue) -> Bool {
     switch (left, right) {
-    case (.string(let left), .string(let right)): left.utf8.elementsEqual(right.utf8)
+    case (.string(let left), .string(let right)): left.hasSameBytes(as: right)
     case (.bool(let left), .bool(let right)): left == right
     case (.int(let left), .int(let right)): left == right
     case (.double(let left), .double(let right)): left.bitPattern == right.bitPattern
@@ -38,7 +38,7 @@ extension AttributeValue: Hashable {
       left.count == right.count
         && left.allSatisfy { key, value in
           guard let index = right.index(forKey: key) else { return false }
-          return right[index].key.utf8.elementsEqual(key.utf8) && right[index].value == value
+          return right[index].key.hasSameBytes(as: key) && right[index].value == value
         }
     default: false
     }
@@ -46,9 +46,7 @@ extension AttributeValue: Hashable {
 
   public func hash(into hasher: inout Hasher) {
     switch self {
-    case .string(let text):
-      var text = text
-      text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+    case .string(let text): hasher.combine(text)
     case .bool(let flag): hasher.combine(flag)
     case .int(let number): hasher.combine(number)
     case .double(let number): hasher.combine(number.bitPattern)
@@ -57,6 +55,11 @@ extension AttributeValue: Hashable {
     case .map(let members): hasher.combine(members)
     }
   }
+}
+
+extension String {
+  /// Whether the UTF-8 text is the same. `==` compares characters, which can be spelled in several ways.
+  func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
 }
 
 extension Dictionary where Key == String {

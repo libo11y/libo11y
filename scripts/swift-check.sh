@@ -203,11 +203,27 @@ app() {
 		$imports
 		var used: [String] = []
 		$uses
-		// The names and types of modules that are not products come with these two.
-		let registry = try AppRegistry(
-		  yaml: "{schema: libo11y.app-registry/v1, namespace: shop, attributes: {shop.id: {type: int, sensitivity: public, cardinality: unbounded}}}")
-		if registry.attributes.first?.sensitivity != Spec.Sensitivity.public { used.append("a wrong registry") }
+		if try fromCode().attributes != fromYAML().attributes { used.append("a wrong registry") }
 		print("uses:" + used.joined(separator: ","), libo11yVersion.isEmpty ? "no version" : "", separator: "")
+	SWIFT
+	# Each product alone must also give the names and types of the modules that are not products.
+	cat >"$1/app/Sources/app/Core.swift" <<-'SWIFT'
+		import Libo11y
+		let mode = PIIMode.drop
+		func fromCode() throws -> AppRegistry {
+		  try AppRegistry(
+		    namespace: "shop",
+		    attributes: [.init("shop.id", type: .int, sensitivity: Spec.Sensitivity.public, cardinality: .unbounded)])
+		}
+	SWIFT
+	cat >"$1/app/Sources/app/Registry.swift" <<-'SWIFT'
+		import Libo11yRegistry
+		let otherMode = PIIMode.allow
+		let sensitivity = Spec.Sensitivity.public
+		func fromYAML() throws -> AppRegistry {
+		  try AppRegistry(
+		    yaml: "{schema: libo11y.app-registry/v1, namespace: shop, attributes: {shop.id: {type: int, sensitivity: public, cardinality: unbounded}}}")
+		}
 	SWIFT
 	cat >"$1/app/Package.swift" <<-SWIFT
 		// swift-tools-version: 6.2

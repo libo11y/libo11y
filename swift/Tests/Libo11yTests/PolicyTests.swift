@@ -71,6 +71,7 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
       let policy = try policy(mode)
       #expect(!policy.allowsOnMetric("shop.card"))
       #expect(policy.allowsOnMetric("shop.region"))
+      #expect(policy.sensitivity(of: "k8s.pod.uid") == .internal && policy.allowsOnMetric("k8s.pod.uid"))
       #expect(policy.allowsOnMetric("anything"))
     }
     #expect(try !policy(.drop).allowsOnMetric("host.ip"))
@@ -312,7 +313,7 @@ private func nested(_ count: Int, _ innermost: AttributeValue) -> AttributeValue
     ("\0\u{1b}\u{7f}", "\"\\x00\\x1b\\x7f\""), ("\u{E000}\u{10FFFF}\u{1F600}", "\"\\ue000\\U0010ffff\u{1F600}\""),
   ])
   func quotesText(_ text: String, _ want: String) {
-    #expect(goQuote(text.utf8) == want)
+    #expect(goQuote(text.utf8).utf8.elementsEqual(want.utf8))
   }
 
   @Test func trimsWhiteSpaceAsGoDoes() {

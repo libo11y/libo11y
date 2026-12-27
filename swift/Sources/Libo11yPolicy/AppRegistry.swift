@@ -56,6 +56,13 @@ public struct AppRegistry: Sendable, Hashable {
       self.values = values
       self.brief = brief
     }
+
+    /// The rules tell values apart by their bytes, and so does this.
+    public static func == (left: Attribute, right: Attribute) -> Bool {
+      left.name.hasSameBytes(as: right.name) && left.type == right.type && left.sensitivity == right.sensitivity
+        && left.cardinality == right.cardinality && left.brief.hasSameBytes(as: right.brief)
+        && left.values.elementsEqual(right.values) { $0.hasSameBytes(as: $1) }
+    }
   }
 
   /// The first part of every attribute's name.

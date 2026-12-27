@@ -181,14 +181,13 @@ func writeSwiftNames(b *strings.Builder, namespace, doc, kind string, groups ...
 	seen := map[string]string{}
 	for _, value := range slices.Concat(groups...) {
 		name := swiftMemberName(value)
+		// A value whose name passes is printable ASCII without a backtick, so the doc comment can hold
+		// it: swiftMemberName drops only '.', '_' and '-'.
 		if err := checkSwiftName(namespace, value, name, seen); err != nil {
 			return err
 		}
 		if swiftReservedStatics[name] {
 			return fmt.Errorf("%w: %s: %s: Swift gives %s.%s a meaning of its own", errSwiftName, namespace, value, namespace, name)
-		}
-		if err := checkSwiftValue(namespace, value); err != nil {
-			return err
 		}
 		fmt.Fprintf(b, "    /// The `%s` %s.\n    public static let %s = %s\n", value, kind, swiftDeclared(name), swiftQuote(value))
 	}
@@ -348,7 +347,7 @@ func genSwiftTables(m *model) (string, error) {
 		}
 		key, err := swiftKey(name)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("sensitivity table: %w", err)
 		}
 		classes = append(classes, key+": ."+class)
 	}
@@ -357,7 +356,7 @@ func genSwiftTables(m *model) (string, error) {
 	for _, name := range slices.Sorted(maps.Keys(m.legacyKeys)) {
 		key, err := swiftKey(name)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("legacy keys: %w", err)
 		}
 		legacy = append(legacy, key+": "+swiftQuote(m.legacyKeys[name]))
 	}
