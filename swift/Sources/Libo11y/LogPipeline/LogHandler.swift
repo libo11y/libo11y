@@ -63,15 +63,17 @@ extension Telemetry {
 extension AttributeValue {
   /// The value of swift-log's metadata. A number or a `Bool` in `.stringConvertible` keeps its type.
   ///
-  /// The work is bounded. What is past either bound here is also past the bounds of the policy, which drops
-  /// it, and past those of a PII token, which is the same as for an attribute.
+  /// The policy judges the members of 16 levels, and the token of one reads 17 levels more. Containers below
+  /// that become the text that such a token has in their place, and so do those after 2^18 values, because
+  /// values that share their storage can hold more than there is memory for.
   init(metadata: Logger.MetadataValue) {
-    var room = 1 << 16
+    var room = 1 << 18
     self = Self.convert(metadata, depth: 0, &room)
   }
 
   private static func convert(_ value: Logger.MetadataValue, depth: Int, _ room: inout Int) -> AttributeValue {
     room -= 1
+    let isPastBounds = depth > 32 || room < 0
     switch value {
     case .string(let text): return .string(text)
     case .stringConvertible(let value):
@@ -83,17 +85,12 @@ extension AttributeValue {
       default: return .string(value.description)
       }
     case .array(let elements):
-      var converted: [AttributeValue] = []
-      if depth <= 16 {
-        for element in elements where room > 0 { converted.append(convert(element, depth: depth + 1, &room)) }
-      }
-      return .array(converted)
+      return isPastBounds ? "truncated" : .array(elements.map { convert($0, depth: depth + 1, &room) })
     case .dictionary(let members):
+      if isPastBounds { return "truncated" }
       var converted: [String: AttributeValue] = [:]
-      if depth <= 16 {
-        for key in members.keysInByteOrder(first: Swift.max(room, 1)) where room > 0 {
-          if let member = members[key] { converted[key] = convert(member, depth: depth + 1, &room) }
-        }
+      for key in members.keysInByteOrder() {
+        if let member = members[key] { converted[key] = convert(member, depth: depth + 1, &room) }
       }
       return .map(converted)
     }

@@ -132,11 +132,11 @@ extension Telemetry {
       let dropped = check(&data.links[index].attributes)
       data.links[index].droppedAttributeCount += dropped
     }
-    violations.add(found, on: .traces, token)
     // A link whose grant ends while the span waits takes the span with it. Nothing changes a stored span.
     var linked = Provenance()
     for link in data.links { linked.add(link.context.provenance) }
     let stored = linked.joined(to: token)
+    violations.add(found, on: .traces, stored)
     for processor in spanProcessors { processor.add(data, stored) }
   }
 }

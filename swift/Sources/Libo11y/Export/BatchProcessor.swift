@@ -53,6 +53,8 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   fileprivate struct State {
     /// `index` is how many items were queued before this one.
     var queue: [(index: Int, recorded: Recorded<Item>)] = []
+    /// Whether an item in the queue can lose its permission, which no item of a server can.
+    var canRetire = false
     /// How many items were ever queued.
     var added = 0
     /// While an export is on its way, the index of its first item.
@@ -92,26 +94,27 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   var droppedCount: Int { state.withLock { $0.dropped } }
 
   package func add(_ item: Item, _ token: RecordingToken) {
-    let step: Step = state.withLock { state in
+    let (finished, step): ([() -> Void], Step) = state.withLock { state in
       // Closing the gate retires the token before it clears the queue, so this check under the lock decides.
-      guard !token.isRetired else { return .nothing }
+      guard !token.isRetired else { return ([], .nothing) }
+      var finished: [() -> Void] = []
+      // The gate of another handle clears only the queues of that handle.
+      if state.queue.count >= limits.queueSize, state.canRetire { finished = state.removeRetired() }
       guard state.queue.count < limits.queueSize else {
         state.dropped += 1
-        return .nothing
+        return (finished, .nothing)
       }
       state.queue.append((state.added, Recorded(item: item, token: token)))
       state.added += 1
-      return state.nextStep(limits)
+      state.canRetire = state.canRetire || token.canRetire
+      return (finished, state.nextStep(limits))
     }
     take(step)
+    for flush in finished { flush() }
   }
 
   package func discard() {
-    let finished = state.withLock { state in
-      state.queue.removeAll { $0.recorded.token.isRetired }
-      state.stopTimerIfEmpty()
-      return state.takeFinishedFlushes()
-    }
+    let finished = state.withLock { $0.removeRetired() }
     for flush in finished { flush() }
   }
 
@@ -151,9 +154,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     let (batch, finished): ([Recorded<Item>], [() -> Void]) = state.withLock { state in
       guard state.exportStart == nil else { return ([], []) }
       // Retired items are done, and wait for no export of what came after them.
-      state.queue.removeAll { $0.recorded.token.isRetired }
-      state.stopTimerIfEmpty()
-      let finished = state.takeFinishedFlushes()
+      let finished = state.removeRetired()
       guard state.isReady(limits) else { return ([], finished) }
       let batch = state.queue.prefix(limits.batchSize).map(\.recorded)
       state.exportStart = state.finishedCount
@@ -197,9 +198,16 @@ extension BatchProcessor.State {
     return .wait(timer: timer)
   }
 
+  /// Forgets the items that have lost their permission, and returns what completes the flushes that are done.
+  fileprivate mutating func removeRetired() -> [() -> Void] {
+    queue.removeAll { $0.recorded.token.isRetired }
+    stopTimerIfEmpty()
+    return takeFinishedFlushes()
+  }
+
   fileprivate mutating func stopTimerIfEmpty() {
     guard queue.isEmpty else { return }
-    (hasTimer, isDue) = (false, false)
+    (hasTimer, isDue, canRetire) = (false, false, false)
     timer += 1
   }
 
@@ -221,7 +229,12 @@ package final class MemoryProcessor<Item: Sendable>: TelemetryProcessor {
 
   package init() {}
 
-  package var items: [Item] { state.withLock { $0.map(\.item) } }
+  package var items: [Item] {
+    state.withLock { stored in
+      stored.removeAll { $0.token.isRetired }
+      return stored.map(\.item)
+    }
+  }
 
   package func add(_ item: Item, _ token: RecordingToken) {
     state.withLock { if !token.isRetired { $0.append((item, token)) } }

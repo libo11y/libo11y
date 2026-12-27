@@ -172,20 +172,34 @@ private struct TestLogs {
     #expect(calls.withLock { $0 } == 2_047)
   }
 
-  /// An array at the last level has the same token through a logger and as an attribute.
-  @Test func aDeepValueHasOneToken() throws {
-    let mode = PIIMode.hash(key: PIIHashKey([UInt8](repeating: 7, count: 32)))
-    let policy = try SensitivityPolicy(mode: mode)
+  /// A value has the same token through a logger and as an attribute, wherever it is and whatever its size.
+  @Test func aValueHasOneToken() throws {
+    let policy = try SensitivityPolicy(mode: .hash(key: PIIHashKey([UInt8](repeating: 7, count: 32))))
     let test = try TestLogs { $0.policy = policy }
-    for depth in [15, 16, 17, 18] {
-      var metadata = Logger.MetadataValue.array([])
-      var value = AttributeValue.array([])
-      for _ in 0..<depth { (metadata, value) = (.array([metadata]), [value]) }
-      test.telemetry.logger(label: "x").info("m", metadata: ["host.ip": metadata])
-      let token = try test.last().attributes["host.ip"]
-      test.telemetry.event("e", attributes: ["host.ip": value])
-      #expect(try token != nil && test.last().attributes["host.ip"] == token)
+    func compare(_ key: String, _ metadata: Logger.MetadataValue, _ value: AttributeValue) throws {
+      test.telemetry.logger(label: "x").info("m", metadata: [key: metadata])
+      let logged = try test.last().attributes
+      test.telemetry.event("e", attributes: [key: value])
+      #expect(try logged[key] != nil && test.last().attributes == logged)
     }
+    for depth in [15, 16, 17, 18, 40] {
+      for isMap in [false, true] {
+        var (metadata, value): (Logger.MetadataValue, AttributeValue) = isMap ? ([:], [:]) : ([], [])
+        for _ in 0..<depth { (metadata, value) = (.array([metadata]), [value]) }
+        try compare("host.ip", metadata, value)
+        try compare("host", [["ip": metadata]], [["ip": value]])
+        // The deepest place where the policy still finds the key.
+        let around = 15
+        var (outer, outerValue): (Logger.MetadataValue, AttributeValue) = (["ip": metadata], ["ip": value])
+        for _ in 0..<around { (outer, outerValue) = (.array([outer]), [outerValue]) }
+        try compare("host", outer, outerValue)
+      }
+    }
+    let count = 70_000
+    try compare("host.ip", .array(.init(repeating: "x", count: count)), .array(.init(repeating: "x", count: count)))
+    try compare(
+      "host", .array(.init(repeating: "x", count: count) + [["ip": ["y"]]]),
+      .array(.init(repeating: "x", count: count) + [["ip": ["y"]]]))
   }
 
   @Test func countsWhatIsTooLargeForTheReplacer() throws {
@@ -474,7 +488,7 @@ private struct TestLogs {
       expected += line
     }
     // There is room for one more long line only when somebody reads.
-    #expect(throws: LineWriter.Failure.self) { try writer.write(long) }
+    for _ in 0..<20 { #expect(throws: LineWriter.Failure.self) { try writer.write(long) } }
     #expect(Clock.monotonic() - first < 1_000_000_000, "later lines do not wait")
 
     // Somebody reads again, and gets every line that was not left out.
@@ -525,21 +539,153 @@ private struct TestLogs {
     let writer = LineWriter(ends.write)
     let line = [UInt8](repeating: UInt8(ascii: "x"), count: 9_999) + [UInt8(ascii: "\n")]
     try writer.write([UInt8](repeating: 1, count: 200_000))
-    for _ in 0..<50 { try writer.write(line) }
+    // It would wait far longer than a busy machine takes for a call.
+    let copy = dup(ends.write)
+    let patient = LineWriter(copy, besides: writer, patience: .seconds(5))
+    for _ in 0..<50 { try patient.write(line) }
     var slowCalls = 0
     for _ in 0..<30 {
       // This makes room for a line or two, with many still waiting.
       _ = try receive(12_000, from: ends.read)
       usleep(2_000)
       let start = Clock.monotonic()
-      try writer.write([1])
-      if Clock.monotonic() - start >= 90_000_000 { slowCalls += 1 }
+      try patient.write([1])
+      if Clock.monotonic() - start >= 4_000_000_000 { slowCalls += 1 }
     }
     #expect(slowCalls == 0)
     _ = try receive(200_000 + 50 * 10_000 + 30 - 30 * 12_000, from: ends.read)
     writer.queue.sync {}
+    for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
+  }
+
+  /// A pause of the reader costs some lines at most. After it the program goes at the speed of the reader.
+  @Test func linesAreNoLongerLostWhenSomebodyReadsAgain() throws {
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    let isRunning = Lock(true)
+    /// How many lines in a row were not lost, and whether one ever was.
+    let state = Lock((kept: 0, hasLost: false))
+    let senders = DispatchGroup()
+    for _ in 0..<2 {
+      DispatchQueue.global().async(group: senders) {
+        let line = [UInt8](repeating: 1, count: 1_000)
+        while isRunning.withLock({ $0 }) {
+          let isLost = (try? writer.write(line)) == nil
+          state.withLock { $0 = isLost ? (0, true) : ($0.kept + 1, $0.hasLost) }
+        }
+      }
+    }
+    let deadline = Clock.monotonic() + 30_000_000_000
+    // The backlog fills, because nobody reads.
+    while !state.withLock({ $0.hasLost }) {
+      try #require(Clock.monotonic() < deadline)
+      usleep(10_000)
+    }
+    // More than the backlog holds, so the lines cannot all come from room that was there before. A machine that
+    // is busy for 100 ms can cost lines at any time, and then the count starts again.
+    while state.withLock({ $0.kept < 3_000 }) {
+      try #require(Clock.monotonic() < deadline)
+      _ = try receive(20_000, from: ends.read)
+      usleep(1_000)
+    }
+    isRunning.withLock { $0 = false }
+    var buffer = [UInt8](repeating: 0, count: 1 << 16)
+    _ = fcntl(ends.read, F_SETFL, fcntl(ends.read, F_GETFL) | O_NONBLOCK)
+    let isDone = Lock(false)
+    DispatchQueue.global().async {
+      senders.wait()
+      writer.queue.sync {}
+      isDone.withLock { $0 = true }
+    }
+    while !isDone.withLock({ $0 }) { _ = recv(ends.read, &buffer) }
     close(ends.read)
     close(ends.write)
+  }
+
+  /// A caller that waits for room goes on when there is some, and not when its time is over.
+  @Test func aCallerGoesOnAsSoonAsThereIsRoom() throws {
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    let size = 1_000_000
+    try writer.write([UInt8](repeating: 1, count: size))
+    // Reading once shows that somebody reads. The backlog is still far too large for another long line.
+    _ = try receive(100_000, from: ends.read)
+    let read = ends.read
+    let copy = dup(ends.write)
+    let patient = LineWriter(copy, besides: writer, patience: .seconds(20))
+    let reader = DispatchGroup()
+    DispatchQueue.global().async(group: reader) {
+      usleep(20_000)
+      _ = try? receive(2 * size - 100_000, from: read)
+    }
+    let start = Clock.monotonic()
+    try patient.write([UInt8](repeating: 1, count: size))
+    #expect(Clock.monotonic() - start < 15_000_000_000)
+    reader.wait()
+    writer.queue.sync {}
+    for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
+  }
+
+  private func recv(_ descriptor: Int32, _ buffer: inout [UInt8]) -> Int { read(descriptor, &buffer, buffer.count) }
+
+  /// Two writers of one pipe are stuck together, so the report of a lost line does not wait once more.
+  @Test func theSecondWriterKnowsThatThePipeIsStuck() throws {
+    let ends = try pipe()
+    let copy = dup(ends.write)
+    let first = LineWriter(ends.write)
+    let second = LineWriter(copy, besides: first, patience: .seconds(5))
+    try first.write([UInt8](repeating: 1, count: 200_000))
+    let start = Clock.monotonic()
+    try second.write([1])
+    #expect(Clock.monotonic() - start < 4_000_000_000)
+    _ = try receive(200_001, from: ends.read)
+    first.queue.sync {}
+    for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
+  }
+
+  /// A pipe that does not block says that it is full, and the writer tries again later.
+  @Test func aLineThatIsTriedAgainEndsWithItsGrant() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let ends = try pipe()
+    _ = fcntl(ends.write, F_SETFL, fcntl(ends.write, F_GETFL) | O_NONBLOCK)
+    var filled = 0
+    while true {
+      let count = [UInt8](repeating: 1, count: 4096).withUnsafeBytes { write(ends.write, $0.baseAddress, $0.count) }
+      guard count > 0 else { break }
+      filled += count
+    }
+    let writer = LineWriter(ends.write)
+    try writer.write(Array("old\n".utf8), gate.token)
+    gate.close()
+    _ = try receive(filled, from: ends.read)
+    writer.queue.sync {}
+    try writer.write(Array("new\n".utf8))
+    #expect(try receive(4, from: ends.read) == Array("new\n".utf8))
+    close(ends.read)
+    close(ends.write)
+  }
+
+  /// The second writer ends the line that the first one could not.
+  @Test func aBrokenLineEndsBeforeTheOtherWritersLine() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let ends = try pipe()
+    _ = fcntl(ends.write, F_SETFL, fcntl(ends.write, F_GETFL) | O_NONBLOCK)
+    let copy = dup(ends.write)
+    let first = LineWriter(ends.write)
+    let second = LineWriter(copy, besides: first)
+    try first.write([UInt8](repeating: 1, count: 1_000_000), gate.token)
+    gate.close()
+    // The writer gets on after the first of these, and finds that its grant has ended.
+    var buffer = [UInt8](repeating: 0, count: 1 << 20)
+    #expect(read(ends.read, &buffer, buffer.count) > 0)
+    first.queue.sync {}
+    _ = fcntl(ends.read, F_SETFL, fcntl(ends.read, F_GETFL) | O_NONBLOCK)
+    while read(ends.read, &buffer, buffer.count) > 0 {}
+    try second.write(Array("b\n".utf8))
+    #expect(try receive(3, from: ends.read) == Array("\nb\n".utf8))
+    for descriptor in [ends.read, ends.write, copy] { close(descriptor) }
   }
 
   /// The limit is for lines that nobody waits for.

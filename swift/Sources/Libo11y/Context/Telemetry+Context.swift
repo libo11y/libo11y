@@ -72,7 +72,8 @@ extension Telemetry {
   public func inject(_ set: (_ field: String, _ value: String) -> Void) {
     let context = currentContext
     guard let token = context?.token ?? gate.token else { return }
-    let propagation = Propagation(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())
+    let propagation = propagators.filter(
+      .init(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage()))
     var headers: [(String, String)] = []
     propagators.inject(propagation) { headers.append(($0, $1)) }
     // The propagators can be code of the application, and take a while.

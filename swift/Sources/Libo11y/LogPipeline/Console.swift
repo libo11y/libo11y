@@ -21,7 +21,7 @@ struct ConsoleSink: Telemetry.LogSink {
     #if os(iOS)
       let logger = os.Logger(subsystem: "ing.o11y.libo11y", category: record.logger ?? "events")
       let line = String(decoding: record.jsonLine.dropLast(), as: UTF8.self)
-      logger.log(level: record.level.logType, "\(line, privacy: .public)")
+      if record.token?.isRetired != true { logger.log(level: record.level.logType, "\(line, privacy: .public)") }
     #else
       try LineWriter.standardOutput.write(record.jsonLine, record.token, reportLate: report)
     #endif
@@ -30,11 +30,15 @@ struct ConsoleSink: Telemetry.LogSink {
 
 /// Writes lines to a descriptor that the host owns, and that may have nobody at its other end.
 ///
-/// A queue of its own writes, and the caller waits for its line for 100 ms at most. A write to a pipe can wait
-/// for ever, and asking first whether there is room does not help when another writer takes that room.
-/// After a wait that was too long, callers do not wait again until every line is out. Up to 1 MiB of lines is
-/// kept meanwhile, and what does not fit is left out. A closed pipe gives an error and not the signal that
-/// would stop the program.
+/// A write to a pipe can wait for ever, and asking first whether there is room does not help when another writer
+/// takes that room. So a queue of its own writes, and no caller waits longer than 100 ms:
+///
+/// - At first a caller waits for its own line.
+/// - Once that has taken too long, callers only add their lines to the backlog, until it is empty.
+/// - When the backlog has 1 MiB, a caller waits for room, which slows the program to the speed of the reader.
+/// - A line is lost when it gets no room in time. While the reader takes nothing at all, that is at once.
+///
+/// A closed pipe gives an error and not the signal that would stop the program.
 final class LineWriter: Sendable {
   struct Failure: Error, CustomStringConvertible {
     let code: Int32
@@ -59,17 +63,37 @@ final class LineWriter: Sendable {
   /// Whether two descriptors write to one place, as after `2>&1`.
   private static func isOneFile(_ first: Int32, _ second: Int32) -> Bool {
     var (one, other) = (stat(), stat())
+    // Some sockets have no number.
     return fstat(first, &one) == 0 && fstat(second, &other) == 0 && one.st_dev == other.st_dev
-      && one.st_ino == other.st_ino
+      && one.st_ino == other.st_ino && one.st_ino != 0
   }
 
   private struct State {
-    /// The bytes of the lines that are on their way.
+    /// The bytes that are still to be written.
     var pending = 0
-    /// Whether a caller has waited too long, and lines from that time are still on their way.
-    var isStuck = false
+    /// The bytes that were ever written, to see whether somebody reads.
+    var written = 0
+    /// Whether a line has taken too long, and the backlog from that time is not yet empty.
+    var isBehind = false
+    /// Whether a caller has waited in vain, and nothing was written since.
+    var isStalled = false
     /// Whether an error stopped a line in its middle.
     var isInLine = false
+    /// Callers that wait for room.
+    var waiting: [DispatchSemaphore] = []
+
+    /// Takes bytes off the backlog, because they are written or lost.
+    mutating func remove(_ count: Int) {
+      pending -= count
+      if pending == 0 { isBehind = false }
+      for caller in waiting { caller.signal() }
+      waiting = []
+    }
+
+    /// Notes that a caller has waited since `written` bytes were written.
+    mutating func giveUp(since written: Int) {
+      if self.written == written { isStalled = true }
+    }
   }
 
   /// One line on its way. The lock of the writer guards it.
@@ -84,60 +108,101 @@ final class LineWriter: Sendable {
   static let capacity = 1 << 20
 
   private let descriptor: Int32
+  /// How long a caller waits at most.
+  private let patience: DispatchTimeInterval
   let queue: DispatchQueue
-  private let state = Lock(State())
+  private let state: Lock<State>
 
-  /// Two writers of one place share a queue, or their lines would mix. Another program can still write there.
-  init(_ descriptor: Int32, besides other: LineWriter? = nil) {
+  /// Two writers of one place share a queue and its state, or their lines would mix. Another program can still
+  /// write there.
+  init(
+    _ descriptor: Int32, besides other: LineWriter? = nil, patience: DispatchTimeInterval = .milliseconds(100)
+  ) {
     self.descriptor = descriptor
-    let shared = other.flatMap { Self.isOneFile($0.descriptor, descriptor) ? $0.queue : nil }
-    queue = shared ?? DispatchQueue(label: "ing.o11y.libo11y.console")
+    self.patience = patience
+    let shared = other.flatMap { Self.isOneFile($0.descriptor, descriptor) ? $0 : nil }
+    queue = shared?.queue ?? DispatchQueue(label: "ing.o11y.libo11y.console")
+    state = shared?.state ?? Lock(State())
   }
 
-  /// Throws when the line is lost, or calls `reportLate` when that happens after this call. A line that has not
-  /// started when `token` is retired is not written.
+  /// Throws when the line is lost, or calls `reportLate` when that happens after this call. Nothing more is
+  /// written of a line once `token` is retired, except what the system has already been given.
   func write(
     _ bytes: [UInt8], _ token: RecordingToken? = nil, reportLate: @escaping @Sendable (any Error) -> Void = { _ in }
   ) throws {
-    let waits = try state.withLock { state in
-      // Otherwise each caller waits for its own line, so there are never more lines than threads.
-      guard !state.isStuck || state.pending + bytes.count <= Self.capacity else { throw Failure(code: ETIMEDOUT) }
-      state.pending += bytes.count
-      return !state.isStuck
-    }
+    let deadline = DispatchTime.now() + patience
+    let (waits, written) = try reserve(bytes.count, until: deadline)
     let line = Line()
     queue.async { [self] in
-      let failure = token?.isRetired == true ? nil : writeAll(bytes)
-      let isLeft = state.withLock { state in
-        state.pending -= bytes.count
-        // The next caller would wait for all that is still ahead of it.
-        if state.pending == 0 { state.isStuck = false }
+      let failure = writeAll(bytes, token)
+      let isLeft = state.withLock { _ in
         (line.isDone, line.failure) = (true, failure)
         return line.isLeft
       }
       line.finished.signal()
-      // Not on this queue, because the report can write a line itself.
-      if isLeft, let failure { DispatchQueue.global().async { reportLate(failure) } }
+      if isLeft, let failure { Self.reports.async { reportLate(failure) } }
     }
-    if waits { _ = line.finished.wait(timeout: .now() + .milliseconds(100)) }
+    if waits { _ = line.finished.wait(timeout: deadline) }
     let failure = state.withLock { state in
       if !line.isDone {
         line.isLeft = true
-        if waits { state.isStuck = true }
+        // Without a backlog the line is about to be done.
+        if waits, state.pending > 0 {
+          state.isBehind = true
+          state.giveUp(since: written)
+        }
       }
       return line.failure
     }
     if let failure { throw failure }
   }
 
+  /// Takes room in the backlog, or throws when there is none in time. Returns whether the caller waits for its
+  /// line, and how much was written before.
+  private func reserve(_ count: Int, until deadline: DispatchTime) throws -> (waits: Bool, written: Int) {
+    var start: Int?
+    while true {
+      let caller = DispatchSemaphore(value: 0)
+      let isLate = DispatchTime.now() >= deadline
+      let result: (waits: Bool, written: Int)? = try state.withLock { state in
+        // Unless the writer is behind, each caller waits for its own line, so there are never more lines than
+        // threads.
+        if !state.isBehind || state.pending + count <= Self.capacity {
+          state.pending += count
+          return (!state.isBehind, state.written)
+        }
+        if isLate { state.giveUp(since: start ?? state.written) }
+        guard !isLate, !state.isStalled else { throw Failure(code: ETIMEDOUT) }
+        start = start ?? state.written
+        state.waiting.append(caller)
+        return nil
+      }
+      if let result { return result }
+      _ = caller.wait(timeout: deadline)
+    }
+  }
+
+  /// Late failures, one at a time, and not on the queue of the lines, because a report can write a line itself.
+  private static let reports = DispatchQueue(label: "ing.o11y.libo11y.console-errors")
+
   /// Runs on the queue, so lines never mix.
-  private func writeAll(_ line: [UInt8]) -> Failure? {
+  private func writeAll(_ line: [UInt8], _ token: RecordingToken?) -> Failure? {
     var rest = ((state.withLock { $0.isInLine } ? [UInt8(ascii: "\n")] : []) + line)[...]
-    while !rest.isEmpty {
-      let (count, code) = Self.write(rest, descriptor)
+    var pending = line.count
+    defer { state.withLock { $0.remove(pending) } }
+    while !rest.isEmpty, token?.isRetired != true {
+      // In parts, to see that somebody reads, and to stop when the grant ends.
+      let (count, code) = Self.write(rest.prefix(1 << 14), descriptor)
       if count > 0 {
         rest = rest.dropFirst(count)
-        state.withLock { $0.isInLine = !rest.isEmpty }
+        state.withLock { state in
+          state.isInLine = !rest.isEmpty
+          state.isStalled = false
+          state.written += count
+          // The rest can have a line break in front that is not part of the line.
+          state.remove(pending - min(pending, rest.count))
+        }
+        pending = min(pending, rest.count)
       } else if count < 0, code == EAGAIN {
         var ready = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
         poll(&ready, 1, -1)

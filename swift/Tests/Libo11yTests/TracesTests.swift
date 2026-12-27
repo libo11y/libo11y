@@ -614,18 +614,64 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     second.startSpan("stored child", parent: .context(try given())).end()
     second.startSpan("stored link", links: [.init(to: try given())]).end()
     #expect(test.spans.items.count == 3)
-    gate.close()
-    test.spans.discard()
+    first.stopRecording()
     #expect(test.spans.items.map(\.name) == ["linked"])
 
     try second.withPropagation(.init(spanContext: given())) {
       second.event("kept", attributes: ["a": 1])
+      #expect(logs.items.map(\.message) == ["kept"])
       closes.withLock { $0 = true }
       second.event("lost", attributes: ["a": 1])
     }
-    #expect(logs.items.map(\.message) == ["kept"])
+    #expect(logs.items.isEmpty, "both name a span whose grant has ended")
     second.event("later", attributes: ["host.ip": "1"])
     #expect(logs.items.last?.message == "later")
+  }
+
+  /// The code of the application does not run for a record that can no longer be written.
+  @Test func theReplacerDoesNotSeeALostRecord() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let calls = Lock(0)
+    let first = try TestTelemetry { $0.gate = gate }.telemetry
+    let second = try TestTelemetry {
+      $0.logs.replace = { attribute in
+        calls.withLock { $0 += 1 }
+        return attribute
+      }
+    }.telemetry
+    struct Closing: CustomStringConvertible, Sendable {
+      let gate: RecordingGate
+      var description: String {
+        gate.close()
+        return "x"
+      }
+    }
+    second.withPropagation(first.withSpan("a") { _ in first.propagation }) {
+      second.logger(label: "x").info("m", metadata: ["a": .stringConvertible(Closing(gate: gate))])
+    }
+    #expect(calls.withLock { $0 } == 0)
+  }
+
+  /// Baggage that stays in the process has no say about the span that leaves it.
+  @Test func filteredBaggageDoesNotHoldBackTheTrace() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let first = try TestTelemetry { $0.gate = gate }.telemetry
+    struct Closing: Telemetry.Propagator {
+      let gate: RecordingGate
+      var fields: [String] { [] }
+      func inject(_ propagation: Telemetry.Propagation, set: (String, String) -> Void) { gate.close() }
+      func extract(_ get: (String) -> [String], into propagation: inout Telemetry.Propagation) {}
+    }
+    let second = try TestTelemetry {
+      $0.propagators = Propagators([Closing(gate: gate), Telemetry.TraceContextPropagator()]) { _ in false }
+    }.telemetry
+    var names: [String] = []
+    second.withBaggage(first.withBaggage(.init(header: "a=1")) { first.baggage }) {
+      second.withSpan("b") { _ in second.inject { name, _ in names.append(name) } }
+    }
+    #expect(names == ["traceparent"])
   }
 
   /// Violations belong to the handle, whatever its work continues.
@@ -654,6 +700,20 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     gate.close()
     for propagator in propagators { propagator.inject(kept) { name, _ in names.append(name) } }
     #expect(names.count == 2)
+
+    // The code that takes a header can end the grant before the next one.
+    gate.open()
+    let state = try #require(Telemetry.TraceState(header: "shop=abc"))
+    let remote = Telemetry.SpanContext(
+      traceID: try #require(kept.spanContext?.traceID), spanID: try #require(kept.spanContext?.spanID),
+      traceState: state)
+    names = []
+    let stated = telemetry.withPropagation(.init(spanContext: remote)) { telemetry.propagation }
+    Telemetry.TraceContextPropagator().inject(stated) { name, _ in
+      names.append(name)
+      gate.close()
+    }
+    #expect(names == ["tracestate"])
   }
 
   private struct Described: Error, CustomStringConvertible {

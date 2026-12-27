@@ -36,7 +36,8 @@ extension Telemetry {
     public func inject(_ propagation: Propagation, set: (String, String) -> Void) {
       guard let context = propagation.spanContext, !context.provenance.isRetired else { return }
       if !context.traceState.isEmpty { set("tracestate", context.traceState.description) }
-      set("traceparent", Self.traceparent(of: context))
+      // `set` is code of the application, which can end the grant.
+      if !context.provenance.isRetired { set("traceparent", Self.traceparent(of: context)) }
     }
 
     public func extract(_ get: (String) -> [String], into propagation: inout Propagation) {
@@ -107,9 +108,17 @@ struct Propagators: Sendable {
     fields = propagators.flatMap(\.fields).filter { seen.insert($0).inserted }
   }
 
+  /// What may leave the process.
+  func filter(_ propagation: Telemetry.Propagation) -> Telemetry.Propagation {
+    var filtered = propagation
+    filtered.baggage = propagation.baggage.filter(allowsBaggage)
+    // The grant of baggage that stays here says nothing about the rest.
+    if filtered.baggage.isEmpty { filtered.baggage = .init() }
+    return filtered
+  }
+
+  /// Writes the headers of what ``filter(_:)`` returned.
   func inject(_ propagation: Telemetry.Propagation, set: (String, String) -> Void) {
-    var propagation = propagation
-    propagation.baggage = propagation.baggage.filter(allowsBaggage)
     for propagator in propagators { propagator.inject(propagation, set: set) }
   }
 

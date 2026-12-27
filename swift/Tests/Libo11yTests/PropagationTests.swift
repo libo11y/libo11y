@@ -128,12 +128,14 @@ private let span = "00f067aa0ba902b7"
       $0 != "secret"
     }
     var headers: [String: String] = [:]
-    propagators.inject(.init(spanContext: context, baggage: .init(header: "secret=1,b=2"))) { headers[$0] = $1 }
+    propagators.inject(propagators.filter(.init(spanContext: context, baggage: .init(header: "secret=1,b=2")))) {
+      headers[$0] = $1
+    }
     #expect(headers == ["traceparent": "00-\(trace)-\(span)-03", "tracestate": "a=1", "baggage": "b=2"])
     #expect(propagators.fields == ["traceparent", "tracestate", "baggage"])
 
     headers = [:]
-    propagators.inject(.init(baggage: .init(header: "secret=1"))) { headers[$0] = $1 }
+    propagators.inject(propagators.filter(.init(baggage: .init(header: "secret=1")))) { headers[$0] = $1 }
     #expect(headers.isEmpty)
   }
 }

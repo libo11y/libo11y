@@ -152,9 +152,10 @@ extension Telemetry {
     logger: String? = nil, source: LogRecord.Source? = nil, _ permission: LogPermission?,
     exportsRejected: Bool = true
   ) throws {
-    guard let permission, !permission.token.isRetired else { return }
+    guard let permission else { return }
     let spanContext = permission.context?.spanContext
     let token = spanContext?.provenance.joined(to: permission.token) ?? permission.token
+    guard !token.isRetired else { return }
     let prepared = logs.prepare(attributes, isEvent: eventName != nil)
     var record = LogRecord(
       nanoseconds: Clock.now(), level: level, message: message, eventName: eventName,

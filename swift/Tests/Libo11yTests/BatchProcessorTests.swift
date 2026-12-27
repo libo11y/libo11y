@@ -171,6 +171,29 @@ private func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches == [[1, 2], [3]] && Clock.monotonic() - added >= 600_000_000)
   }
 
+  /// What can no longer be sent takes no room from what can.
+  @Test func aFullQueueForgetsRetiredItemsFirst() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let own = try #require(token)
+    // The permission of a server's work that continues the work of an app.
+    var provenance = Provenance()
+    provenance.add(try #require(gate.token))
+    let other = provenance.joined(to: own)
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 2, batch: 2)
+    let results = Lock<[Bool]>([])
+    processor.queue.sync {
+      for item in 1...2 { processor.add(item, other) }
+      processor.flush { ok in results.withLock { $0.append(ok) } }
+      gate.close()
+      for item in 3...5 { processor.add(item, own) }
+      #expect(processor.droppedCount == 1 && results.withLock { $0 } == [true])
+    }
+    try await exporter.complete()
+    #expect(exporter.batches == [[3, 4]])
+  }
+
   /// Items of another handle can lose their permission anywhere in the queue.
   @Test func leavesOutARetiredItemInTheMiddle() async throws {
     let gate = RecordingGate.closed()

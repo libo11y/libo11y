@@ -22,7 +22,8 @@ package final class RecordingToken: Sendable {
     own = token.handleToken
   }
 
-  fileprivate var canRetire: Bool { retired != nil }
+  /// Whether it can ever be retired.
+  var canRetire: Bool { retired != nil || !others.isEmpty }
 
   package var isRetired: Bool { retired?.withLock { $0 } ?? others.contains(where: \.isRetired) }
 
