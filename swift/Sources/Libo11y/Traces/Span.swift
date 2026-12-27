@@ -150,7 +150,5 @@ extension SpanData {
   }
 }
 
-func nanoseconds(_ date: Date) -> UInt64 { UInt64(clamping: Int64(date.timeIntervalSince1970 * 1e9)) }
-
 /// The name of an error's type with its module, such as `Foundation.URLError`.
 func typeName(of error: any Error) -> String { String(reflecting: type(of: error)) }

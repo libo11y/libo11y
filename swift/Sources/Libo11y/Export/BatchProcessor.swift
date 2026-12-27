@@ -65,7 +65,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   private let limits: Limits
   private let report: @Sendable (any Error) -> Void
   private let state = Lock(State())
-  private let queue = DispatchQueue(label: "ing.o11y.libo11y.batch", qos: .utility)
+  let queue = DispatchQueue(label: "ing.o11y.libo11y.batch", qos: .utility)
 
   init(
     _ exporter: any TelemetryExporter<Item>, _ limits: Limits, report: @escaping @Sendable (any Error) -> Void

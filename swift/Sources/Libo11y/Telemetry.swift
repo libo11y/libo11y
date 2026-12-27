@@ -15,6 +15,8 @@ public final class Telemetry: Sendable {
     var sampler = Sampler.parentBased(root: .alwaysOn)
     var spanLimits = SpanLimits()
     var spanProcessors: [any TelemetryProcessor<SpanData>] = []
+    var logs = LogPipeline()
+    var report: @Sendable (any Error) -> Void = { _ in }
   }
 
   package let gate: RecordingGate
@@ -25,6 +27,9 @@ public final class Telemetry: Sendable {
   let sampler: Sampler
   let spanLimits: SpanLimits
   let spanProcessors: [any TelemetryProcessor<SpanData>]
+  let logs: LogPipeline
+  /// Reports a problem of libo11y itself. It never logs through this handle.
+  let report: @Sendable (any Error) -> Void
   let violations = ViolationCounter()
 
   init(_ parts: Parts) {
@@ -36,11 +41,16 @@ public final class Telemetry: Sendable {
     sampler = parts.sampler
     spanLimits = parts.spanLimits
     spanProcessors = parts.isDisabled ? [] : parts.spanProcessors
+    var logs = parts.logs
+    if parts.isDisabled { logs.processors = [] }
+    self.logs = logs
+    report = parts.report
   }
 
   /// Stops recording, and forgets everything that is not sent yet.
   package func stopRecording() {
     gate.close()
     for processor in spanProcessors { processor.discard() }
+    for processor in logs.processors { processor.discard() }
   }
 }

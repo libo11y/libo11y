@@ -217,7 +217,7 @@ libo11y implements the four standard samplers and the parent-based form, span li
 
 The `LogHandler` reads the task-local context when a record is emitted. It has a console leg, an OTLP leg and any extra sinks. The attribute replacer runs first, and then each leg classifies the record once, so `hash` mode never hashes a token again. Nested `MetadataValue` dictionaries and arrays are judged by their dotted key, with Go's depth and node limits. The force-emit marker bypasses level gates. swift-log drops a record below the logger's own level before any handler sees it, so events and audit records use `telemetry.event`, which has no such gate.
 
-The console leg writes Go's JSON line format to standard output on macOS and Linux. On iOS it is off by default and writes to the unified log when enabled.
+The console leg writes Go's JSON line format to standard output on macOS and Linux. Attributes follow in key order, because swift-log keeps no other. libo11y needs swift-log 1.11, the first version that can log an error, and it adds `error.type` and the exception attributes to such a record. On iOS it is off by default and writes to the unified log when enabled.
 
 ### Metrics
 
@@ -489,7 +489,7 @@ Each example has tests, and CI builds and runs them. The routes, names and attri
 - UI tests run the iOS example on a simulator against a real gateway with a metric producer, and check the trace shape, the summaries and the derived metrics.
 - MetricKit does not deliver reports in a simulator. Tests use recorded payloads and take them through gateway symbolication. A crash and a prewarmed launch on a physical device are manual checks, and are reported as not done until someone runs them.
 
-`make swift-check` runs the format check, the build with warnings as errors, and the tests, with the traits off and then on. A hygiene script rejects `print`, `NSLog`, `fatalError`, `precondition`, `preconditionFailure`, `try!`, `as!` and forced unwraps in shipped code. Linux CI runs it, with the sanitizers, in pinned `swift` images for the lowest and current toolchains and for Ubuntu 22.04. macOS CI also builds for iOS and runs the simulator tests. Development on NixOS uses the same image, capped at a quarter of the cores.
+`make swift-check` runs the format check, the build with warnings as errors, and the tests, with the traits off and then on. A hygiene script rejects writes to the output of the program outside the one file for the console, and `print`, `NSLog`, `fatalError`, `precondition`, `preconditionFailure`, `try!`, `as!` and forced unwraps in shipped code. Linux CI runs it, with the sanitizers, in pinned `swift` images for the lowest and current toolchains and for Ubuntu 22.04. macOS CI also builds for iOS and runs the simulator tests. Development on NixOS uses the same image, capped at a quarter of the cores.
 
 ## Delivery
 

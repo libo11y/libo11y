@@ -111,7 +111,7 @@ private struct CanonicalWalk {
 }
 
 /// `bytes` in standard base64 with padding.
-private func base64(_ bytes: [UInt8]) -> [UInt8] {
+package func base64(_ bytes: [UInt8]) -> [UInt8] {
   let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
   var out: [UInt8] = []
   out.reserveCapacity((bytes.count + 2) / 3 * 4)

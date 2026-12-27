@@ -5,7 +5,8 @@
 # Usage: swift-hygiene.sh [DIR]   (DIR defaults to swift/Sources)
 #
 # It reads every .swift, .c and .h file under DIR outside Generated/
-# directories. Comments and the text of string literals are blanked first,
+# directories, except Libo11y/Logs/Console.swift, which is the one file that
+# writes to the output of the program. Comments and the text of string literals are blanked first,
 # so a word in either is never a finding. Code inside a Swift string
 # interpolation is read like any other code. Findings, one line each on
 # stderr as FILE:LINE: WHAT in library code:
@@ -33,7 +34,7 @@ if [[ ! -d "$root" ]]; then
 fi
 
 # shellcheck disable=SC2016 # the program is Perl
-find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/Generated/*' -print0 | sort -z | perl -0 -e '
+find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/Generated/*' -not -path '*/Libo11y/Logs/Console.swift' -print0 | sort -z | perl -0 -e '
 	use strict;
 	use warnings;
 	my @files = <STDIN>;

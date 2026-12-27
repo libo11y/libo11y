@@ -1,8 +1,12 @@
-#if canImport(Darwin)
-  import Darwin
-#else
-  import Glibc
-#endif
+import Foundation
+
+/// Nanoseconds since 1970, and 0 for a date before that.
+func nanoseconds(_ date: Date) -> UInt64 {
+  // A `Double` cannot hold today's date in nanoseconds, so the second and its fraction go separately.
+  let second = date.timeIntervalSince1970.rounded(.down)
+  guard second >= 0, let whole = UInt64(exactly: second), whole < 1 << 33 else { return second > 0 ? .max : 0 }
+  return whole * 1_000_000_000 + UInt64((date.timeIntervalSince1970 - second) * 1e9)
+}
 
 /// Reads the system's clocks in nanoseconds.
 enum Clock {

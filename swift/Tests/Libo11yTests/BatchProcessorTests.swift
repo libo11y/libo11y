@@ -77,6 +77,8 @@ private func eventually(_ condition: () -> Bool) async throws {
     for item in 1...3 { processor.add(item, token) }
     let results = Lock<[String]>([])
     processor.flush { ok in results.withLock { $0.append("first \(ok)") } }
+    processor.queue.sync {}
+    #expect(exporter.batches == [[1, 2]], "a flush starts no second export")
     processor.add(4, token)
     processor.flush { ok in results.withLock { $0.append("second \(ok)") } }
     try await exporter.complete()
@@ -93,7 +95,7 @@ private func eventually(_ condition: () -> Bool) async throws {
     gate.open()
     let old = try #require(gate.token)
     let exporter = ManualExporter()
-    let processor = processor(exporter, size: 10)
+    let processor = processor(exporter, size: 1)
     processor.add(1, old)
     let flushed = Lock(false)
     gate.close()

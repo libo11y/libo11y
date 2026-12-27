@@ -65,7 +65,7 @@ extension String {
 extension Dictionary where Key == String {
   /// The first `limit` keys in the byte order of their UTF-8 text, which every libo11y implementation
   /// uses. Swift's own string order can differ.
-  func keysInByteOrder(first limit: Int = .max) -> [String] {
+  package func keysInByteOrder(first limit: Int = .max) -> [String] {
     func sorted(_ keys: some Sequence<String>) -> [String] {
       keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
