@@ -59,7 +59,7 @@ package struct RegistryDocument: Equatable {
     }
     if attributes.isEmpty { fail("libo11y_app_attributes_empty", "the registry declares no attributes") }
 
-    var room = 1 << 20
+    var room = (1 << 20) - found.reduce(0) { $0 + $1.length }
     for (index, attribute) in attributes.enumerated() where room > 0 {
       let repeated = index > 0 && attributes[index - 1].name == attribute.name
       found += violations(of: attribute, repeated: repeated, namespaceText, &room)
@@ -73,15 +73,16 @@ package struct RegistryDocument: Equatable {
     var found: [AppRegistryError.Violation] = []
     let name = String(decoding: attribute.name, as: UTF8.self)
     func fail(_ rule: String, _ detail: String) {
-      found.append(.init(rule: rule, attribute: name, detail: detail))
-      room -= name.utf8.count + detail.utf8.count
+      let violation = AppRegistryError.Violation(rule: rule, attribute: name, detail: detail)
+      found.append(violation)
+      room -= violation.length
     }
     func names<Case: RawRepresentable & CaseIterable>(_ text: [UInt8], _: Case.Type) -> Bool
     where Case.RawValue == String {
       Case.allCases.contains { text.elementsEqual($0.rawValue.utf8) }
     }
 
-    // Only a registry declared in code can do this. In a file it is a duplicate key.
+    // Only a registry declared in code can do this. A file has a mapping of attributes.
     if repeated { fail("libo11y_app_attr_duplicate", "declared more than once") }
     if !attribute.name.starts(with: namespace + [UInt8(ascii: ".")]) {
       fail("libo11y_app_attr_outside_namespace", "not under the \(namespaceText) namespace")
@@ -117,6 +118,11 @@ package struct RegistryDocument: Equatable {
     }
     return found
   }
+}
+
+extension AppRegistryError.Violation {
+  /// The bytes it takes in the description of the error, with the separator after it.
+  fileprivate var length: Int { description.utf8.count + 2 }
 }
 
 /// Whether `text` is one snake_case word: `^[a-z][a-z0-9]*(_[a-z0-9]+)*$`.

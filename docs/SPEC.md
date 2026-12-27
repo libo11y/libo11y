@@ -771,7 +771,7 @@ and the same meaning as the spec-check rule.
 | `libo11y_app_namespace_reserved` | `namespace` is reserved for libo11y, OpenTelemetry or semconv | no |
 | `libo11y_app_attributes_empty` | the registry declares no attributes | no |
 | `libo11y_app_attr_outside_namespace` | an attribute name does not start with the namespace | no |
-| `libo11y_app_attr_duplicate` | a registry declared in Swift code names one attribute twice. In a file, this is a parse error | no |
+| `libo11y_app_attr_duplicate` | a registry declared in Swift code names one attribute twice. A file with two equal keys does not parse. A key that repeats an earlier one through an alias or `!!binary` replaces it, in Go and in Swift | no |
 | `libo11y_attr_naming` | an attribute name is not dotted snake_case with at least two segments | yes |
 | `libo11y_app_type_unknown` | `type` is not an allowed type | no |
 | `libo11y_sensitivity_missing` | an attribute has no sensitivity class | yes |

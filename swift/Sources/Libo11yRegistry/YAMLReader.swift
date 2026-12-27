@@ -25,16 +25,33 @@ func decodeYAMLText(_ raw: [UInt8]) throws(YAMLError) -> [UInt8] {
   let text = raw.starts(with: [0xEF, 0xBB, 0xBF]) ? Array(raw.dropFirst(3)) : raw
   var decoder = Unicode.UTF8.ForwardParser()
   var bytes = text.makeIterator()
-  var line = 0
+  var lines = LineCounter()
   while true {
     switch decoder.parseScalar(from: &bytes) {
     case .valid(let encoded):
       let scalar = Unicode.UTF8.decode(encoded)
-      guard isAllowed(scalar) else { throw YAMLError(reason: "control characters are not allowed", line: line) }
-      if scalar == "\n" { line += 1 }
-    case .error: throw YAMLError(reason: "invalid UTF-8", line: line)
+      guard isAllowed(scalar) else {
+        throw YAMLError(reason: "control characters are not allowed", line: lines.line)
+      }
+      lines.count(scalar)
+    case .error: throw YAMLError(reason: "invalid UTF-8", line: lines.line)
     case .emptyInput: return text
     }
+  }
+}
+
+/// Counts lines as the scanner does: a CR, an LF, the two together, NEL, LS and PS each end one.
+private struct LineCounter {
+  private(set) var line = 0
+  private var afterCR = false
+
+  mutating func count(_ scalar: Unicode.Scalar) {
+    switch scalar {
+    case "\n" where afterCR: break
+    case "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}": line += 1
+    default: break
+    }
+    afterCR = scalar == "\r"
   }
 }
 
@@ -46,22 +63,27 @@ private func isAllowed(_ scalar: Unicode.Scalar) -> Bool {
 }
 
 private func decodeUTF16(_ raw: [UInt8], littleEndian: Bool) throws(YAMLError) -> [UInt8] {
-  guard raw.count % 2 == 0 else { throw YAMLError(reason: "incomplete UTF-16 character", line: nil) }
-  let units = stride(from: 2, to: raw.count, by: 2).map { index in
+  let units = stride(from: 2, to: raw.count - 1, by: 2).map { index in
     let (first, second) = (UInt16(raw[index]), UInt16(raw[index + 1]))
     return littleEndian ? second << 8 | first : first << 8 | second
   }
   var decoder = Unicode.UTF16.ForwardParser()
   var iterator = units.makeIterator()
   var out: [UInt8] = []
+  var lines = LineCounter()
   while true {
     switch decoder.parseScalar(from: &iterator) {
     case .valid(let encoded):
       let scalar = Unicode.UTF16.decode(encoded)
-      guard isAllowed(scalar) else { throw YAMLError(reason: "control characters are not allowed", line: nil) }
+      guard isAllowed(scalar) else {
+        throw YAMLError(reason: "control characters are not allowed", line: lines.line)
+      }
+      lines.count(scalar)
       out += Array(String(scalar).utf8)
-    case .error: throw YAMLError(reason: "invalid UTF-16", line: nil)
-    case .emptyInput: return out
+    case .error: throw YAMLError(reason: "invalid UTF-16", line: lines.line)
+    case .emptyInput:
+      if raw.count % 2 == 1 { throw YAMLError(reason: "incomplete UTF-16 character", line: lines.line) }
+      return out
     }
   }
 }

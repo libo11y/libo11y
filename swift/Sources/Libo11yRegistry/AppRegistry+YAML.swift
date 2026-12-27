@@ -17,8 +17,9 @@ extension AppRegistry {
 
   /// Reads a registry from the bytes of a YAML file, in UTF-8, or in UTF-16 with a byte order mark.
   ///
-  /// The file is one YAML 1.1 document. Reading it gives the same result as in the other libo11y
-  /// implementations.
+  /// The file is one YAML 1.1 document, and it reads as in the other libo11y implementations. Swift
+  /// refuses two kinds that they can accept: `!!binary` data that is not UTF-8 text, and a file where
+  /// aliases or tag prefixes add more than a mebibyte of text.
   public init(yaml: some Sequence<UInt8>) throws(AppRegistryError) {
     let document: RegistryDocument
     do {

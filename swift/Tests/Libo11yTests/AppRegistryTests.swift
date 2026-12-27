@@ -55,6 +55,23 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     #expect(registry.attributes.map(\.name) == ["shop.plan", "shop.z.last"])
   }
 
+  @Test func comparesEveryField() {
+    typealias Attribute = AppRegistry.Attribute
+    func attribute(
+      _ name: String = "shop.a", type: AppRegistry.ValueType = .string, sensitivity: Spec.Sensitivity = .public,
+      cardinality: AppRegistry.Cardinality = .enumerated, values: [String] = ["\u{e9}"], brief: String = "\u{e9}"
+    ) -> Attribute {
+      Attribute(name, type: type, sensitivity: sensitivity, cardinality: cardinality, values: values, brief: brief)
+    }
+    let others = [
+      attribute("shop.b"), attribute(type: .int), attribute(sensitivity: .secret), attribute(cardinality: .bounded),
+      attribute(values: ["e\u{301}"]), attribute(values: []), attribute(brief: "e\u{301}"),
+    ]
+    for other in others { #expect(attribute() != other) }
+    #expect(attribute() == attribute())
+    #expect(Set(others + [attribute(), attribute()]).count == others.count + 1)
+  }
+
   @Test func comparesValuesByTheirBytes() throws {
     let registries = try ["\u{e9}", "e\u{301}"].map { value in
       try AppRegistry(
@@ -180,6 +197,14 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
     let tags = [String](repeating: "!a!b c", count: 100).joined(separator: ", ")
     #expect(outcome("%TAG !a! \(long)\n--- [\(tags)]\n") == "parse: syntax")
 
+    // Short names count with everything around them.
+    let short = [String](repeating: "x", count: 50_000).joined(separator: ", ")
+    let many = #expect(throws: AppRegistryError.self) {
+      try AppRegistry(
+        yaml: header + "attributes: {shop.a: {type: int, sensitivity: public, cardinality: enum, values: [\(short)]}}")
+    }
+    #expect((1 << 20..<(1 << 20) + 200).contains(many?.description.utf8.count ?? 0))
+
     // Each message repeats the name.
     let values = [String](repeating: "x", count: 2_000).joined(separator: ", ")
     let fields = "type: string, sensitivity: public, cardinality: enum, values: [\(values)]"
@@ -194,6 +219,16 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
       try AppRegistry(yaml: "namespace: \(long)\nattributes:\n\(names)")
     }
     #expect((1_000_000..<1_300_000).contains(error?.description.utf8.count ?? 0))
+  }
+
+  /// The handle `!a!` has 3 bytes, so each of the 1,024 tags adds 1,024 bytes.
+  @Test(arguments: [(1_027, "ok 1 shop"), (1_028, "parse: syntax")])
+  func tagPrefixesMayAddAMebibyte(_ length: Int, _ want: String) {
+    let values = (0..<1_024).map { "!a!b v\($0)" }.joined(separator: ", ")
+    #expect(
+      outcome(
+        "%TAG !a! \(String(repeating: "x", count: length))\n---\n" + header
+          + "attributes: {shop.a: {type: int, sensitivity: public, cardinality: enum, values: [\(values)]}}\n") == want)
   }
 
   /// In UTF-16 this text is shorter than in UTF-8, and only aliases use up the limit.
@@ -217,6 +252,33 @@ private let header = "schema: libo11y.app-registry/v1\nnamespace: shop\n"
             shop.schema: {type: string, sensitivity: public, cardinality: bounded}
             shop.b: {type: string, sensitivity: public, cardinality: bounded}
         """) == "ok 2 shop")
+  }
+
+  @Test(arguments: ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"])
+  func countsEveryLineEnding(_ ending: String) {
+    func line(_ yaml: [UInt8]) -> Int? {
+      let error = #expect(throws: AppRegistryError.self) { try AppRegistry(yaml: yaml) }
+      if case .malformed(_, let line, _) = error { return line }
+      return nil
+    }
+    // The first stops in the reader and the second in the scanner.
+    for bad in ["b: \u{1}", "b: \"\\q\""] {
+      let yaml = "a: x" + ending + bad
+      #expect(line(Array(yaml.utf8)) == 2)
+      #expect(line([0xFF, 0xFE] + yaml.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }) == 2)
+    }
+  }
+
+  /// yaml.v3 compares how two keys are written, so a key that repeats another through an alias replaces
+  /// it. Go's libo11y reads this file the same way.
+  @Test func aKeyThatRepeatsThroughAnAliasReplaces() throws {
+    let registry = try AppRegistry(
+      yaml: header + """
+        attributes:
+          &a shop.id: {type: int, sensitivity: secret, cardinality: bounded}
+          *a : {type: int, sensitivity: public, cardinality: bounded}
+        """)
+    #expect(registry.attributes.map(\.sensitivity) == [.public])
   }
 
   @Test func readsUTF16AndAByteOrderMark() {

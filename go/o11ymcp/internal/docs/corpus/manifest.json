@@ -298,8 +298,8 @@
       "path": "docs/SPEC.md",
       "title": "The libo11y telemetry specification",
       "category": "docs",
-      "sha256": "2cb67ac1b41f0e7e25d6ade4a330ba029e8413c006f2cfd3f9469367b03eecd4",
-      "bytes": 44687
+      "sha256": "35cc4fbca0ce2742ff7a73fa5d32f3ffc7027f4d7334a34ffe187ff4847f5ae0",
+      "bytes": 44794
     },
     {
       "path": "docs/taxonomy/resource.md",
