@@ -83,10 +83,11 @@ struct LogLimits: Sendable, Equatable {
   }
 
   func apply(to record: inout Telemetry.LogRecord) {
-    guard record.attributes.count > attributeCount || attributeValueLength < .max else { return }
-    var kept: [String: AttributeValue] = [:]
-    record.droppedAttributeCount = kept.add(
-      record.attributes, limit: attributeCount, valueLength: attributeValueLength)
-    record.attributes = kept
+    if record.attributes.count > attributeCount {
+      var kept: [String: AttributeValue] = [:]
+      record.droppedAttributeCount += kept.add(record.attributes, limit: attributeCount)
+      record.attributes = kept
+    }
+    record.droppedAttributeCount += record.attributes.cut(to: attributeValueLength)
   }
 }

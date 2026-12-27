@@ -172,6 +172,15 @@ private struct TestLogs {
     #expect(calls.withLock { $0 } == 2_047)
   }
 
+  @Test func theReplacerLeavesNoEmptyMap() throws {
+    let test = try TestLogs { $0.logs.replace = { $0.key == "drop" ? nil : $0 } }
+    var deep: AttributeValue = 1
+    for _ in 0..<17 { deep = ["k": deep] }
+    test.telemetry.event(
+      "e", attributes: ["emptied": ["m": ["drop": 1]], "deep": deep, "unnamed": ["": ["a": 1]], "empty": [:], "a": 1])
+    #expect(try test.last().attributes == ["empty": [:], "a": 1])
+  }
+
   @Test func onlyLibo11yWritesTheReservedKeys() throws {
     let test = try TestLogs()
     let forged: [String: AttributeValue] = ["trace_id": "x", "span_id": "x", "event.name": "x", "": 1, "a": 1]
@@ -211,6 +220,8 @@ private struct TestLogs {
     #expect(limits.attributeCount == 2 && limits.attributeValueLength == 4)
     limits = LogLimits(general.merging(["OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT": "9"]) { _, new in new })
     #expect(limits.attributeCount == 9 && limits.attributeValueLength == 4)
+    limits = LogLimits(general.merging(["OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT": "many"]) { _, new in new })
+    #expect(limits.attributeCount == 2, "text that is no number counts as not set")
   }
 
   @Test func aDisabledHandleStillLogs() throws {
@@ -409,27 +420,73 @@ private struct TestLogs {
     }
   }
 
+  /// Reads `count` bytes.
+  private func receive(_ count: Int, from descriptor: Int32) throws -> [UInt8] {
+    var received: [UInt8] = []
+    var buffer = [UInt8](repeating: 0, count: 1 << 16)
+    while received.count < count {
+      var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+      try #require(poll(&ready, 1, 10_000) > 0)
+      let length = read(descriptor, &buffer, min(buffer.count, count - received.count))
+      try #require(length > 0)
+      received += buffer.prefix(length)
+    }
+    return received
+  }
+
   @Test func aPipeThatNobodyReadsHoldsAThreadOnce() throws {
     let ends = try pipe()
-    defer {
-      close(ends.read)
-      close(ends.write)
-    }
     let writer = LineWriter(ends.write)
     let long = [UInt8](repeating: UInt8(ascii: "x"), count: 1_000_000) + [UInt8(ascii: "\n")]
     let start = Clock.monotonic()
-    #expect(throws: LineWriter.Failure.self) { try writer.write(long) }
+    try writer.write(long)
     let first = Clock.monotonic()
-    #expect(first - start < 2_000_000_000)
-    for _ in 0..<20 { #expect(throws: LineWriter.Failure.self) { try writer.write(long) } }
+    #expect(first - start >= 100_000_000 && first - start < 2_000_000_000)
+    var expected = long
+    for index in 0..<20 {
+      let line = Array("\(index)\n".utf8)
+      try writer.write(line)
+      expected += line
+    }
+    // There is room for one more long line only when somebody reads.
+    #expect(throws: LineWriter.Failure.self) { try writer.write(long) }
     #expect(Clock.monotonic() - first < 1_000_000_000, "later lines do not wait")
 
-    // Somebody reads again. The next line starts on its own.
-    var buffer = [UInt8](repeating: 0, count: 1 << 20)
-    let count = read(ends.read, &buffer, buffer.count)
-    #expect(count > 0)
+    // Somebody reads again, and gets every line that was not left out.
+    #expect(try receive(expected.count, from: ends.read) == expected)
+    writer.queue.sync {}
     try writer.write(Array("after\n".utf8))
-    let rest = read(ends.read, &buffer, buffer.count)
-    #expect(String(decoding: buffer.prefix(rest), as: UTF8.self) == "\nafter\n")
+    #expect(try receive(6, from: ends.read) == Array("after\n".utf8))
+    close(ends.read)
+    close(ends.write)
+  }
+
+  /// The reader goes away while a long line is on its way, which sends the signal although a part was written.
+  @Test func aPipeThatClosesDuringALineGivesAnError() throws {
+    let handler = signal(SIGPIPE, SIG_DFL)
+    defer { signal(SIGPIPE, handler) }
+    let ends = try pipe()
+    let writer = LineWriter(ends.write)
+    try writer.write([UInt8](repeating: 1, count: 1_000_000))
+    close(ends.read)
+    writer.queue.sync {}
+    let error = #expect(throws: LineWriter.Failure.self) { try writer.write([1]) }
+    #expect(error?.code == EPIPE)
+    close(ends.write)
+  }
+
+  /// Two writers of one pipe, as when standard output and standard error go to the same place.
+  @Test func anotherWriterOfTheSamePipeHoldsNoThread() throws {
+    let ends = try pipe()
+    let start = Clock.monotonic()
+    let writers = [LineWriter(ends.write), LineWriter(ends.write)]
+    DispatchQueue.concurrentPerform(iterations: 8) { index in
+      #expect(throws: Never.self) { try writers[index % 2].write([UInt8](repeating: 1, count: 200_000)) }
+    }
+    #expect(Clock.monotonic() - start < 2_000_000_000)
+    _ = try receive(8 * 200_000, from: ends.read)
+    for writer in writers { writer.queue.sync {} }
+    close(ends.read)
+    close(ends.write)
   }
 }

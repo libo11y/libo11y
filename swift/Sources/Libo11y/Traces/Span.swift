@@ -91,12 +91,22 @@ extension Telemetry {
     }
 
     /// Whether what you add to the span is kept. Check it before work that only fills in a span.
-    public var isRecording: Bool { recording.withLock { $0 != nil } }
+    public var isRecording: Bool { withRecording { $0 != nil } }
 
-    var hasStatus: Bool { recording.withLock { $0.map { $0.data.status != .unset } ?? false } }
+    var hasStatus: Bool { withRecording { $0.map { $0.data.status != .unset } ?? false } }
+
+    /// Calls `body` with what is recorded, which is nil from the moment when the gate closes.
+    private func withRecording<Result>(_ body: (inout Recording?) -> Result) -> Result {
+      // What is forgotten is freed after the lock, because that can run code of the application.
+      let (result, _): (Result, Recording?) = recording.withLock { recording in
+        let forgotten = recording?.token.isRetired == true ? recording.take() : nil
+        return (body(&recording), forgotten)
+      }
+      return result
+    }
 
     private func change(_ change: (inout SpanData, SpanLimits) -> Void) {
-      recording.withLock { $0?.change(change) }
+      withRecording { $0?.change(change) }
     }
 
     /// Replaces the name.
@@ -111,8 +121,7 @@ extension Telemetry {
     /// Adds attributes, and replaces those with the same key.
     public func setAttributes(_ attributes: [String: AttributeValue]) {
       change { data, limits in
-        data.droppedAttributeCount += data.attributes.add(
-          attributes, limit: limits.attributeCount, valueLength: limits.attributeValueLength)
+        data.droppedAttributeCount += data.attributes.add(attributes, limit: limits.attributeCount)
       }
     }
 
@@ -127,12 +136,11 @@ extension Telemetry {
 
     /// Adds something that happened at one moment.
     public func addEvent(_ name: String, attributes: [String: AttributeValue] = [:], at time: Date? = nil) {
-      recording.withLock { recording in
+      withRecording { recording in
         guard let now = recording?.now else { return }
         recording?.change { data, limits in
           var kept: [String: AttributeValue] = [:]
-          let dropped = kept.add(
-            attributes, limit: limits.attributesPerEvent, valueLength: limits.attributeValueLength)
+          let dropped = kept.add(attributes, limit: limits.attributesPerEvent)
           let event = SpanData.Event(
             name: name, time: time.map(nanoseconds) ?? now, attributes: kept, droppedAttributeCount: dropped)
           data.droppedEventCount += data.events.appendEvicting(event, limit: limits.eventCount)
@@ -170,7 +178,7 @@ extension SpanData {
   mutating func addLink(_ added: Telemetry.Span.Link, limits: SpanLimits) {
     guard !added.context.provenance.isRetired else { return }
     var kept: [String: AttributeValue] = [:]
-    let dropped = kept.add(added.attributes, limit: limits.attributesPerLink, valueLength: limits.attributeValueLength)
+    let dropped = kept.add(added.attributes, limit: limits.attributesPerLink)
     let link = Link(context: added.context, attributes: kept, droppedAttributeCount: dropped)
     droppedLinkCount += links.appendEvicting(link, limit: limits.linkCount)
   }

@@ -3,18 +3,14 @@ extension Telemetry {
   public struct Propagation: Sendable, Hashable {
     public var spanContext: SpanContext?
     public var baggage: Baggage
-    /// What a handle gave out ends with its grant.
-    let provenance: Provenance
 
     public init(spanContext: SpanContext? = nil, baggage: Baggage = Baggage()) {
-      self.init(spanContext: spanContext, baggage: baggage, token: nil)
-    }
-
-    init(spanContext: SpanContext?, baggage: Baggage, token: RecordingToken?) {
       self.spanContext = spanContext
       self.baggage = baggage
-      provenance = Provenance(token: token)
     }
+
+    /// Whether a part of it came from a grant that has ended.
+    var isRetired: Bool { spanContext?.provenance.isRetired == true || baggage.provenance.isRetired }
   }
 
   /// Writes a ``Propagation`` to headers and reads it back. libo11y has the W3C formats. Write one for

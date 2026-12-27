@@ -2,8 +2,7 @@ extension Telemetry {
   /// What a request to another service carries: the active span and the baggage.
   public var propagation: Propagation {
     let context = currentContext
-    return Propagation(
-      spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage(), token: context?.token)
+    return Propagation(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())
   }
 
   /// The baggage of the work that is running now.
@@ -11,12 +10,18 @@ extension Telemetry {
 
   /// Runs `body` as part of work that another service started, usually with what ``extract(_:)`` returned.
   /// The next span continues its trace.
+  ///
+  /// What the propagation does not have stays as it is, so a request without headers does not end the
+  /// current trace. To start a new trace, give the span the parent `none`.
   public func withPropagation<Result>(_ propagation: Propagation, _ body: () throws -> Result) rethrows -> Result {
     try carrier.withStorage(storage { $0.adopt(propagation) }, body)
   }
 
   /// Runs `body` as part of work that another service started, usually with what ``extract(_:)`` returned.
   /// The next span continues its trace.
+  ///
+  /// What the propagation does not have stays as it is, so a request without headers does not end the
+  /// current trace. To start a new trace, give the span the parent `none`.
   public nonisolated(nonsending) func withPropagation<Result>(
     _ propagation: Propagation, _ body: nonisolated(nonsending) () async throws -> Result
   ) async rethrows -> Result {
@@ -25,14 +30,14 @@ extension Telemetry {
 
   /// Runs `body` with this baggage in place of the current one.
   public func withBaggage<Result>(_ baggage: Baggage, _ body: () throws -> Result) rethrows -> Result {
-    try carrier.withStorage(storage { $0.baggage = baggage }, body)
+    try carrier.withStorage(storage { $0.adopt(baggage) }, body)
   }
 
   /// Runs `body` with this baggage in place of the current one.
   public nonisolated(nonsending) func withBaggage<Result>(
     _ baggage: Baggage, _ body: nonisolated(nonsending) () async throws -> Result
   ) async rethrows -> Result {
-    try await carrier.withStorage(storage { $0.baggage = baggage }, body)
+    try await carrier.withStorage(storage { $0.adopt(baggage) }, body)
   }
 
   /// Returns `body` with the current span and baggage of this handle bound to it.
@@ -67,12 +72,11 @@ extension Telemetry {
   public func inject(_ set: (_ field: String, _ value: String) -> Void) {
     let context = currentContext
     guard let token = context?.token ?? gate.token else { return }
+    let propagation = Propagation(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())
     var headers: [(String, String)] = []
-    propagators.inject(.init(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage())) {
-      headers.append(($0, $1))
-    }
+    propagators.inject(propagation) { headers.append(($0, $1)) }
     // The propagators can be code of the application, and take a while.
-    for (field, value) in headers where !token.isRetired { set(field, value) }
+    for (field, value) in headers where !token.isRetired && !propagation.isRetired { set(field, value) }
   }
 
   /// Reads what a request carries. `get` returns every value of a header, whatever the case of its name.
@@ -94,17 +98,5 @@ extension Telemetry {
     change(&context)
     storage[id] = context
     return storage
-  }
-}
-
-extension Context {
-  fileprivate mutating func adopt(_ propagation: Telemetry.Propagation) {
-    guard !propagation.provenance.isRetired else {
-      (spanContext, span, baggage) = (nil, nil, .init())
-      return
-    }
-    spanContext = propagation.spanContext
-    span = nil
-    baggage = propagation.baggage
   }
 }

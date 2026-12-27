@@ -78,8 +78,7 @@ extension Telemetry {
     var storage = carrier.storage
     var context = storage[id] ?? gate.token.map { Context(token: $0) }
     let span = startSpan(name, kind, parentContext(parent, context), attributes, links, context?.token)
-    context?.span = span
-    context?.spanContext = span.context
+    context?.activate(span)
     storage[id] = context
     return (span, storage)
   }
@@ -94,16 +93,18 @@ extension Telemetry {
 
     let traceID = parent?.traceID ?? .random()
     let isSampled = sampler.samples(traceID, parent: parent)
+    // A span that continues the trace of another handle ends with the grant of either.
+    var provenance = parent?.provenance ?? Provenance()
+    provenance.add(token)
     let flags = (parent?.flags ?? 0) & ~SpanContext.sampledFlag | (isSampled ? SpanContext.sampledFlag : 0)
     let context = SpanContext(
       traceID: traceID, spanID: .random(), flags: flags, traceState: parent?.traceState ?? TraceState(),
-      token: token)
+      provenance: provenance)
     guard isSampled else { return Span(context: context) }
 
     var data = SpanData(
       context: context, parent: parent, kind: kind, startTime: time.map(nanoseconds) ?? Clock.now(), name: name)
-    data.droppedAttributeCount = data.attributes.add(
-      attributes, limit: spanLimits.attributeCount, valueLength: spanLimits.attributeValueLength)
+    data.droppedAttributeCount = data.attributes.add(attributes, limit: spanLimits.attributeCount)
     for link in links { data.addLink(link, limits: spanLimits) }
     return Span(data, self, token, startsNow: time == nil)
   }
@@ -111,9 +112,24 @@ extension Telemetry {
   /// Applies the policy to a span that has ended and hands it to the processors.
   func finish(_ data: inout SpanData, _ token: RecordingToken) {
     guard !token.isRetired else { return }
-    var found = policy.apply(to: &data.attributes)
-    for index in data.events.indices { found += policy.apply(to: &data.events[index].attributes) }
-    for index in data.links.indices { found += policy.apply(to: &data.links[index].attributes) }
+    var found = Violations()
+    /// Returns how many attributes had to go because they do not fit.
+    func check(_ attributes: inout [String: AttributeValue]) -> Int {
+      let violations = policy.apply(to: &attributes)
+      found += violations
+      // The length comes last: a token stands for the whole value, and cutting that first would change it.
+      return violations.oversized + attributes.cut(to: spanLimits.attributeValueLength)
+    }
+    let dropped = check(&data.attributes)
+    data.droppedAttributeCount += dropped
+    for index in data.events.indices {
+      let dropped = check(&data.events[index].attributes)
+      data.events[index].droppedAttributeCount += dropped
+    }
+    for index in data.links.indices {
+      let dropped = check(&data.links[index].attributes)
+      data.links[index].droppedAttributeCount += dropped
+    }
     violations.add(found, on: .traces, token)
     for processor in spanProcessors { processor.add(data, token) }
   }

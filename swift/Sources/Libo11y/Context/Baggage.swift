@@ -25,6 +25,8 @@ extension Telemetry {
 
     /// The members in the order they were added.
     public private(set) var members: [Member] = []
+    /// Baggage of a grant that has ended counts as empty in the next one, also after a change to it.
+    var provenance = Provenance()
 
     /// Baggage with no members.
     public init() {}

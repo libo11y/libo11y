@@ -30,7 +30,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   struct Limits: Sendable, Equatable {
     var queueSize = 2048
     var batchSize = 512
-    var delay: DispatchTimeInterval = .seconds(5)
+    var delay: DispatchTimeInterval
 
     /// Reads the variables of the batch processor for spans (`BSP`) or for log records (`BLRP`). A value
     /// that is not a positive number has no effect.
@@ -38,6 +38,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       func read(_ name: String) -> Int? {
         variables["OTEL_\(prefix)_\(name)"].flatMap { Int(trimmed($0)) }.flatMap { $0 > 0 ? $0 : nil }
       }
+      delay = prefix == "BLRP" ? .seconds(1) : .seconds(5)
       queueSize = read("MAX_QUEUE_SIZE") ?? queueSize
       batchSize = min(read("MAX_EXPORT_BATCH_SIZE") ?? batchSize, queueSize)
       if let milliseconds = read("SCHEDULE_DELAY") { delay = .milliseconds(milliseconds) }
@@ -100,6 +101,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   package func discard() {
     let finished = state.withLock { state in
       state.queue.removeAll { $0.token.isRetired }
+      if state.queue.isEmpty { state.isDue = false }
       return state.takeFinishedFlushes()
     }
     for flush in finished { flush() }
@@ -135,24 +137,26 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     }
   }
 
-  /// Exports one batch, when none is on its way.
+  /// Exports one batch, unless an earlier call has already sent what this one was for.
   private func exportNext() {
     let (batch, token, finished): ([Item], RecordingToken?, [() -> Void]) = state.withLock { state in
       guard state.exportStart == nil else { return ([], nil, []) }
-      let start = state.finishedCount
-      let taken = state.queue.prefix(limits.batchSize)
-      state.queue.removeFirst(taken.count)
-      state.isDue = false
-      // A gate has one token at a time, so everything that may still be sent has the same one.
-      let live = taken.filter { !$0.token.isRetired }
-      if !live.isEmpty { state.exportStart = start }
-      return (live.map(\.item), live.first?.token, state.takeFinishedFlushes())
+      // A gate has one token at a time, so retired items are always the oldest. They are done, and wait for
+      // no export of what came after them.
+      state.queue.removeFirst(state.queue.prefix { $0.token.isRetired }.count)
+      if state.queue.isEmpty { state.isDue = false }
+      let finished = state.takeFinishedFlushes()
+      guard state.isReady(limits), let token = state.queue.first?.token else {
+        return ([], nil, finished)
+      }
+      let batch = state.queue.prefix(limits.batchSize).prefix { $0.token === token }.map(\.item)
+      state.exportStart = state.finishedCount
+      state.queue.removeFirst(batch.count)
+      // What stays behind has waited as long.
+      state.isDue = state.isDue && !state.queue.isEmpty
+      return (batch, token, finished)
     }
-    if let token {
-      exporter.export(batch, token) { self.finish($0) }
-    } else {
-      take(state.withLock { $0.nextStep(limits) })
-    }
+    if let token { exporter.export(batch, token) { self.finish($0) } }
     for flush in finished { flush() }
   }
 
@@ -173,12 +177,16 @@ extension BatchProcessor.State {
   /// behind an export counts only after that export.
   fileprivate var finishedCount: Int { exportStart ?? added - queue.count }
 
-  /// What to do now. Unless an export is on its way, items in the queue always have a timer or an export
-  /// that is about to start.
+  /// Whether a batch can go out now.
+  fileprivate func isReady(_ limits: BatchProcessor.Limits) -> Bool {
+    exportStart == nil && !queue.isEmpty && (queue.count >= limits.batchSize || isDue || !flushes.isEmpty)
+  }
+
+  /// What to do now. While there are items in the queue, there is a timer or their delay has passed. So an
+  /// export that turns out to have nothing to send needs no other one after it.
   fileprivate mutating func nextStep(_ limits: BatchProcessor.Limits) -> BatchProcessor.Step {
-    guard exportStart == nil, !queue.isEmpty else { return .nothing }
-    if queue.count >= limits.batchSize || isDue || !flushes.isEmpty { return .export }
-    guard !hasTimer else { return .nothing }
+    if isReady(limits) { return .export }
+    guard !queue.isEmpty, !hasTimer, !isDue else { return .nothing }
     hasTimer = true
     return .wait
   }

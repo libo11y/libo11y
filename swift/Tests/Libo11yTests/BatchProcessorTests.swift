@@ -90,6 +90,93 @@ private func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches == [[1, 2], [3]])
   }
 
+  /// An item that arrives during an export, after the first delay has passed, has a delay of its own.
+  @Test func anItemThatArrivesDuringAnExportWaitsOnlyItsDelay() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, delay: .milliseconds(500))
+    let token = try #require(token)
+    for item in 1...2 { processor.add(item, token) }
+    try await eventually { exporter.batches == [[1, 2]] }
+    try await Task.sleep(nanoseconds: 700_000_000)
+    processor.add(3, token)
+    try await Task.sleep(nanoseconds: 700_000_000)
+    let completed = Clock.monotonic()
+    try await exporter.complete()
+    try await exporter.complete()
+    #expect(exporter.batches == [[1, 2], [3]] && Clock.monotonic() - completed < 400_000_000)
+  }
+
+  /// Several items can ask for the same export before it starts.
+  @Test func sendsNoSmallBatchBeforeItsTime() async throws {
+    final class ImmediateExporter: TelemetryExporter {
+      let sizes = Lock<[Int]>([])
+      func export(
+        _ batch: [Int], _ token: RecordingToken, completion: @escaping @Sendable (Result<Void, any Error>) -> Void
+      ) {
+        sizes.withLock { $0.append(batch.count) }
+        completion(.success(()))
+      }
+    }
+    let exporter = ImmediateExporter()
+    var limits = BatchProcessor<Int>.Limits()
+    (limits.batchSize, limits.delay) = (10, .seconds(600))
+    let processor = BatchProcessor(exporter, limits) { _ in }
+    let token = try #require(token)
+    processor.queue.sync { for item in 0..<25 { processor.add(item, token) } }
+    for _ in 0..<50 { processor.queue.sync {} }
+    #expect(exporter.sizes.withLock { $0 } == [10, 10])
+  }
+
+  /// What is left behind retired items still gets its delay.
+  @Test func anItemBehindRetiredOnesKeepsItsDelay() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10, batch: 2, delay: .milliseconds(20))
+    try processor.queue.sync {
+      for item in 1...2 { processor.add(item, try #require(gate.token)) }
+      gate.close()
+      gate.open()
+      processor.add(3, try #require(gate.token))
+    }
+    try await exporter.complete()
+    #expect(exporter.batches == [[3]])
+  }
+
+  @Test func eachDelayStartsAfterTheLastExport() async throws {
+    let exporter = ManualExporter()
+    let processor = processor(exporter, delay: .milliseconds(500))
+    let token = try #require(token)
+    processor.add(1, token)
+    try await eventually { exporter.batches == [[1]] }
+    try await exporter.complete()
+    processor.add(2, token)
+    processor.queue.sync {}
+    #expect(exporter.batches == [[1]], "the first delay says nothing about the second item")
+    try await exporter.complete()
+    #expect(exporter.batches == [[1], [2]])
+  }
+
+  /// What a later grant sends says nothing about a flush of the one before.
+  @Test func aFlushDoesNotGetTheResultOfALaterGrant() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let exporter = ManualExporter()
+    let processor = processor(exporter, size: 10, batch: 5, delay: .milliseconds(20))
+    let results = Lock<[Bool]>([])
+    // The processor starts its work only after all of this.
+    try processor.queue.sync {
+      processor.add(1, try #require(gate.token))
+      processor.flush { ok in results.withLock { $0.append(ok) } }
+      gate.close()
+      gate.open()
+      processor.add(2, try #require(gate.token))
+    }
+    try await eventually { exporter.batches == [[2]] && results.withLock { $0 } == [true] }
+    try await exporter.complete(.failure(Failed()))
+    #expect(results.withLock { $0 } == [true])
+  }
+
   /// What is discarded behind an export does not end a wait for that export.
   @Test func discardingDoesNotEndAFlushEarly() async throws {
     let gate = RecordingGate.closed()
@@ -209,6 +296,8 @@ private func eventually(_ condition: () -> Bool) async throws {
   }
 
   @Test func readsItsVariables() {
+    #expect(BatchProcessor<Int>.Limits().delay == .seconds(5))
+    #expect(BatchProcessor<Int>.Limits(prefix: "BLRP").delay == .seconds(1), "log records go out sooner")
     let limits = BatchProcessor<Int>.Limits(
       [
         "OTEL_BLRP_MAX_QUEUE_SIZE": "100", "OTEL_BLRP_SCHEDULE_DELAY": "250", "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE": "-1",

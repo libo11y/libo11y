@@ -6,13 +6,13 @@ package struct SpanData: Sendable {
     package let name: String
     package let time: UInt64
     package var attributes: [String: AttributeValue]
-    package let droppedAttributeCount: Int
+    package internal(set) var droppedAttributeCount: Int
   }
 
   package struct Link: Sendable {
     package let context: Telemetry.SpanContext
     package var attributes: [String: AttributeValue]
-    package let droppedAttributeCount: Int
+    package internal(set) var droppedAttributeCount: Int
   }
 
   package let context: Telemetry.SpanContext
@@ -52,25 +52,28 @@ struct SpanLimits: Sendable, Equatable {
 }
 
 extension Dictionary where Key == String, Value == String {
-  /// Reads a limit from the first of these variables that is set. A negative number means no limit, and text
-  /// that is not a number has no effect.
+  /// Reads a limit from the first of these variables that has a number. A negative one means no limit.
   func readLimit(_ names: String..., into limit: inout Int) {
-    guard let text = names.lazy.compactMap({ self[$0] }).first, let value = Int(trimmed(text)) else { return }
+    guard let value = names.lazy.compactMap({ self[$0].flatMap { Int(trimmed($0)) } }).first else { return }
     limit = value < 0 ? .max : value
   }
 }
 
 extension AttributeValue {
-  /// The value with each text in it cut to `length` characters of Unicode, and bytes to `length` bytes.
-  func truncated(to length: Int) -> AttributeValue {
-    guard length < .max else { return self }
+  /// The value with each text in it cut to `length` characters of Unicode, and bytes to `length` bytes. A
+  /// token that does not fit is left out, because a part of one says nothing.
+  fileprivate func cut(to length: Int) -> AttributeValue? {
     switch self {
     case .string(let text):
-      guard text.utf8.count > length else { return self }
-      return .string(String(String.UnicodeScalarView(text.unicodeScalars.prefix(length))))
+      guard text.unicodeScalars.count > length else { return self }
+      return PIIHashKey.isToken(text) ? nil : .string(String(text.unicodeScalars.prefix(length)))
     case .bytes(let bytes): return .bytes(Array(bytes.prefix(length)))
-    case .array(let elements): return .array(elements.map { $0.truncated(to: length) })
-    case .map(let members): return .map(members.mapValues { $0.truncated(to: length) })
+    case .array(let elements):
+      let kept = elements.compactMap { $0.cut(to: length) }
+      return kept.isEmpty && !elements.isEmpty ? nil : .array(kept)
+    case .map(let members):
+      let kept = members.compactMapValues { $0.cut(to: length) }
+      return kept.isEmpty && !members.isEmpty ? nil : .map(kept)
     default: return self
     }
   }
@@ -78,7 +81,7 @@ extension AttributeValue {
 
 extension Dictionary where Key == String, Value == AttributeValue {
   /// Adds attributes up to a limit and returns how many did not fit. A key that is already there changes.
-  mutating func add(_ attributes: [String: AttributeValue], limit: Int, valueLength: Int = .max) -> Int {
+  mutating func add(_ attributes: [String: AttributeValue], limit: Int) -> Int {
     var dropped = 0
     // In key order, so the same attributes always give the same span.
     for key in attributes.count + count > limit ? attributes.keys.sorted() : Array(attributes.keys) {
@@ -86,9 +89,18 @@ extension Dictionary where Key == String, Value == AttributeValue {
         dropped += 1
         continue
       }
-      self[key] = value.truncated(to: valueLength)
+      self[key] = value
     }
     return dropped
+  }
+
+  /// Cuts every value to `length` and returns how many attributes had to go. Call it after the policy, which
+  /// also bounds how deep a value nests.
+  mutating func cut(to length: Int) -> Int {
+    guard length < .max else { return 0 }
+    let before = count
+    self = compactMapValues { $0.cut(to: length) }
+    return before - count
   }
 }
 

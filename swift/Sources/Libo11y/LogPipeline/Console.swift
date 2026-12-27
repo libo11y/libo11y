@@ -1,5 +1,6 @@
 // The one file that writes to the output of the program. scripts/swift-hygiene.sh allows it nowhere else.
 
+import Dispatch
 import Logging
 
 #if canImport(os)
@@ -26,9 +27,11 @@ struct ConsoleSink: Telemetry.LogSink {
 
 /// Writes lines to a descriptor that the host owns, and that may have nobody at its other end.
 ///
-/// A closed pipe gives an error and not the signal that would stop the program. A pipe that nobody reads
-/// holds a thread for a moment once, and after that a line is left out until somebody reads again.
-struct LineWriter: Sendable {
+/// A queue of its own writes, and the caller waits for its line for 100 ms at most. A write to a pipe can wait
+/// for ever, and asking first whether there is room does not help when another writer takes that room. While a
+/// line is stuck, callers do not wait. Their lines follow it, up to 1 MiB, and then lines are left out. A
+/// closed pipe gives an error and not the signal that would stop the program.
+final class LineWriter: Sendable {
   struct Failure: Error, CustomStringConvertible {
     let code: Int32
     var description: String {
@@ -50,87 +53,128 @@ struct LineWriter: Sendable {
   static let standardError = LineWriter(STDERR_FILENO)
 
   private struct State {
-    /// Whether the last line did not get through in time.
-    var isStalled = false
-    /// Whether a line stopped in its middle.
+    /// The bytes of the lines that are on their way.
+    var pending = 0
+    /// Whether a caller has waited too long, and no line has got through since.
+    var isStuck = false
+    /// Whether an error stopped a line in its middle.
     var isInLine = false
   }
 
+  /// One line on its way. The lock of the writer guards it.
+  private final class Line: @unchecked Sendable {
+    var isDone = false
+    var failure: Failure?
+    let finished = DispatchSemaphore(value: 0)
+  }
+
+  static let capacity = 1 << 20
+
   private let descriptor: Int32
-  /// Keeps the lines of two threads apart.
+  let queue = DispatchQueue(label: "ing.o11y.libo11y.console")
   private let state = Lock(State())
 
   init(_ descriptor: Int32) { self.descriptor = descriptor }
 
-  func write(_ line: [UInt8]) throws {
-    try state.withLock { state in
-      var rest = ((state.isInLine ? [UInt8(ascii: "\n")] : []) + line)[...]
-      let deadline = Clock.monotonic() + (state.isStalled ? 0 : 100_000_000)
-      while !rest.isEmpty {
-        let now = Clock.monotonic()
-        var ready = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-        let count = poll(&ready, 1, now < deadline ? Int32((deadline - now) / 1_000_000) + 1 : 0)
-        if count == 0 {
-          state.isStalled = true
-          throw Failure(code: ETIMEDOUT)
-        }
-        // A pipe that is ready takes this many bytes at once, so the write does not wait.
-        let written =
-          count < 0 ? -1 : withoutBrokenPipeSignal(descriptor) { Self.write(rest.prefix(Int(PIPE_BUF)), descriptor) }
-        if written > 0 {
-          rest = rest.dropFirst(written)
-          state.isInLine = !rest.isEmpty
-        } else if written == 0 || errno != EINTR && errno != EAGAIN {
-          throw Failure(code: written == 0 ? EIO : errno)
-        } else if now >= deadline {
-          state.isStalled = true
-          throw Failure(code: ETIMEDOUT)
-        }
-      }
-      state.isStalled = false
+  /// Throws when the line is lost.
+  func write(_ bytes: [UInt8]) throws {
+    let waits = try state.withLock { state in
+      guard state.pending == 0 || state.pending + bytes.count <= Self.capacity else { throw Failure(code: ETIMEDOUT) }
+      state.pending += bytes.count
+      return !state.isStuck
     }
+    let line = Line()
+    queue.async { [self] in
+      let failure = writeAll(bytes)
+      state.withLock { state in
+        state.pending -= bytes.count
+        state.isStuck = false
+        (line.isDone, line.failure) = (true, failure)
+      }
+      line.finished.signal()
+    }
+    if waits { _ = line.finished.wait(timeout: .now() + .milliseconds(100)) }
+    let failure = state.withLock { state in
+      if !line.isDone, waits { state.isStuck = true }
+      return line.failure
+    }
+    if let failure { throw failure }
   }
 
-  private static func write(_ bytes: ArraySlice<UInt8>, _ descriptor: Int32) -> Int {
+  /// Runs on the queue, so lines never mix.
+  private func writeAll(_ line: [UInt8]) -> Failure? {
+    var rest = ((state.withLock { $0.isInLine } ? [UInt8(ascii: "\n")] : []) + line)[...]
+    while !rest.isEmpty {
+      let (count, code) = Self.write(rest, descriptor)
+      if count > 0 {
+        rest = rest.dropFirst(count)
+        state.withLock { $0.isInLine = !rest.isEmpty }
+      } else if count < 0, code == EAGAIN {
+        var ready = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        poll(&ready, 1, -1)
+      } else if count == 0 || code != EINTR {
+        return Failure(code: count == 0 ? EIO : code)
+      }
+    }
+    return nil
+  }
+
+  private static func write(_ bytes: ArraySlice<UInt8>, _ descriptor: Int32) -> (count: Int, code: Int32) {
     bytes.withUnsafeBytes { buffer in
-      #if canImport(Darwin)
-        Darwin.write(descriptor, buffer.baseAddress, buffer.count)
-      #else
-        Glibc.write(descriptor, buffer.baseAddress, buffer.count)
-      #endif
+      withoutBrokenPipeSignal(descriptor) {
+        #if canImport(Darwin)
+          let count = Darwin.write(descriptor, buffer.baseAddress, buffer.count)
+        #else
+          let count = Glibc.write(descriptor, buffer.baseAddress, buffer.count)
+        #endif
+        return (count, errno)
+      }
     }
   }
 }
 
+#if canImport(Darwin)
+  /// The writes that are on their way, and the descriptors that must send the signal again after them.
+  /// Standard output and standard error can be one open file, which has one flag for both, so the flag stays
+  /// until the last write has ended. Another process that shares the file can still change it.
+  private let quietWrites = Lock((count: 0, descriptors: [Int32]()))
+#endif
+
 /// Runs `body`, which writes to `descriptor`, so that a pipe without a reader sends no SIGPIPE. How the
 /// process handles that signal stays as it is.
-private func withoutBrokenPipeSignal(_ descriptor: Int32, _ body: () -> Int) -> Int {
+private func withoutBrokenPipeSignal<Result>(_ descriptor: Int32, _ body: () -> Result) -> Result {
   #if canImport(Darwin)
     // The signal goes to the process here, so no thread can hold it back. The descriptor can.
-    let before = fcntl(descriptor, F_GETNOSIGPIPE)
-    _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+    quietWrites.withLock { writes in
+      writes.count += 1
+      if fcntl(descriptor, F_GETNOSIGPIPE) == 0 { writes.descriptors.append(descriptor) }
+      _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+    }
     defer {
-      let code = errno
-      if before == 0 { _ = fcntl(descriptor, F_SETNOSIGPIPE, 0) }
-      errno = code
+      quietWrites.withLock { writes in
+        writes.count -= 1
+        if writes.count == 0 {
+          for descriptor in writes.descriptors { _ = fcntl(descriptor, F_SETNOSIGPIPE, 0) }
+          writes.descriptors = []
+        }
+      }
     }
     return body()
   #else
-    // The signal goes to the thread that writes. It is held back, and taken away when this write sent it.
+    // The signal goes to the thread that writes. It is held back, and taken away when this write sent it,
+    // which it also does when the pipe closes after a part of the bytes.
     var (signals, before, pending) = (sigset_t(), sigset_t(), sigset_t())
     sigemptyset(&signals)
     sigaddset(&signals, SIGPIPE)
+    pthread_sigmask(SIG_BLOCK, &signals, &before)
     sigpending(&pending)
     let wasPending = sigismember(&pending, SIGPIPE) == 1
-    pthread_sigmask(SIG_BLOCK, &signals, &before)
     let result = body()
-    let code = errno
-    if result < 0, code == EPIPE, !wasPending {
+    if !wasPending {
       var now = timespec()
-      sigtimedwait(&signals, nil, &now)
+      while sigtimedwait(&signals, nil, &now) < 0, errno == EINTR {}
     }
     pthread_sigmask(SIG_SETMASK, &before, nil)
-    errno = code
     return result
   #endif
 }

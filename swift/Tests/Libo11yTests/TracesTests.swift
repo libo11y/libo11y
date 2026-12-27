@@ -116,6 +116,56 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     #expect(span.attributes == short && span.events[0].attributes == short && span.links[0].attributes == short)
   }
 
+  /// A value can nest deeper than a thread has room for.
+  @Test func boundsHowDeepAValueNests() throws {
+    var deep = AttributeValue.string("long")
+    for _ in 0..<500 { deep = [deep] }
+    var wide = AttributeValue.string("long")
+    // Each level holds the one below twice, so the whole has 2^30 values.
+    for _ in 0..<30 { wide = [wide, wide] }
+    let test = try TestTelemetry { $0.spanLimits.attributeValueLength = 2 }
+    let other = try #require(test.telemetry.startSpan("other").context)
+    let attributes: [String: AttributeValue] = ["deep": deep, "wide": wide, "m": ["a": deep, "b": "long"], "x": 1]
+    test.telemetry.withSpan("a", attributes: attributes, links: [.init(to: other, attributes: attributes)]) {
+      $0.addEvent("e", attributes: attributes)
+    }
+    let span = try test.span("a")
+    for (kept, dropped) in [
+      (span.attributes, span.droppedAttributeCount),
+      (span.events[0].attributes, span.events[0].droppedAttributeCount),
+      (span.links[0].attributes, span.links[0].droppedAttributeCount),
+    ] {
+      #expect(kept == ["m": ["b": "lo"], "x": 1] && dropped == 2)
+    }
+  }
+
+  /// The same value has the same token on every signal, whatever the limits are.
+  @Test(arguments: [4, 43, 44, 1000]) func aLimitDoesNotChangeAToken(_ limit: Int) throws {
+    let mode = PIIMode.hash(key: PIIHashKey([UInt8](repeating: 7, count: 32)))
+    let variables = ["OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "\(limit)"]
+    let logs = MemoryProcessor<Telemetry.LogRecord>()
+    let policy = try SensitivityPolicy(mode: mode)
+    let test = try TestTelemetry {
+      $0.policy = policy
+      $0.spanLimits = SpanLimits(variables)
+      $0.logs.limits = LogLimits(variables)
+      $0.logs.processors = [logs]
+    }
+    let address: [String: AttributeValue] = ["host.ip": "192.168.0.1"]
+    var resource = address
+    _ = test.telemetry.policy.apply(to: &resource)
+    test.telemetry.withSpan("a", attributes: address) { _ in }
+    test.telemetry.event("e", attributes: ["host.ip": "192.168.0.1", "host": ["ip": "192.168.0.1"]])
+    let (span, log) = (try test.span("a"), try #require(logs.items.first))
+    if limit >= 44 {
+      #expect(span.attributes == resource && log.attributes["host.ip"] == resource["host.ip"])
+      #expect(log.attributes["host"] == .map(["ip": resource["host.ip"] ?? ""]))
+    } else {
+      #expect(span.attributes.isEmpty && span.droppedAttributeCount == 1)
+      #expect(log.attributes.isEmpty && log.droppedAttributeCount == 2)
+    }
+  }
+
   @Test func anOkStatusIsFinal() throws {
     let test = try TestTelemetry()
     test.telemetry.withSpan("a") { span in
@@ -456,6 +506,103 @@ private struct Broken: Error, CustomStringConvertible { let description = "broke
     telemetry.startSpan("b", parent: .context(old)).end()
     #expect(test.spans.items.count == 2)
     #expect(test.spans.items.allSatisfy { $0.parent == nil && $0.links.isEmpty && $0.context.traceID != old.traceID })
+  }
+
+  /// Every part of what a handle gave out ends with its grant, however the application puts it together again.
+  @Test func noPartOfWhatWasKeptPassesIntoANewGrant() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let test = try TestTelemetry { $0.gate = gate }
+    let telemetry = test.telemetry
+    let header = Telemetry.Propagation(
+      spanContext: telemetry.startSpan("remote").context.map { .init(traceID: $0.traceID, spanID: $0.spanID) },
+      baggage: .init(header: "user=before"))
+    let (baggage, remote, own) = telemetry.withPropagation(header) {
+      (telemetry.baggage, telemetry.propagation.spanContext, telemetry.withSpan("a") { $0.context })
+    }
+    #expect(baggage["user"] == "before" && remote == header.spanContext && own?.traceID == remote?.traceID)
+    gate.close()
+    gate.open()
+    var changed = baggage
+    changed["more"] = "1"
+    var sent: [String] = []
+    for kept in [baggage, changed] {
+      telemetry.withBaggage(kept) { telemetry.inject { sent.append($0 + $1) } }
+      telemetry.withPropagation(.init(baggage: kept)) { telemetry.inject { sent.append($0 + $1) } }
+    }
+    for kept in [remote, own] {
+      telemetry.withPropagation(.init(spanContext: kept)) {
+        telemetry.inject { sent.append($0 + $1) }
+        #expect(telemetry.withSpan("b") { $0.context?.traceID } != kept?.traceID)
+      }
+    }
+    #expect(sent.isEmpty)
+    // What came from a header still counts.
+    telemetry.withPropagation(header) { #expect(telemetry.propagation == header) }
+  }
+
+  /// A request without headers does not cut the trace it is part of.
+  @Test func whatAPropagationLacksStaysAsItIs() throws {
+    let telemetry = try TestTelemetry().telemetry
+    telemetry.withBaggage(.init(header: "a=1")) {
+      telemetry.withSpan("a") { span in
+        telemetry.withPropagation(telemetry.extract { _ in [] }) {
+          #expect(telemetry.activeSpan === span && telemetry.baggage["a"] == "1")
+        }
+        telemetry.withPropagation(.init(baggage: .init(header: "b=2"))) {
+          #expect(telemetry.activeSpan === span && telemetry.baggage.description == "b=2")
+        }
+      }
+    }
+  }
+
+  /// A handle that takes over the work of another one gives it up when the other loses its permission.
+  @Test func whatAnotherHandleGaveEndsWithItsGrant() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let first = try TestTelemetry { $0.gate = gate }.telemetry
+    let second = try TestTelemetry().telemetry
+    let given = first.withBaggage(.init(header: "a=1")) { first.withSpan("a") { _ in first.propagation } }
+    func headers() -> [String] {
+      var names: [String] = []
+      second.inject { name, _ in names.append(name) }
+      return names.sorted()
+    }
+    second.withPropagation(given) {
+      second.withSpan("b") { span in
+        #expect(span.context?.traceID == given.spanContext?.traceID && headers() == ["baggage", "traceparent"])
+        gate.close()
+        #expect(headers().isEmpty && second.baggage.isEmpty && second.propagation.spanContext == nil)
+        #expect(second.withSpan("c") { $0.context?.traceID } != given.spanContext?.traceID)
+      }
+      #expect(headers().isEmpty)
+    }
+  }
+
+  private struct Described: Error, CustomStringConvertible {
+    let reads: Lock<Int>
+    var description: String {
+      reads.withLock { $0 += 1 }
+      return "x"
+    }
+  }
+
+  @Test func anOpenSpanStopsRecordingWithItsGrant() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let test = try TestTelemetry { $0.gate = gate }
+    let span = test.telemetry.startSpan("a")
+    #expect(span.isRecording)
+    gate.close()
+    #expect(!span.isRecording)
+    gate.open()
+    let reads = Lock(0)
+    span.recordError(Described(reads: reads))
+    span.setAttribute("a", 1)
+    span.addEvent("e")
+    #expect(!span.isRecording && reads.withLock { $0 } == 0)
+    span.end()
+    #expect(test.spans.items.isEmpty)
   }
 
   /// A carrier that closes and opens the gate before a later reading of the context, as another thread could.

@@ -39,13 +39,15 @@ struct LogPipeline: Sendable {
   ) -> [String: AttributeValue] {
     var replaced: [String: AttributeValue] = [:]
     // In key order, so the same record always gives the same result when two keys become one.
-    for key in members.keysInByteOrder() {
+    for key in members.keysInByteOrder(first: max(room, 0)) {
       // Dropping what is left keeps a value from passing without the replacer.
       room -= 1
       guard room >= 0, let value = members[key] else { return replaced }
       if case .map(let inner) = value {
-        guard path.count < 16 else { continue }
-        replaced[key] = .map(replaceMembers(inner, path: path + [key], replace, &room))
+        guard path.count < 16, !key.isEmpty else { continue }
+        // A map that loses all it had goes too, as in the policy.
+        let kept = replaceMembers(inner, path: path + [key], replace, &room)
+        if !kept.isEmpty || inner.isEmpty { replaced[key] = .map(kept) }
       } else if let result = replace(.init(key: key, value: value, path: path)), !result.key.isEmpty {
         replaced[result.key] = result.value
       }
@@ -139,7 +141,9 @@ extension Telemetry {
       nanoseconds: Clock.now(), level: level, message: message, eventName: eventName,
       spanContext: permission.context?.spanContext,
       attributes: logs.prepare(attributes, isEvent: eventName != nil), logger: logger, source: source)
-    violations.add(policy.applyToLog(&record.attributes), on: .logs, token)
+    let found = policy.applyToLog(&record.attributes)
+    record.droppedAttributeCount = found.oversized
+    violations.add(found, on: .logs, token)
 
     var failure: (any Error)?
     for sink in logs.sinks where !token.isRetired {

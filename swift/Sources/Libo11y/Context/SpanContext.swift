@@ -57,21 +57,22 @@ extension Telemetry {
     /// Whether it came from another service.
     public let isRemote: Bool
     /// A span of a grant that has ended starts nothing in the next one.
-    let provenance: Provenance
+    var provenance: Provenance
 
     public init(
       traceID: TraceID, spanID: SpanID, flags: UInt8 = 0, traceState: TraceState = TraceState(),
       isRemote: Bool = false
     ) {
       self.init(
-        traceID: traceID, spanID: spanID, flags: flags, traceState: traceState, isRemote: isRemote, token: nil)
+        traceID: traceID, spanID: spanID, flags: flags, traceState: traceState, isRemote: isRemote,
+        provenance: Provenance())
     }
 
     init(
       traceID: TraceID, spanID: SpanID, flags: UInt8, traceState: TraceState, isRemote: Bool = false,
-      token: RecordingToken?
+      provenance: Provenance
     ) {
-      provenance = Provenance(token: token)
+      self.provenance = provenance
       self.traceID = traceID
       self.spanID = spanID
       self.flags = flags

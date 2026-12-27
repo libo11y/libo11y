@@ -19,11 +19,19 @@ public struct PIIHashKey: Sendable, CustomStringConvertible, CustomDebugStringCo
   public var debugDescription: String { description }
   public var customMirror: Mirror { Mirror(self, children: []) }
 
+  /// Whether `text` has the form of a token.
+  package static func isToken(_ text: String) -> Bool {
+    let digits = text.utf8.dropFirst(tokenPrefix.utf8.count)
+    return text.hasPrefix(tokenPrefix) && digits.count == 32 && digits.allSatisfy("0123456789abcdef".utf8.contains)
+  }
+
+  private static let tokenPrefix = "hmac-sha256:"
+
   /// The token of `value`: the first 16 bytes of the HMAC-SHA256 of its canonical text.
   func token(for value: AttributeValue) -> String {
     let digits = Array("0123456789abcdef".utf8)
     let mac = hmacSHA256(value.canonicalText, key: bytes).prefix(16)
-    return "hmac-sha256:"
+    return Self.tokenPrefix
       + String(decoding: mac.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
   }
 }

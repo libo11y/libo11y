@@ -112,8 +112,10 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 				push @what, [$-[1], $1] unless substr($text, 0, $-[0]) =~ /\b(?:func|var|let|case)\s+$/;
 			}
 			push @what, [$-[1], $1] while $text =~ /\b(try!|as!)/g;
-			push @what, [$-[1], $1] while $text =~ /(?<!LineWriter)(\.\s*standard(?:Output|Error))\b/g;
-			if ($file !~ m{/Libo11y/LogPipeline/Console\.swift$}) {
+			if ($file =~ m{/Libo11y/LogPipeline/Console\.swift$}) {
+				push @what, [$-[1], $1] while $text =~ /(?<!LineWriter)(\.\s*standard(?:Output|Error))\b/g;
+			} else {
+				push @what, [$-[1], $1] while $text =~ /(\.\s*standard(?:Output|Error))\b/g;
 				push @what, [$-[1], $1] while $text =~ /\b(STD(?:OUT|ERR)_FILENO)\b/g;
 			}
 		} else {

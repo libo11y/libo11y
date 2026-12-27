@@ -9,13 +9,46 @@ struct Context: Sendable {
   /// The permission this context was made with. When it is retired, the context counts as empty.
   let token: RecordingToken
   /// The parent of the next span, and what log records name.
-  var spanContext: Telemetry.SpanContext?
+  private(set) var spanContext: Telemetry.SpanContext?
   /// The active span, when this process started it.
-  var span: Telemetry.Span?
-  var baggage = Telemetry.Baggage()
+  private(set) var span: Telemetry.Span?
+  private(set) var baggage = Telemetry.Baggage()
   var record: Telemetry.Record?
   /// Whether log records pass every level.
   var forcesLogs = false
+
+  init(token: RecordingToken) { self.token = token }
+
+  mutating func activate(_ span: Telemetry.Span) {
+    self.span = span
+    spanContext = span.context
+  }
+
+  /// Takes values from the application, which can come from a header, from an earlier grant or from another
+  /// handle. From here on they also depend on the permission of this context. A part that is missing, or
+  /// that has lost its permission, changes nothing.
+  mutating func adopt(_ propagation: Telemetry.Propagation) {
+    if var adopted = propagation.spanContext, !adopted.provenance.isRetired {
+      adopted.provenance.add(token)
+      (spanContext, span) = (adopted, nil)
+    }
+    if !propagation.baggage.isEmpty, !propagation.baggage.provenance.isRetired { adopt(propagation.baggage) }
+  }
+
+  mutating func adopt(_ baggage: Telemetry.Baggage) {
+    self.baggage = baggage
+    self.baggage.provenance.add(token)
+  }
+
+  /// This context without what has lost its permission, or nil when its own has ended. A value of another
+  /// handle can end before this context does.
+  fileprivate var current: Context? {
+    guard !token.isRetired else { return nil }
+    var current = self
+    if spanContext?.provenance.isRetired == true { (current.spanContext, current.span) = (nil, nil) }
+    if baggage.provenance.isRetired { current.baggage = .init() }
+    return current
+  }
 }
 
 /// The contexts of every handle, which travel together. A span of one handle inside a span of another
@@ -28,12 +61,7 @@ package struct ContextStorage: Sendable {
 
   /// The context of a handle, or nil when it has none or its token is retired.
   subscript(handle: HandleID) -> Context? {
-    get {
-      guard let context = contexts.first(where: { $0.handle === handle })?.context, !context.token.isRetired else {
-        return nil
-      }
-      return context
-    }
+    get { contexts.first { $0.handle === handle }?.context.current }
     set {
       contexts.removeAll { $0.handle === handle }
       if let newValue { contexts.append((handle, newValue)) }

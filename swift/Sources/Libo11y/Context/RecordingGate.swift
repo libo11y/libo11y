@@ -9,18 +9,25 @@ package final class RecordingToken: Sendable {
 
   fileprivate init(canRetire: Bool) { retired = canRetire ? Lock(false) : nil }
 
+  fileprivate var canRetire: Bool { retired != nil }
+
   package var isRetired: Bool { retired?.withLock { $0 } ?? false }
 
   fileprivate func retire() { retired?.withLock { $0 = true } }
 }
 
-/// The permission that a value was made with. It is not part of the value, so it never makes two values
-/// differ.
+/// The permissions that a value depends on: that of the handle that gave it out, and those of every handle it
+/// went through before. They are not part of the value, so they never make two values differ.
 struct Provenance: Sendable, Hashable {
-  let token: RecordingToken?
+  private var tokens: [RecordingToken] = []
 
-  /// Whether the permission has ended. A value from another service has none, and never ends.
-  var isRetired: Bool { token?.isRetired ?? false }
+  /// Whether one of the permissions has ended. A value from another service has none, and never ends.
+  var isRetired: Bool { tokens.contains(where: \.isRetired) }
+
+  mutating func add(_ token: RecordingToken) {
+    // A server's permission never ends, so its values carry nothing.
+    if token.canRetire, !tokens.contains(where: { $0 === token }) { tokens.append(token) }
+  }
 
   static func == (left: Provenance, right: Provenance) -> Bool { true }
   func hash(into hasher: inout Hasher) {}

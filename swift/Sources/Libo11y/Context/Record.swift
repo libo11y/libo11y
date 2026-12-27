@@ -56,8 +56,9 @@ extension Telemetry {
 
     /// The attributes until now.
     public var snapshot: [String: AttributeValue] {
-      change { _ in }
-      return attributes.withLock { $0 }
+      var copy: [String: AttributeValue] = [:]
+      change { copy = $0 }
+      return copy
     }
   }
 }
