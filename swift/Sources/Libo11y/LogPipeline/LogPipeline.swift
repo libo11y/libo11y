@@ -170,7 +170,10 @@ extension Telemetry {
       do { try sink.write(record) } catch { failure = failure ?? error }
     }
     if let failure, !exportsRejected { throw failure }
-    logs.limits.apply(to: &record)
+    if !logs.processors.isEmpty {
+      record.addSource()
+      logs.limits.apply(to: &record)
+    }
     for processor in logs.processors { processor.add(record, token) }
     if let failure { throw failure }
   }

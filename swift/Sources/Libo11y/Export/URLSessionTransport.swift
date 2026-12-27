@@ -6,19 +6,19 @@
   /// Sends requests with a `URLSession` that only libo11y uses.
   final class URLSessionTransport: HTTPTransport {
     private let delegate: Delegate
+    /// Where every request starts.
+    var queue: DispatchQueue { delegate.queue }
 
     /// Trusts only what `anchors` signed, or what the system trusts when it is nil.
-    init(anchors: [SecCertificate]?) {
+    init(anchors: Anchors?) {
       let configuration = URLSessionConfiguration.ephemeral
       configuration.httpCookieStorage = nil
       configuration.urlCredentialStorage = nil
       configuration.urlCache = nil
       configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-      // The deadline of the request counts. The usual minute without an answer could come before it.
-      configuration.timeoutIntervalForRequest = 604_800
       // The session would name the languages of the person.
       configuration.httpAdditionalHeaders = ["Accept-Language": "*"]
-      delegate = Delegate(anchors, configuration)
+      delegate = Delegate(anchors?.certificates, configuration)
     }
 
     /// The session keeps its delegate until it is invalidated.
@@ -27,16 +27,14 @@
     func send(
       _ request: HTTPRequest, completion: @escaping @Sendable (HTTPOutcome) -> Void
     ) -> @Sendable () -> Void {
-      guard request.isAllowed else {
-        completion(.cancelled)
-        return {}
-      }
       guard let url = URL(string: request.url) else {
         completion(.failed("Foundation cannot read the URL"))
         return {}
       }
       var content = URLRequest(url: url)
       content.httpMethod = "POST"
+      // The deadline of the request counts. The usual minute without an answer could come before it.
+      content.timeoutInterval = 604_800
       for header in request.headers { content.setValue(header.value, forHTTPHeaderField: header.name) }
       let transfer = Transfer(request, content, completion)
       delegate.start(transfer)
@@ -56,6 +54,8 @@
     let completion: @Sendable (HTTPOutcome) -> Void
     /// nil before the start and after the end.
     var task: URLSessionTask?
+    /// Ends the timer of the deadline.
+    var endTimer: (@Sendable () -> Void)?
     /// What has arrived from the collector.
     var reply: HTTPReply?
     /// What to say without a reply when libo11y ended the request.
@@ -70,8 +70,14 @@
       (self.request, self.content, self.completion) = (request, content, completion)
     }
 
+    func finish(_ outcome: HTTPOutcome) {
+      endTimer?()
+      completion(outcome)
+    }
+
     func end(_ ending: HTTPOutcome) {
-      guard let task else { return }
+      // The first reason counts. After the end of a grant the rest of a batch goes out again.
+      guard let task, self.ending == nil else { return }
       self.ending = ending
       task.cancel()
     }
@@ -79,7 +85,7 @@
 
   /// Follows each request on `queue`, which is also where the session calls it.
   private final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "ing.o11y.libo11y.http", qos: .utility)
+    let queue = DispatchQueue(label: "ing.o11y.libo11y.http", qos: .utility)
     private let anchors: [SecCertificate]?
     /// nil once it is invalidated. A task that is made after that throws an exception that Swift cannot catch, so
     /// both happen under the lock.
@@ -105,8 +111,9 @@
         send(transfer)
         guard transfer.task != nil else { return }
         // The limits of a session begin again with every byte that arrives.
-        queue.async(atDeadline: transfer.request.deadline) { [weak transfer] in transfer?.end(.timedOut("no answer")) }
-        if transfer.request.mayGoOn != nil { watch(transfer) }
+        transfer.endTimer = queue.async(atDeadline: transfer.request.deadline) { [weak transfer] in
+          transfer?.end(.timedOut("no answer"))
+        }
       }
     }
 
@@ -126,21 +133,18 @@
     // MARK: On the queue
 
     private func send(_ transfer: Transfer) {
+      // Other work may have held the queue up since the request was made.
+      guard transfer.request.isAllowed else { return transfer.finish(.cancelled) }
+      guard transfer.request.deadline > .now() else {
+        return transfer.finish(.timedOut("there was no time left"))
+      }
       let made = session.withLock { session in
         session?.uploadTask(with: transfer.content, from: Data(transfer.request.body))
       }
       transfer.task = made
-      guard let made else { return transfer.completion(.cancelled) }
+      guard let made else { return transfer.finish(.cancelled) }
       transfers[made.taskIdentifier] = transfer
       made.resume()
-    }
-
-    /// Asks again whether the request may go on. The session says too rarely how far a request is.
-    private func watch(_ transfer: Transfer) {
-      queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self, weak transfer] in
-        guard let self, let transfer, transfer.task != nil, transfer.reply == nil else { return }
-        if transfer.request.isAllowed { watch(transfer) } else { transfer.end(.cancelled) }
-      }
     }
 
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
@@ -164,7 +168,9 @@
       if isTrusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
       // The session would only say that the request was cancelled.
       let reason = problem.map { CFErrorCopyDescription($0) as String } ?? "it cannot be checked"
-      transfers[task.taskIdentifier]?.ending = .failed("the certificate of the server is not trusted: \(reason)")
+      if let transfer = transfers[task.taskIdentifier], transfer.ending == nil {
+        transfer.ending = .failed("the certificate of the server is not trusted: \(reason)")
+      }
       completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
@@ -218,26 +224,26 @@
       guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
       transfer.task = nil
       if transfer.isForeign {
-        transfer.completion(.failed("the answer is not HTTP"))
-      } else if var reply = transfer.reply, transfer.ending != .cancelled {
+        transfer.finish(.failed("the answer is not HTTP"))
+      } else if var reply = transfer.reply {
         reply.isCut = reply.isCut || error != nil
-        transfer.completion(.reply(reply))
+        transfer.finish(.reply(reply))
       } else if let ending = transfer.ending {
-        transfer.completion(ending)
+        transfer.finish(ending)
       } else if let error = error as NSError? {
         let code = error.domain == NSURLErrorDomain ? error.code : 0
         if code == NSURLErrorNetworkConnectionLost, transfer.isReused, !transfer.isRepeated {
           // The server closed a connection that nobody used, and this request came too late to know. The session
           // sends no POST again.
           transfer.isRepeated = true
-          return transfer.request.isAllowed ? send(transfer) : transfer.completion(.cancelled)
+          return send(transfer)
         }
         // Only the end of the session cancels a request without an ending.
-        transfer.completion(
+        transfer.finish(
           code == NSURLErrorCancelled
             ? .cancelled : .failed("\(error.localizedDescription) (\(error.domain) \(error.code))"))
       } else {
-        transfer.completion(.failed("the answer is not HTTP"))
+        transfer.finish(.failed("the answer is not HTTP"))
       }
     }
   }
@@ -249,18 +255,18 @@
     }
   }
 
-  /// The certificates in a file in PEM form, or nil when there is none or one is broken.
-  func certificates(atPath path: String) -> [SecCertificate]? {
-    guard let data = FileManager.default.contents(atPath: path) else { return nil }
-    var certificates: [SecCertificate] = []
-    for part in String(decoding: data, as: UTF8.self).components(separatedBy: "-----BEGIN CERTIFICATE-----").dropFirst()
-    {
-      guard let end = part.range(of: "-----END CERTIFICATE-----"),
-        let content = Data(base64Encoded: String(part[..<end.lowerBound]), options: .ignoreUnknownCharacters),
-        let certificate = SecCertificateCreateWithData(nil, content as CFData)
-      else { return nil }
-      certificates.append(certificate)
+  /// Certificates that replace those of the system.
+  struct Anchors: @unchecked Sendable, Equatable {
+    let certificates: [SecCertificate]
+
+    /// Returns nil when one cannot be used.
+    init?(_ blocks: [PEMBlock]) {
+      var certificates: [SecCertificate] = []
+      for block in blocks {
+        guard let certificate = SecCertificateCreateWithData(nil, block.content as CFData) else { return nil }
+        certificates.append(certificate)
+      }
+      self.certificates = certificates
     }
-    return certificates.isEmpty ? nil : certificates
   }
 #endif

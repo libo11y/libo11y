@@ -11,6 +11,7 @@ private final class ManualExporter: TelemetryExporter {
     var batches: [[Int]] = []
     var tokens: [RecordingToken] = []
     var discards = 0
+    var isAbandoned = false
     var end: DispatchTime?
     var completions: [@Sendable (Result<Void, any Error>) -> Void] = []
   }
@@ -31,6 +32,8 @@ private final class ManualExporter: TelemetryExporter {
     state.withLock { $0.end = deadline }
     if failsOnStop { state.withLock { $0.completions.removeFirst() }(.failure(Failed())) }
   }
+  func abandon() { state.withLock { $0.isAbandoned = true } }
+  var isAbandoned: Bool { state.withLock { $0.isAbandoned } }
   let problem = "refused"
   private let failsOnStop: Bool
   init(failsOnStop: Bool = false) { self.failsOnStop = failsOnStop }
@@ -136,6 +139,7 @@ func eventually(_ condition: () -> Bool) async throws {
       }
       func discard() {}
       func stop(by deadline: DispatchTime) {}
+      func abandon() {}
       let problem = ""
     }
     let exporter = ImmediateExporter()
@@ -425,6 +429,39 @@ func eventually(_ condition: () -> Bool) async throws {
     try await exporter.complete()
     try await eventually { results.withLock { $0.count } == 2 }
     #expect(exporter.batches == [[1, 2], [3]] && results.withLock { $0.last?.errors.count } == 1)
+  }
+
+  /// After a shutdown that ran out of time, nothing starts any more.
+  @Test func aShutdownForgetsWhatItCouldNotSend() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock(0))
+    let processor = processor(exporter, size: 10, delay: .milliseconds(1)) { _ in reported.withLock { $0 += 1 } }
+    let token = try #require(token)
+    for item in 1...5 { processor.add(item, token) }
+    try await eventually { exporter.batches.count == 1 }
+    let failures = Lock<ExportFailures?>(nil)
+    processor.shutdown(by: .now() + 0.05) { found in failures.withLock { $0 = found } }
+    try await eventually { failures.withLock { $0 != nil } }
+    try await exporter.complete(.failure(Failed()))
+    try await Task.sleep(nanoseconds: 100_000_000)
+    processor.queue.sync {}
+    #expect(exporter.batches == [[1, 2]] && reported.withLock { $0 } == 1)
+  }
+
+  @Test func aProcessorWithoutAHandleSaysWhatIsLost() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 10) { error in
+      if let error = error as? Telemetry.ExportError { reported.withLock { $0.append(error) } }
+    }
+    let token = try #require(token)
+    for item in 1...5 { processor.add(item, token) }
+    try await eventually { exporter.batches.count == 1 }
+    processor.abandon()
+    #expect(exporter.isAbandoned && reported.withLock { $0 } == [.abandoned(count: 5)])
+    try await exporter.complete(.failure(Failed()))
+    processor.queue.sync {}
+    #expect(exporter.batches.count == 1 && reported.withLock { $0.count } == 1)
+    processor.abandon()
+    #expect(reported.withLock { $0.count } == 1, "there is nothing left")
   }
 
   @Test func theExporterHearsOfAClosedGate() {

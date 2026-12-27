@@ -63,6 +63,12 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     let next = try Libo11y.setup(options())
     #expect(Libo11y.current === next && telemetry.shutdownAndWait().isComplete)
     #expect(throws: Libo11yError.alreadySetup) { try Libo11y.setup(options()) }
+    // Whoever has waited for a shutdown can go on, also when it ran out of time.
+    #expect(next.shutdownAndWait().isComplete)
+    for _ in 0..<20 {
+      let last = try Libo11y.setup(options())
+      last.shutdownAndWait(timeout: .zero)
+    }
   }
 }
 

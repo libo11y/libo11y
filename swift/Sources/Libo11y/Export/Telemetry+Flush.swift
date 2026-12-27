@@ -12,12 +12,12 @@ extension Telemetry {
     public internal(set) var metrics: [any Error] = []
     public internal(set) var logs: [any Error] = []
 
-    /// Whether everything reached the collector.
+    /// Whether no export failed. What did not fit in the queue before is not here. The error handler hears of it.
     public var isComplete: Bool { traces.isEmpty && metrics.isEmpty && logs.isEmpty }
 
     public var description: String {
       let failed = [("traces", traces), ("metrics", metrics), ("logs", logs)].filter { !$0.1.isEmpty }
-      if failed.isEmpty { return "everything was exported" }
+      if failed.isEmpty { return "no export failed" }
       return failed.map { "\($0): " + $1.map { String(describing: $0) }.joined(separator: ", ") }
         .joined(separator: "; ")
     }
@@ -73,7 +73,7 @@ extension Telemetry {
   @discardableResult
   public func forceFlushAndWait(timeout: Duration = .seconds(5)) -> ExportReport {
     let deadline = DispatchTime(after: timeout)
-    return Self.wait(until: deadline) { flush(by: deadline, completion: $0) }
+    return wait(until: deadline) { flush(by: deadline, completion: $0) }
   }
 
   /// Does what ``shutdown(timeout:)`` does and blocks this thread for that long, for a program that is not
@@ -82,10 +82,15 @@ extension Telemetry {
   @discardableResult
   public func shutdownAndWait(timeout: Duration = .seconds(5)) -> ExportReport {
     let deadline = DispatchTime(after: timeout)
-    return Self.wait(until: deadline) { shutdown(by: deadline, completion: $0) }
+    return wait(until: deadline) { shutdown(by: deadline, completion: $0) }
   }
 
-  private static func wait(
+  /// The signals that have a processor.
+  private var signals: [Signal] {
+    (spanProcessors.isEmpty ? [] : [.traces]) + (logs.processors.isEmpty ? [] : [.logs])
+  }
+
+  private func wait(
     until deadline: DispatchTime, _ body: (@escaping @Sendable (ExportReport) -> Void) -> Void
   ) -> ExportReport {
     let (found, finished) = (Lock<ExportReport?>(nil), DispatchSemaphore(value: 0))
@@ -95,39 +100,48 @@ extension Telemetry {
     }
     // The report comes at the deadline at the latest, unless the system has no thread left to bring it.
     _ = finished.wait(timeout: deadline + .milliseconds(100))
-    return found.withLock { $0 } ?? ExportReport(unfinished: [.traces, .logs])
+    return found.withLock { $0 } ?? ExportReport(unfinished: signals)
   }
 
   /// Calls `completion` once, by `deadline`.
   func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
-    gather(by: deadline, completion) { processor, step, done in processor.flush(by: step, completion: done) }
+    gather(by: deadline.reserved(1), until: deadline, completion) { processor, step, done in
+      processor.flush(by: step, completion: done)
+    }
   }
 
-  /// Runs `start` for every processor and joins what they report. A processor gets a deadline a little ahead of
-  /// this one, so one that runs out of time can still say what went wrong.
+  /// Runs `start` for every processor and joins what they report until `end`. The processors get the deadline
+  /// `step`, which is a little earlier, so one that runs out of time can still say what went wrong.
+  @discardableResult
   private func gather(
-    by deadline: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void,
-    _ start: (any FlushableProcessor, DispatchTime, @escaping @Sendable (ExportFailures) -> Void) -> Void
-  ) {
+    by step: DispatchTime, until end: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void,
+    _ start:
+      @escaping @Sendable (any FlushableProcessor, DispatchTime, @escaping @Sendable (ExportFailures) -> Void) -> Void
+  ) -> Gathering {
     let processors =
       spanProcessors.map { (Signal.traces, $0 as any FlushableProcessor) }
       + logs.processors.map { (Signal.logs, $0 as any FlushableProcessor) }
     let gathering = Gathering(processors.map(\.0), completion)
-    let step = deadline.withReserve
     for (index, (_, processor)) in processors.enumerated() {
-      start(processor, step) { gathering.finish(index, $0) }
+      if processor.isQuick {
+        start(processor, step) { gathering.finish(index, $0) }
+      } else {
+        processorQueues[index].async { start(processor, step) { gathering.finish(index, $0) } }
+      }
     }
-    gathering.end(at: deadline)
+    gathering.end(at: end)
+    return gathering
   }
 }
 
 /// Collects what each processor reports, until all have or time runs out.
-private final class Gathering: Sendable {
+final class Gathering: Sendable {
   private struct State {
     /// The signals of the processors that have not reported, by their number.
     var waiting: [Int: Signal]
     var report = Telemetry.ExportReport()
     var completion: (@Sendable (Telemetry.ExportReport) -> Void)?
+    var endTimer: (@Sendable () -> Void)?
   }
 
   private let state: Lock<State>
@@ -144,23 +158,40 @@ private final class Gathering: Sendable {
     }
   }
 
+  /// What is known now.
+  var partialReport: Telemetry.ExportReport {
+    state.withLock { state in
+      var report = state.report
+      report.add(unfinished: state.waiting.values)
+      return report
+    }
+  }
+
   func end(at deadline: DispatchTime) {
     // This also completes a gathering of nothing.
     complete { _ in }
     if state.withLock({ $0.completion == nil }) { return }
-    DispatchQueue(label: "ing.o11y.libo11y.flush", qos: .userInitiated).async(atDeadline: deadline) { [self] in
+    let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { [self] in
       complete { state in
         state.report.add(unfinished: state.waiting.values)
         state.waiting = [:]
       }
     }
+    let isWaiting = state.withLock { state in
+      state.endTimer = endTimer
+      return state.completion != nil
+    }
+    if !isWaiting { endTimer() }
   }
 
   private func complete(_ change: (inout State) -> Void) {
     let finished: (() -> Void)? = state.withLock { state in
       change(&state)
       guard state.waiting.isEmpty, let completion = state.completion.take() else { return nil }
-      return { [report = state.report] in completion(report) }
+      return { [report = state.report, endTimer = state.endTimer] in
+        endTimer?()
+        completion(report)
+      }
     }
     finished?()
   }
@@ -181,11 +212,11 @@ extension DispatchTime {
     self = .now() + seconds
   }
 
-  /// A tenth of the time until then earlier, and at most 100 ms.
-  fileprivate var withReserve: DispatchTime {
+  /// Earlier by `share` of the reserve, which is a tenth of the time until then and at most 100 ms.
+  fileprivate func reserved(_ share: Double) -> DispatchTime {
     let now = DispatchTime.now().uptimeNanoseconds
     let left = uptimeNanoseconds > now ? uptimeNanoseconds - now : 0
-    return DispatchTime(uptimeNanoseconds: uptimeNanoseconds - min(left / 10, 100_000_000))
+    return DispatchTime(uptimeNanoseconds: uptimeNanoseconds - UInt64(Double(min(left / 10, 100_000_000)) * share))
   }
 }
 
@@ -202,7 +233,11 @@ enum Lifecycle {
 extension Telemetry {
   /// Calls `completion` once, by `deadline`.
   func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
-    let once = callingOnce(completion)
+    let once = callingOnce { (report: ExportReport) in
+      // Whoever has waited for this may set libo11y up again.
+      Libo11y.release(self)
+      completion(report)
+    }
     enum Step { case start, wait, done(ExportReport) }
     let step: Step = lifecycle.withLock { state in
       switch state {
@@ -216,19 +251,17 @@ extension Telemetry {
       }
     }
     if case .done(let report) = step { return once(report) }
-    let signals = (spanProcessors.isEmpty ? [] : [Signal.traces]) + (logs.processors.isEmpty ? [] : [.logs])
-    // A handle that is gone by then has reported.
-    DispatchQueue(label: "ing.o11y.libo11y.shutdown.timer", qos: .userInitiated).async(atDeadline: deadline) {
-      [weak self] in
-      if case .stopped(let report)? = self?.lifecycle.withLock({ $0 }) { return once(report) }
-      once(ExportReport(unfinished: signals))
+    DispatchQueue.timers.async(atDeadline: deadline) { [weak self, signals] in
+      // A handle that is gone by then has reported.
+      let progress = self?.shutdownProgress.withLock { $0 }
+      once(progress?.partialReport ?? ExportReport(unfinished: signals))
     }
     guard case .start = step else { return }
     // A log sink may block, so what follows the exports has a queue of its own.
     let queue = DispatchQueue(label: "ing.o11y.libo11y.shutdown", qos: .userInitiated)
-    // The timer knows less than the report. What comes after the exports also needs a little time.
-    gather(
-      by: deadline.withReserve,
+    // What comes after the exports needs a little time too.
+    let progress = gather(
+      by: deadline.reserved(1), until: deadline.reserved(0.5),
       { report in
         queue.async {
           self.finishShutdown(report, by: deadline)
@@ -236,6 +269,7 @@ extension Telemetry {
         }
       }
     ) { processor, step, done in processor.shutdown(by: step, completion: done) }
+    shutdownProgress.withLock { $0 = progress }
   }
 
   /// Does what comes after the last export, and returns by `deadline` unless a log sink blocks.
@@ -245,7 +279,6 @@ extension Telemetry {
       if case .stopping(let waiting) = state { return waiting }
       return []
     }
-    Libo11y.release(self)
     // They have what they wait for, and need no log sink.
     for completion in others { completion(report) }
 

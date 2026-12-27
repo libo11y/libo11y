@@ -246,7 +246,7 @@ libo11y encodes OTLP protobuf itself. The encoder writes the message types that 
 The settings come from the `OTEL_EXPORTER_OTLP_*` variables, where the variable of a signal wins over the general one. `Options.environment` can give them in code.
 
 - The default endpoint is `http://localhost:4318`, as OpenTelemetry specifies. A general endpoint gets `/v1/traces` or `/v1/logs` added to its path, and one of a signal is used as it is. The query stays, because some collectors take their key there.
-- Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate file without a certificate, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header.
+- Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate or key file with nothing usable in it, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header.
 - User information in an endpoint is not sent, which is reported. Nobody can replace the headers that belong to the request itself.
 
 The transport uses a `URLSession` on Apple platforms and libcurl on Linux. libo11y owns it and never instruments it. It has no cookies, cache or stored credentials, sends a fixed user agent and refuses every redirect. A 3xx reply is a permanent failure.
@@ -255,7 +255,9 @@ It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When
 
 A request that is lost on a kept connection, which the server has just closed, is sent again at once on a new one. libcurl does that itself, and libo11y does it on Apple platforms. An answer that is not HTTP is a failure on both.
 
-A gate that closes ends a request that is on its way. On Linux libcurl asks before each part of the body, and on Apple platforms libo11y looks every 50 ms and when the gate tells it. What other handles added to the batch goes out again without the rest.
+A gate that closes ends a request that is on its way, and also a wait for the next try. The token tells every exporter that has an item with it, so this also holds for the gate of another handle. The transports ask again at the moment when a request starts, and libcurl asks before each part of the body. What is left of the batch goes out again without the rest, unless the collector had already given its status.
+
+A collector can take a request and reject some of its items. That is a failure in the report and for the error handler, and nothing is sent again. A warning without a rejected item goes only to the error handler.
 
 A configured CA file replaces the system's roots on every platform. Without one, libcurl's own defaults stay as they are.
 
@@ -272,7 +274,7 @@ On Linux:
 
 It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
 
-The server profile is that of OpenTelemetry's Go exporter: 5 seconds at first, one and a half times as long each time, at most 30 seconds, and up to a half more or less. The whole export has 10 seconds unless a variable changes that. When the next try would come after the deadline, the export fails at once with what went wrong. `Retry-After` can only make a wait longer.
+The server profile is that of OpenTelemetry's Go exporter: 5 seconds at first, one and a half times as long each time, at most 30 seconds, and up to a half more or less. The whole export, with every try, has 10 seconds unless `OTEL_EXPORTER_OTLP_TIMEOUT` changes that, because OpenTelemetry defines it as the time for a batch. Go gives each try that long, and 30 seconds to the whole export through `OTEL_BSP_EXPORT_TIMEOUT` and `OTEL_BLRP_EXPORT_TIMEOUT`, which libo11y does not read. So here a collector that never answers costs one batch and not three times as long, and PARITY.md records the difference. When the next try would come after the deadline, the export fails at once with what went wrong. `Retry-After` can only make a wait longer.
 
 Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variables. Apple platforms honour the first. There setup fails with a typed error for a client certificate, because no public API makes an identity from PEM files. It never ignores the variable of an `https` endpoint. A client key with a password is refused, because OpenSSL would ask for it on the terminal.
 
@@ -284,15 +286,16 @@ Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variab
 - Both collect metrics before exporting.
 - The caller resumes at the deadline whatever is still running. libo11y does not wait for it in a task group, because a group waits for children that ignore cancellation.
 - An export belongs to its processor and has its own timeout. A caller that reaches its deadline stops waiting and does not cancel an export that another caller may be waiting for. If the export succeeds later, its batch is still marked as sent.
-- The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. A retry wait that was not asked for by the collector ends when shutdown begins. Each processor or callback may have one stuck operation.
+- The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. A retry wait ends when shutdown begins, or at the time that the collector asked for. Each processor or callback may have one stuck operation. One that can block runs on a queue of its own, so it holds up neither the caller nor another signal.
 - Shutdown runs once, and later callers get the same report or their own timeout.
 - When a signal fails, shutdown emits `o11y.telemetry.dropped` to the console and the extra sinks. The export of logs has ended by then, as in Go.
 - After that it drains the console, whose queue can hold lines that nobody has read yet, and ends the export threads.
+- A handle that is released without a shutdown stops at once and reports how many items are lost.
 - `Libo11y.current` stays the handle that was shut down, so its loggers go on writing to the console, and `setup` may then replace it.
 
 `forceFlushAndWait` and `shutdownAndWait` block the caller's thread, for programs without an async `main`. The compiler refuses them in asynchronous code.
 
-`shutdownOnSignals()` exists on macOS and Linux. It waits for SIGINT or SIGTERM with a signal handler that writes to a pipe. A signal source of Dispatch is not enough: it hears of a signal before a thread has taken it, and giving the signal back then ended the process in tests. The signals do again what they did before from the first one on, so a second one ends a program at once, unless the host has set a handler meanwhile.
+`shutdownOnSignals()` exists on macOS and Linux. It waits for SIGINT or SIGTERM with a signal handler that writes to a pipe. A signal source of Dispatch is not enough: it hears of a signal before a thread has taken it, and giving the signal back then ended the process in tests. The handler itself lets its signal do again what it did before, so a second one ends a program at once, however busy that is, unless the host has set a handler meanwhile. In a forked child a signal does what it did before from the first one on.
 
 ### HTTP client
 

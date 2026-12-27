@@ -1,3 +1,4 @@
+import Dispatch
 import Libo11yPolicy
 
 /// A telemetry pipeline: traces, logs and metrics that share one identity.
@@ -39,6 +40,11 @@ public final class Telemetry: Sendable {
   let logs: LogPipeline
   let transports: [any HTTPTransport]
   let lifecycle = Lock(Lifecycle.running)
+  /// What the exports of the shutdown have reported until now.
+  let shutdownProgress = Lock<Gathering?>(nil)
+  /// Runs one call at a time to a processor that can block, in the order of `spanProcessors` and then of those of
+  /// `logs`.
+  let processorQueues: [DispatchQueue]
   /// Reports a problem of libo11y itself. It never logs through this handle.
   let report: @Sendable (any Error) -> Void
   let violations = ViolationCounter()
@@ -59,6 +65,15 @@ public final class Telemetry: Sendable {
     self.logs = logs
     transports = parts.transports
     report = parts.report
+    processorQueues = (0..<(spanProcessors.count + logs.processors.count)).map { _ in
+      DispatchQueue(label: "ing.o11y.libo11y.processor", qos: .userInitiated)
+    }
+  }
+
+  /// Without a shutdown, everything that is not sent yet is lost.
+  deinit {
+    for processor in spanProcessors { processor.abandon() }
+    for processor in logs.processors { processor.abandon() }
   }
 
   /// Stops recording, and forgets everything that is not sent yet.

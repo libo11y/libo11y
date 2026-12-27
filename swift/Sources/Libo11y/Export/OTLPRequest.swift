@@ -135,17 +135,7 @@ extension ProtobufWriter {
     varint(2, UInt64(record.level.severityNumber))
     string(3, record.level.severityText)
     message(5) { $0.string(1, record.message, alwaysWrites: true) }
-    var attributes = record.attributes
-    if let source = record.source {
-      // What the application wrote under these names stays.
-      for (key, value) in [
-        ("code.file.path", .string(source.file)), ("code.function.name", .string(source.function)),
-        ("code.line.number", .int(Int(source.line))),
-      ] as [(String, AttributeValue)] where attributes[key] == nil {
-        attributes[key] = value
-      }
-    }
-    self.attributes(6, attributes)
+    attributes(6, record.attributes)
     count(7, record.droppedAttributeCount)
     if let span = record.spanContext {
       fixed32(8, UInt32(span.flags))

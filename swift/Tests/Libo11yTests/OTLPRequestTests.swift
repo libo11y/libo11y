@@ -183,6 +183,7 @@ private let resource = Resource(attributes: ["service.name": "shop", "n": -1])
         attributes: ["code.line.number": "mine"], logger: logger,
         source: logger == nil ? nil : .init(file: "App/a.swift", function: "f()", line: 7), token: nil)
       record.droppedAttributeCount = 2
+      record.addSource()
       return record
     }
     let span = Telemetry.SpanContext(traceID: .init(high: 1, low: 2), spanID: .init(value: 3), flags: 1)

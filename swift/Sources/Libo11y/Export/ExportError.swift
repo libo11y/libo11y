@@ -40,6 +40,8 @@ extension Telemetry {
     case timedOut(reason: String)
     /// This many items did not fit in the queue since the last report.
     case queueFull(count: Int)
+    /// The handle was released without a shutdown, with this many items that were not sent.
+    case abandoned(count: Int)
     /// This many more exports failed.
     case others(count: Int)
 
@@ -53,6 +55,7 @@ extension Telemetry {
       case .unreachable(let reason): "cannot reach the collector: \(reason)"
       case .timedOut(let reason): "timed out" + (reason.isEmpty ? "" : ": \(reason)")
       case .queueFull(let count): "\(count) items did not fit in the queue"
+      case .abandoned(let count): "the handle was released without a shutdown, and \(count) items are lost"
       case .others(let count): "\(count) more failed exports"
       }
     }

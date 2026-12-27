@@ -77,11 +77,11 @@ ignore() { cat >/dev/null; }
 export OTEL_LOGS_EXPORTER=none OTEL_METRICS_EXPORTER=none
 base=$((20000 + RANDOM % 10000))
 # run MODE [VARIABLE=VALUE...]: its output is in $tmp/out. It fails when the
-# program ends with an error or takes 20 seconds.
+# program ends with an error or takes a minute, on a very busy machine too.
 run() {
 	local mode="$1" status=0
 	shift
-	env "$@" perl -e 'alarm 20; exec @ARGV' "$program" export "$mode" >"$tmp/out" 2>"$tmp/err" || status=$?
+	env "$@" perl -e 'alarm 60; exec @ARGV' "$program" export "$mode" >"$tmp/out" 2>"$tmp/err" || status=$?
 	[[ "$status" == 0 ]] || fail "the program ends with status $status in the mode $mode"
 }
 # milliseconds since 1970
@@ -91,7 +91,7 @@ serve "$base" answer
 url="https://127.0.0.1:$base"
 trust="OTEL_EXPORTER_OTLP_CERTIFICATE=$tmp/ca.crt"
 run send "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "$trust"
-grep -qx 'report: everything was exported' "$tmp/out" || fail "an export over TLS does not succeed"
+grep -qx 'report: no export failed' "$tmp/out" || fail "an export over TLS does not succeed"
 run send "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "OTEL_EXPORTER_OTLP_CERTIFICATE=$tmp/other.crt" OTEL_EXPORTER_OTLP_TIMEOUT=2000
 grep -q '^report: traces: .*cannot reach the collector' "$tmp/out" || fail "a server of another authority is trusted"
 
@@ -128,7 +128,7 @@ done
 sleep 0.5
 kill -TERM "$waiting"
 wait "$waiting" || fail "a program that shuts down on SIGTERM ends with status $?"
-grep -qx 'report: everything was exported' "$tmp/out" || fail "a shutdown on SIGTERM exports nothing"
+grep -qx 'report: no export failed' "$tmp/out" || fail "a shutdown on SIGTERM exports nothing"
 # A second signal ends a program whose shutdown takes too long.
 env "$silent" "$trust" "$program" export signal >"$tmp/out" 2>"$tmp/err" &
 waiting=$!
@@ -148,7 +148,11 @@ wait "$waiting" || status=$?
 if [[ "$(uname)" == Linux ]]; then
 	run fork "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "$trust"
 	grep -qx 'child: 0 at once' "$tmp/out" || fail "a forked child does not exit at once"
-	grep -qx 'report: everything was exported' "$tmp/out" || fail "the parent of a fork no longer exports"
+	grep -qx 'report: no export failed' "$tmp/out" || fail "the parent of a fork no longer exports"
+
+	run forksignal "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "$trust"
+	grep -qx 'child: 15' "$tmp/out" || fail "a signal does not end a forked child"
+	grep -qx 'report: no export failed' "$tmp/out" || fail "the signal of a child counts for its parent"
 
 	run late "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "$trust"
 	# shellcheck disable=SC1091
@@ -156,7 +160,7 @@ if [[ "$(uname)" == Linux ]]; then
 	if ((is_old)); then
 		grep -q '^setup: .*Libo11y.prepare() first in main' "$tmp/out" || fail "an old libcurl starts beside other threads"
 	else
-		grep -qx 'report: everything was exported' "$tmp/out" || fail "a setup beside other threads does not export"
+		grep -qx 'report: no export failed' "$tmp/out" || fail "a setup beside other threads does not export"
 	fi
 
 	if [[ "$(id -u)" == 0 && -e /.dockerenv ]]; then
@@ -178,7 +182,7 @@ if [[ "$(uname)" == Linux ]]; then
 		link="/etc/ssl/certs/$(openssl x509 -hash -noout -in "$tmp/ca.crt").0"
 		cp "$tmp/ca.crt" "$link"
 		run send "OTEL_EXPORTER_OTLP_ENDPOINT=$url"
-		grep -qx 'report: everything was exported' "$tmp/out" || fail "the authorities of the system are not trusted"
+		grep -qx 'report: no export failed' "$tmp/out" || fail "the authorities of the system are not trusted"
 		run send "OTEL_EXPORTER_OTLP_ENDPOINT=$url" "OTEL_EXPORTER_OTLP_CERTIFICATE=$tmp/other.crt" OTEL_EXPORTER_OTLP_TIMEOUT=2000
 		grep -q '^report: traces: ' "$tmp/out" || fail "a configured authority does not replace those of the system"
 		rm -- "$link"

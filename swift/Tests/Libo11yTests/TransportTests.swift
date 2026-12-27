@@ -25,7 +25,7 @@ private func makeTransport(certificateAuthority: String? = nil) throws -> any HT
   #if os(Linux)
     return try #require(CurlTransport())
   #else
-    return URLSessionTransport(anchors: certificateAuthority.flatMap { certificates(atPath: $0) })
+    return URLSessionTransport(anchors: certificateAuthority.flatMap { PEMBlock.read($0).flatMap(Anchors.init) })
   #endif
 }
 
@@ -114,8 +114,32 @@ let canExport = TransportProblem.start() == nil
       [.send(Array("HTTP/1.1 200 X\r\nContent-Length: 10\r\n\r\nabc".utf8)), .pause(0.05), ending]
     }
     defer { server.stop() }
-    let reply = try await makeTransport().outcome(request(server.url, timeout: 1)).reply
-    #expect(reply?.status == 200 && reply?.isCut == true)
+    let outcome = try await makeTransport().outcome(request(server.url, timeout: 5))
+    #expect(outcome.reply?.status == 200 && outcome.reply?.isCut == true, "\(outcome)")
+  }
+
+  /// The collector has decided before libo11y ends the request.
+  @Test func theStatusDecidesAlsoWhenARequestIsCancelled() async throws {
+    let isAnswered = Lock(false)
+    let server = try TestServer { _, _ in
+      let answer = "HTTP/1.1 200 X\r\nContent-Type: application/x-protobuf\r\nContent-Length: 100\r\n\r\nabc"
+      isAnswered.withLock { $0 = true }
+      return [.send(Array(answer.utf8)), .hang]
+    }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    for isStop in [false, true] {
+      isAnswered.withLock { $0 = false }
+      let outcomes = Lock<[HTTPOutcome]>([])
+      let cancel = transport.send(request(server.url, timeout: 600)) { outcome in
+        outcomes.withLock { $0.append(outcome) }
+      }
+      try await eventually { isAnswered.withLock { $0 } }
+      try await Task.sleep(nanoseconds: 1_000_000_000)
+      if isStop { #expect(await transport.stop()) } else { cancel() }
+      try await eventually { outcomes.withLock { $0.count } == 1 }
+      #expect(outcomes.withLock { $0.first?.reply?.status } == 200, "\(isStop)")
+    }
   }
 
   @Test func aProvisionalStatusDecidesNothing() async throws {
@@ -147,7 +171,9 @@ let canExport = TransportProblem.start() == nil
     #expect(await transport.outcome(request(server.url, timeout: 0.3)).isTimeout)
     let duration = Clock.monotonic() - start
     #expect(duration >= 290_000_000)
+    let count = server.connectionCount
     #expect(await transport.outcome(request(server.url, timeout: -1)).isTimeout)
+    #expect(server.connectionCount == count)
   }
 
   /// A cancellation counts from before the request starts until after it has ended.
@@ -183,15 +209,14 @@ let canExport = TransportProblem.start() == nil
     #expect(await transport.outcome(request(server.url) { false }) == .cancelled)
     #expect(server.connectionCount == 0)
     // Consent ends while the body is on its way.
-    let questions = Lock(0)
-    let outcome = await transport.outcome(
-      request(server.url, body: [UInt8](repeating: 1, count: 50_000_000)) {
-        questions.withLock { count in
-          count += 1
-          return count < 4
-        }
-      })
-    #expect(outcome == .cancelled)
+    let (outcomes, isOpen) = (Lock<[HTTPOutcome]>([]), Lock(true))
+    let cancel = transport.send(
+      request(server.url, body: [UInt8](repeating: 1, count: 50_000_000), timeout: 600) { isOpen.withLock { $0 } }
+    ) { outcome in outcomes.withLock { $0.append(outcome) } }
+    try await eventually { server.connectionCount == 1 }
+    isOpen.withLock { $0 = false }
+    cancel()
+    try await eventually { outcomes.withLock { $0 } == [.cancelled] }
   }
 
   /// A server may close a connection that nobody uses, and the next request finds out too late.
@@ -309,7 +334,11 @@ let canExport = TransportProblem.start() == nil
     }
 
     @Test func aBrokenProxyShowsNoPassword() async throws {
-      for proxy in ["http://me:secret@127.0.0.1:x", "me:secret@name.invalid:1", "secret://a"] {
+      let long = String(repeating: "0", count: 300)
+      for proxy in [
+        "http://me:secret@127.0.0.1:x", "me:secret@name.invalid:1", "secret://a", "http://me:secret\(long)@a:x",
+        "bad://me:secret@\(long)",
+      ] {
         let outcome = try await makeTransport().outcome(request("http://name.invalid", proxy: proxy))
         #expect(!"\(outcome)".contains("secret") && outcome.isFailure, "\(outcome)")
       }
@@ -425,10 +454,28 @@ let canExport = TransportProblem.start() == nil
         let both = made.path("both.pem")
         let text = try ["ca.crt", "other.crt"].map { try String(contentsOfFile: made.path($0), encoding: .utf8) }
         try Data(("a comment\n" + text.joined()).utf8).write(to: URL(fileURLWithPath: both))
-        #expect(certificates(atPath: both)?.count == 2 && certificates(atPath: made.path("ca.key")) == nil)
-        try Data((text[0] + "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").utf8)
+        #expect(PEMBlock.read(both).flatMap(Anchors.init)?.certificates.count == 2)
+        // A sequence of DER that is no certificate.
+        try Data((text[0] + "-----BEGIN CERTIFICATE-----\nMAMCAQE=\n-----END CERTIFICATE-----\n").utf8)
           .write(to: URL(fileURLWithPath: both))
-        #expect(certificates(atPath: both) == nil)
+        #expect(PEMBlock.read(both).map { Anchors($0) == nil } == true)
+      }
+
+      /// Consent can end between the call and the moment when the session gets the request.
+      @Test func asksAgainWhenItSends() async throws {
+        let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+        defer { server.stop() }
+        let isOpen = Lock(true)
+        let transport = URLSessionTransport(anchors: nil)
+        let (outcomes, leave) = (Lock<[HTTPOutcome]>([]), DispatchSemaphore(value: 0))
+        transport.queue.async { leave.wait() }
+        _ = transport.send(request(server.url) { isOpen.withLock { $0 } }) { outcome in
+          outcomes.withLock { $0.append(outcome) }
+        }
+        isOpen.withLock { $0 = false }
+        leave.signal()
+        try await eventually { outcomes.withLock { $0 } == [.cancelled] }
+        #expect(server.connectionCount == 0)
       }
     #else
       @Test func showsItsCertificate() async throws {

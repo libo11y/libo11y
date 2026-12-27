@@ -40,13 +40,16 @@
   /// A request on its way. Only the thread of the loop changes it once it is added.
   private final class Transfer: @unchecked Sendable {
     let request: HTTPRequest
-    let completion: @Sendable (HTTPOutcome) -> Void
+    /// nil once it is called, because the exporter is in it and the thread can keep this until its next turn.
+    private var completion: (@Sendable (HTTPOutcome) -> Void)?
     var handle: OpaquePointer?
 
     init(_ request: HTTPRequest, _ completion: @escaping @Sendable (HTTPOutcome) -> Void) {
       self.request = request
       self.completion = completion
     }
+
+    func finish(_ outcome: HTTPOutcome) { completion.take()?(outcome) }
   }
 
   private final class Loop: @unchecked Sendable {
@@ -193,7 +196,15 @@
         active.removeAll { $0 === transfer }
         if let handle = transfer.handle { libo11y_curl_free(curl, handle) }
         transfer.handle = nil
-        transfer.completion(outcome)
+        transfer.finish(outcome)
+      }
+      /// The collector can have decided before.
+      func cancel(_ transfer: Transfer) {
+        var result = libo11y_curl_result_t()
+        guard let handle = transfer.handle, libo11y_curl_has_reply(handle, &result) else {
+          return end(transfer, .cancelled)
+        }
+        end(transfer, HTTPOutcome(result))
       }
       while true {
         let (added, cancelled, isStopping) = state.withLock { state in
@@ -204,14 +215,16 @@
           active.append(transfer)
           if isStopping || !transfer.request.isAllowed {
             end(transfer, .cancelled)
+          } else if transfer.request.deadline <= .now() {
+            end(transfer, .timedOut("there was no time left"))
           } else if !begin(transfer) {
             end(transfer, .failed("libcurl refused the request"))
           }
         }
         // One that has ended already has had its answer.
-        for transfer in cancelled where active.contains(where: { $0 === transfer }) { end(transfer, .cancelled) }
+        for transfer in cancelled where active.contains(where: { $0 === transfer }) { cancel(transfer) }
         if isStopping {
-          for transfer in active { end(transfer, .cancelled) }
+          for transfer in active { cancel(transfer) }
           break
         }
         libo11y_curl_perform(curl)

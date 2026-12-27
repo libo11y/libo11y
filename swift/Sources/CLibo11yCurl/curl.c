@@ -110,8 +110,7 @@ struct libo11y_curl_transfer {
   bool (*is_allowed)(void *context);
   void *context;
   bool is_refused;
-  // The proxy as it was given, which can hold a password.
-  char *proxy;
+  bool has_proxy;
   uint8_t *reply;
   size_t reply_length;
   // Whether libo11y stopped the reply.
@@ -224,7 +223,6 @@ static void free_transfer(libo11y_curl_transfer_t *transfer) {
   curl_easy_cleanup(transfer->easy);
   curl_slist_free_all(transfer->headers);
   free(transfer->body);
-  free(transfer->proxy);
   free(transfer->reply);
   free(transfer);
 }
@@ -300,9 +298,9 @@ libo11y_curl_transfer_t *libo11y_curl_begin(libo11y_curl_loop_t *loop, const lib
   transfer->body_length = request->body_length;
   // One byte more, because malloc(0) may return NULL.
   transfer->body = malloc(request->body_length + 1);
-  transfer->proxy = request->proxy != NULL ? strdup(request->proxy) : NULL;
+  transfer->has_proxy = request->proxy != NULL;
   transfer->easy = curl_easy_init();
-  bool ok = transfer->body != NULL && (transfer->proxy != NULL || request->proxy == NULL) && transfer->easy != NULL;
+  bool ok = transfer->body != NULL && transfer->easy != NULL;
   if (ok && request->body_length > 0) {
     memcpy(transfer->body, request->body, request->body_length);
   }
@@ -323,6 +321,21 @@ void libo11y_curl_perform(libo11y_curl_loop_t *loop) {
   curl_multi_perform(loop->multi, &running);
 }
 
+bool libo11y_curl_has_reply(libo11y_curl_transfer_t *transfer, libo11y_curl_result_t *result) {
+  memset(result, 0, sizeof *result);
+  // The status that arrived decides, whatever goes wrong after it. A 1xx is not the final one.
+  curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &result->status);
+  if (result->status < 200) {
+    return false;
+  }
+  result->ending = LIBO11Y_CURL_REPLY;
+  result->body = transfer->reply;
+  result->body_length = transfer->reply_length;
+  result->is_cut = true;
+  result->retry_after = transfer->has_retry_after ? transfer->retry_after : NULL;
+  return true;
+}
+
 void *libo11y_curl_next_ended(libo11y_curl_loop_t *loop, libo11y_curl_result_t *result) {
   int left = 0;
   const CURLMsg *message = NULL;
@@ -338,23 +351,16 @@ void *libo11y_curl_next_ended(libo11y_curl_loop_t *loop, libo11y_curl_result_t *
   if (transfer == NULL) {
     return NULL;
   }
-  memset(result, 0, sizeof *result);
-  // The status that arrived decides, whatever went wrong after it. A 1xx is not the final one.
-  curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &result->status);
-  if (transfer->is_refused) {
+  if (libo11y_curl_has_reply(transfer, result)) {
+    result->is_cut = code != CURLE_OK || transfer->is_stopped;
+  } else if (transfer->is_refused) {
     result->ending = LIBO11Y_CURL_REFUSED;
-  } else if (result->status >= 200) {
-    result->ending = LIBO11Y_CURL_REPLY;
   } else {
     result->ending = code == CURLE_OPERATION_TIMEDOUT ? LIBO11Y_CURL_TIMED_OUT : LIBO11Y_CURL_NO_REPLY;
   }
-  result->body = transfer->reply;
-  result->body_length = transfer->reply_length;
-  result->is_cut = code != CURLE_OK || transfer->is_stopped;
-  result->retry_after = transfer->has_retry_after ? transfer->retry_after : NULL;
-  bool shows_proxy = transfer->proxy != NULL && strstr(transfer->problem, transfer->proxy) != NULL;
+  // The longer text can show the address of the proxy, whole or in part, and with it a password.
   result->problem =
-      transfer->problem[0] == '\0' || shows_proxy ? curl_easy_strerror(code) : transfer->problem;
+      transfer->problem[0] == '\0' || transfer->has_proxy ? curl_easy_strerror(code) : transfer->problem;
   return transfer->context;
 }
 

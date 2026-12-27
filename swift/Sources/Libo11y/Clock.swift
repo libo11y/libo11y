@@ -12,8 +12,9 @@ func nanoseconds(_ date: Date) -> UInt64 {
 
 extension DispatchQueue {
   /// Runs `body` at `deadline`. `asyncAfter` may be late by a tenth of the time, for the battery, which is too
-  /// much when somebody waits.
-  func async(atDeadline deadline: DispatchTime, _ body: @escaping @Sendable () -> Void) {
+  /// much when somebody waits. Returns what ends the timer and frees `body` before that.
+  @discardableResult
+  func async(atDeadline deadline: DispatchTime, _ body: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
     let timer = DispatchSource.makeTimerSource(flags: .strict, queue: self)
     timer.schedule(deadline: deadline, leeway: .milliseconds(1))
     timer.setEventHandler {
@@ -22,7 +23,17 @@ extension DispatchQueue {
       body()
     }
     timer.resume()
+    let handle = TimerHandle(timer: timer)
+    return { handle.timer.cancel() }
   }
+
+  /// For timers whose work is short.
+  static let timers = DispatchQueue(label: "ing.o11y.libo11y.timers", qos: .userInitiated)
+}
+
+/// A source can be cancelled from any thread, which its type does not say on every platform.
+private struct TimerHandle: @unchecked Sendable {
+  let timer: any DispatchSourceTimer
 }
 
 /// The time of day, read once and then counted on a clock that nobody sets.

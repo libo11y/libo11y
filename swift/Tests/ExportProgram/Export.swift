@@ -20,9 +20,8 @@ func runExport(_ mode: String) async throws {
   func text(_ count: Int) -> String {
     String(decoding: (0..<count).map { _ in UInt8.random(in: 0x21...0x7E) }, as: UTF8.self)
   }
-  for _ in 0..<100 {
-    telemetry.startSpan("s", attributes: mode == "big" ? ["text": .string(text(100_000))] : [:]).end()
-  }
+  let attributes: [String: AttributeValue] = mode == "big" ? ["text": .string(text(500_000))] : [:]
+  for _ in 0..<10 { telemetry.startSpan("s", attributes: attributes).end() }
   switch mode {
   case "console":
     // More than a pipe holds, and less than libo11y keeps for a slow reader.
@@ -46,6 +45,24 @@ func runExport(_ mode: String) async throws {
     fflush(nil)
     print("report: \(await telemetry.shutdownOnSignals())")
   #if os(Linux)
+    case "forksignal":
+      let waiting = Task { await telemetry.shutdownOnSignals() }
+      usleep(500_000)
+      let child = fork()
+      if child == 0 {
+        // It has the handler of its parent, and must still end. The threads of Dispatch block signals, and a child
+        // begins like the thread that made it.
+        var signals = sigset_t()
+        sigfillset(&signals)
+        pthread_sigmask(SIG_UNBLOCK, &signals, nil)
+        raise(SIGTERM)
+        exit(7)
+      }
+      var status: Int32 = 0
+      waitpid(child, &status, 0)
+      print("child: \(status & 0x7F)")
+      kill(getpid(), SIGTERM)
+      print("report: \(await waiting.value)")
     case "fork":
       telemetry.forceFlushAndWaitInThread()
       let child = fork()

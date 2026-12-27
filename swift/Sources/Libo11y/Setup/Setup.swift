@@ -76,6 +76,9 @@ extension Libo11y {
   }
 
   /// Builds a telemetry pipeline that is not the default of the process, for a test or for a second pipeline.
+  ///
+  /// Keep the handle for as long as you need it, and end it with ``Telemetry/shutdown(timeout:)``. Swift can release
+  /// it right after its last use, and what it has not sent by then is lost.
   public static func make(_ options: Options) throws(Libo11yError) -> Telemetry {
     try make(options, gate: .alwaysOpen())
   }

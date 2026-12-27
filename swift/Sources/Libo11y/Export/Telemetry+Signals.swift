@@ -45,12 +45,11 @@
       let isWaiting = state.withLock { state in
         guard case .new = state else { return false }
         state = .waiting(continuation)
+        // Under the lock, so none is caught after the end.
+        for signal in signals { CaughtSignals.add(self, for: signal) }
         return true
       }
-      guard isWaiting else { return continuation.resume() }
-      for signal in signals { CaughtSignals.add(self, for: signal) }
-      // It can have ended meanwhile, before there was anything to remove.
-      if case .ended = state.withLock({ $0 }) { removeSignals() }
+      if !isWaiting { continuation.resume() }
     }
 
     func end() {
@@ -59,11 +58,9 @@
         if case .waiting(let continuation) = state { return continuation }
         return nil
       }
-      removeSignals()
+      for signal in signals { CaughtSignals.remove(self, for: signal) }
       continuation?.resume()
     }
-
-    private func removeSignals() { for signal in signals { CaughtSignals.remove(self, for: signal) } }
   }
 
   /// The signals of this process that somebody waits for.
@@ -71,13 +68,8 @@
   /// The handler of the signal starts everything. A signal source of Dispatch hears of a signal before a thread
   /// has taken it, and that signal would end the process as soon as it does again what it did before.
   private enum CaughtSignals {
-    private struct Caught {
-      /// What the signal did before.
-      var before: sigaction
-      var waits: [SignalWait]
-    }
-
-    private static let caught = Lock<[Int32: Caught]>([:])
+    /// Who waits for each signal.
+    private static let waits = Lock<[Int32: [SignalWait]]>([:])
 
     /// Whether caught signals are read, which starts with the first question.
     private static let isListening: Bool = {
@@ -88,7 +80,12 @@
       source.setEventHandler {
         var number: UInt8 = 0
         while read(pipe, &number, 1) == 1 {
-          for wait in caught.withLock({ $0[Int32(number)]?.waits ?? [] }) { wait.end() }
+          let ended = waits.withLock { waits in
+            // Somebody can have come since the signal, which had taken the handler away.
+            libo11y_signal_release(Int32(number))
+            return waits.removeValue(forKey: Int32(number)) ?? []
+          }
+          for wait in ended { wait.end() }
         }
         // The source reads for as long as the process runs, so it keeps itself.
         _ = source
@@ -99,23 +96,16 @@
 
     static func add(_ wait: SignalWait, for signal: Int32) {
       guard isListening else { return }
-      caught.withLock { caught in
-        if caught[signal] != nil {
-          caught[signal]?.waits.append(wait)
-          return
-        }
-        var before = sigaction()
-        if libo11y_signal_catch(signal, &before) { caught[signal] = Caught(before: before, waits: [wait]) }
-      }
+      waits.withLock { if libo11y_signal_catch(signal) { $0[signal, default: []].append(wait) } }
     }
 
     /// The signal does again what it did before when nobody else waits for it.
     static func remove(_ wait: SignalWait, for signal: Int32) {
-      caught.withLock { caught in
-        caught[signal]?.waits.removeAll { $0 === wait }
-        guard var found = caught[signal], found.waits.isEmpty else { return }
-        libo11y_signal_release(signal, &found.before)
-        caught[signal] = nil
+      waits.withLock { waits in
+        guard var others = waits[signal] else { return }
+        others.removeAll { $0 === wait }
+        waits[signal] = others.isEmpty ? nil : others
+        if others.isEmpty { libo11y_signal_release(signal) }
       }
     }
   }

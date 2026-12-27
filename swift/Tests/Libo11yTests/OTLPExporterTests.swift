@@ -63,7 +63,11 @@ private final class Subject: Sendable {
   private let results = Lock<[Telemetry.ExportError?]>([])
   private let reports = Lock<[Telemetry.ExportError]>([])
 
-  init(_ transport: ManualTransport, first: Double = 0.05, _ change: (inout ExporterConfiguration) -> Void = { _ in }) {
+  /// `encodingTime` is in microseconds.
+  init(
+    _ transport: ManualTransport, first: Double = 0.05, encodingTime: UInt32 = 0,
+    _ change: (inout ExporterConfiguration) -> Void = { _ in }
+  ) {
     var configuration = ExporterConfiguration(url: "http://c/v1/traces")
     configuration.compresses = false
     // Longer than a test takes on a very busy machine.
@@ -74,8 +78,9 @@ private final class Subject: Sendable {
     self.transport = transport
     exporter = OTLPExporter(configuration, transport, retry: retry) { [reports] error in
       if let error = error as? Telemetry.ExportError { reports.withLock { $0.append(error) } }
-    } encode: {
-      $0
+    } encode: { items in
+      usleep(encodingTime)
+      return items
     }
   }
 
@@ -211,8 +216,14 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     var cut = HTTPReply(status: 200, body: writer.bytes)
     let subject = Subject(ManualTransport(.reply(cut)))
     subject.export([1], token)
-    #expect(try await subject.result() == nil)
-    #expect(subject.reported == [.partiallyRejected(count: 3, message: "too old or so")])
+    #expect(try await subject.result() == .partiallyRejected(count: 3, message: "too old or so"))
+    #expect(subject.bodies.count == 1 && subject.reported.isEmpty)
+    var warning = ProtobufWriter()
+    warning.message(1) { $0.string(2, "slow down") }
+    let warned = Subject(ManualTransport(.reply(.init(status: 200, body: warning.bytes))))
+    warned.export([1], token)
+    #expect(try await warned.result() == nil)
+    #expect(warned.reported == [.partiallyRejected(count: 0, message: "slow down")])
     cut.isCut = true
     let other = Subject(ManualTransport(.reply(cut)))
     other.export([1], token)
@@ -298,7 +309,78 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     #expect(subject.bodies == [[1, 2], [2]])
   }
 
+  /// Nobody tells this exporter that the gate of another handle has closed.
+  @Test func hearsOfEveryGate() async throws {
+    let (gate, other) = try openGate()
+    var provenance = Provenance()
+    provenance.add(other)
+    let joined = provenance.joined(to: token)
+    let subject = Subject(ManualTransport())
+    subject.export([.init(item: 1, token: joined), .init(item: 2, token: token)])
+    try await eventually { subject.bodies.count == 1 }
+    gate.close()
+    try await eventually { subject.bodies == [[1, 2], [2]] }
+    subject.transport.answer(ok)
+    #expect(try await subject.result() == nil)
+
+    let (second, mine) = try openGate()
+    // A grant can last for the whole life of an app, so nothing stays behind.
+    let done = Subject(ManualTransport(ok, ok))
+    for _ in 0..<2 {
+      done.export([1, 2], mine)
+      #expect(try await done.result() == nil)
+    }
+    #expect(mine.observerCount == 0)
+    let waiting = Subject(ManualTransport(.failed("x")), first: 600)
+    waiting.export([1], mine)
+    try await eventually { waiting.bodies.count == 1 }
+    second.close()
+    #expect(try await waiting.result() == nil)
+  }
+
+  /// Encoding takes time too.
+  @Test func sendsNothingAfterItsDeadline() async throws {
+    let subject = Subject(ManualTransport(ok), encodingTime: 100_000) { $0.timeout = 50_000_000 }
+    subject.export([1], token)
+    #expect(try await subject.result() == .timedOut(reason: ""))
+    #expect(subject.bodies.isEmpty)
+  }
+
   // MARK: Shutdown
+
+  /// The collector can have decided although its answer has no end.
+  @Test func theStatusDecidesAlsoAtTheEnd() async throws {
+    final class Deciding: HTTPTransport {
+      let isSent = Lock(false)
+      func send(_: HTTPRequest, completion: @escaping @Sendable (HTTPOutcome) -> Void) -> @Sendable () -> Void {
+        isSent.withLock { $0 = true }
+        return { completion(.reply(.init(status: 200, isCut: true))) }
+      }
+      func stop(by deadline: DispatchTime, completion: @escaping @Sendable (Bool) -> Void) { completion(true) }
+    }
+    let (transport, result) = (Deciding(), Lock<Bool?>(nil))
+    let exporter = OTLPExporter<UInt8>(ExporterConfiguration(url: "http://c"), transport) { _ in
+    } encode: {
+      $0
+    }
+    exporter.export([.init(item: 1, token: token)]) { found in
+      result.withLock { if case .success = found { $0 = true } else { $0 = false } }
+    }
+    try await eventually { transport.isSent.withLock { $0 } }
+    exporter.stop(by: .now() + 0.05)
+    try await eventually { result.withLock { $0 != nil } }
+    #expect(result.withLock { $0 } == true)
+  }
+
+  /// `Retry-After` is the least that the collector wants, and libo11y's own wait has no point any more.
+  @Test func aShutdownWaitsOnlyForTheCollector() async throws {
+    let subject = Subject(ManualTransport(reply(503, retryAfter: "0"), ok), first: 600)
+    subject.export([1], token)
+    try await eventually { subject.bodies.count == 1 }
+    subject.exporter.stop(by: .now() + 600)
+    #expect(try await subject.result() == nil)
+    #expect(subject.bodies.count == 2)
+  }
 
   @Test func aShutdownEndsAnExportAtItsDeadline() async throws {
     let subject = Subject(ManualTransport())

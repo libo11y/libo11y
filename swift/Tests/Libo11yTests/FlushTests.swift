@@ -98,6 +98,21 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #expect(try !received(server).contains("o11y.telemetry.dropped"), "the export of logs has ended by then")
   }
 
+  /// The report must not say that all is well.
+  @Test func reportsWhatTheCollectorTookOnlyInPart() async throws {
+    var answer = ProtobufWriter()
+    answer.message(1) { $0.varint(1, 2) }
+    let reply = TestServer.reply(200, String(decoding: answer.bytes, as: UTF8.self))
+    let server = try TestServer { _, _ in [.send(reply)] }
+    defer { server.stop() }
+    let sink = Sink()
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"], sinks: [sink])
+    telemetry.startSpan("a").end()
+    let report = await telemetry.shutdown()
+    #expect(report.traces as? [Telemetry.ExportError] == [.partiallyRejected(count: 2, message: "")])
+    #expect(sink.dropped.count == 1 && server.requests.count == 1)
+  }
+
   @Test func aFlushEndsInTimeAndItsExportGoesOn() async throws {
     let answer = DispatchSemaphore(value: 0)
     let server = try TestServer { _, _ in [.wait(answer), .send(TestServer.reply(200))] }
@@ -123,6 +138,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     try await eventually { server.requests.count == 1 }
     let report = await telemetry.shutdown(timeout: .milliseconds(100))
     #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")])
+    #expect(report.logs.isEmpty, "there were none")
     answer.signal()
     #expect(await longer.isComplete)
     #expect(await telemetry.shutdown().isComplete, "a later call gets the report of the first")
@@ -233,18 +249,105 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
   /// A handle that is dropped goes at once, however long a call was willing to wait.
   @Test func aLongTimeoutKeepsNothing() async throws {
     final class Mark: Sendable {}
-    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
-    defer { server.stop() }
     weak var mark: Mark?
-    for isLast in [false, true] {
+    for (isLast, answer) in [
+      (false, 200), (true, 200), (true, 503),
+    ] {
+      let server = try TestServer { _, _ in
+        [.send(TestServer.reply(answer, headers: "Retry-After: 500\r\n"))]
+      }
+      defer { server.stop() }
       let kept = Mark()
       mark = kept
-      let telemetry = try make(server) { [kept] _ in withExtendedLifetime(kept) {} }
+      let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"]) { [kept] _ in
+        withExtendedLifetime(kept) {}
+      }
       telemetry.startSpan("a").end()
       telemetry.event("e")
-      _ = await isLast ? telemetry.shutdown(timeout: .seconds(600)) : telemetry.forceFlush(timeout: .seconds(600))
+      let timeout = Duration.seconds(answer == 200 ? 600 : 1)
+      // This leaves a wait for the next try behind.
+      if answer != 200 { await telemetry.forceFlush(timeout: timeout) }
+      _ = await isLast ? telemetry.shutdown(timeout: timeout) : telemetry.forceFlush(timeout: timeout)
     }
     try await eventually { mark == nil }
+  }
+
+  /// Another processor does not wait for one that blocks its thread, and neither does the caller.
+  @Test func aBlockedProcessorHoldsNobody() async throws {
+    final class Blocked: TelemetryProcessor {
+      let leave = DispatchSemaphore(value: 0)
+      let calls = Lock(0)
+      func add(_ item: SpanData, _ token: RecordingToken) {}
+      func discard() {}
+      func flush(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+        calls.withLock { $0 += 1 }
+        leave.wait()
+      }
+      func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportFailures) -> Void) {
+        flush(by: deadline, completion: completion)
+      }
+    }
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let blocked = Blocked()
+    var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
+    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url])
+    options.writesLogsToConsole = false
+    options.spanProcessors = [blocked]
+    let telemetry = try Libo11y.make(options)
+    for isLast in [false, true] {
+      telemetry.event("e")
+      let timeout = Duration.seconds(3)
+      let report = await isLast ? telemetry.shutdown(timeout: timeout) : telemetry.forceFlush(timeout: timeout)
+      #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")] && report.logs.isEmpty)
+    }
+    #expect(try received(server) == ["e", "e"])
+    #expect(blocked.calls.withLock { $0 } == 1, "a second call waits for the first")
+    for _ in 0..<2 { blocked.leave.signal() }
+  }
+
+  /// Consent for one handle ends while the export of another one hangs.
+  @Test func anotherGateFreesAHangingExport() async throws {
+    let server = try TestServer { index, _ in index == 0 ? [.hang] : [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let gate = RecordingGate.closed()
+    gate.open()
+    let app = try make(server, ["OTEL_LOGS_EXPORTER": "none", "OTEL_TRACES_EXPORTER": "none"], gate: gate)
+    let service = try make(server, ["OTEL_LOGS_EXPORTER": "none", "OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
+    let parent = try #require(app.startSpan("app").context)
+    service.startSpan("child", parent: .context(parent)).end()
+    async let flushed = service.forceFlush(timeout: .seconds(600))
+    try await eventually { server.requests.count == 1 }
+    app.stopRecording()
+    #expect(await flushed.isComplete)
+    service.startSpan("own").end()
+    #expect(await service.shutdown(timeout: .seconds(60)).isComplete)
+    #expect(try received(server) == ["child", "own"])
+  }
+
+  /// Nobody can shut a handle down that is gone, so its exports end.
+  @Test func aDroppedHandleStops() async throws {
+    let server = try TestServer { index, _ in index == 0 ? [.hang] : [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let errors = Lock<[Telemetry.ExportError]>([])
+    weak var transport: AnyObject?
+    do {
+      let telemetry = try make(
+        server,
+        [
+          "OTEL_LOGS_EXPORTER": "none", "OTEL_EXPORTER_OTLP_TIMEOUT": "600000", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "1",
+        ]
+      ) { error in if let error = error as? Telemetry.ExportError { errors.withLock { $0.append(error) } } }
+      transport = telemetry.transports.first as AnyObject?
+      #expect(transport != nil)
+      for name in ["a", "b", "c"] { telemetry.startSpan(name).end() }
+      try await eventually { server.requests.count == 1 }
+    }
+    let start = Clock.monotonic()
+    try await eventually { transport == nil }
+    #expect(seconds(since: start) < 30, "the thread looks for work at least once a minute")
+    try await eventually { errors.withLock { $0 } == [.abandoned(count: 3)] }
+    #expect(try received(server) == ["a"])
   }
 
   @Test func cancellingTheTaskEndsNothing() async throws {
@@ -318,15 +421,18 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
   }()
 
   @Suite(.serialized, .enabled(if: canExport)) struct SignalTests {
-    private func action(_ signal: Int32) -> Bool {
+    /// The address of the handler, which is 0 for what the system does.
+    private func handler(_ signal: Int32) -> Int {
       var action = sigaction()
       sigaction(signal, nil, &action)
       #if canImport(Darwin)
-        return action.__sigaction_u.__sa_handler == nil
+        return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
       #else
-        return action.__sigaction_handler.sa_handler == nil
+        return unsafeBitCast(action.__sigaction_handler.sa_handler, to: Int.self)
       #endif
     }
+
+    private func action(_ signal: Int32) -> Bool { handler(signal) == 0 }
 
     @Test(.enabled(if: signalsArrive)) func shutsDownOnASignal() async throws {
       let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
@@ -355,6 +461,30 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
       task.cancel()
       #expect(await task.value.isComplete && !action(SIGUSR2))
       signal(SIGUSR2, SIG_DFL)
+    }
+
+    /// Whoever sends a signal twice means it, however busy the process is.
+    @Test(.enabled(if: signalsArrive)) func onlyTheFirstSignalIsCaught() async throws {
+      let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+      defer { server.stop() }
+      signal(SIGUSR2, SIG_IGN)
+      defer { signal(SIGUSR2, SIG_DFL) }
+      let telemetry = try make(server)
+      let task = Task { await telemetry.shutdownOnSignals([SIGUSR2]) }
+      try await eventually { handler(SIGUSR2) != unsafeBitCast(SIG_IGN, to: Int.self) }
+      let isIgnoredAtOnce = Lock(false)
+      Thread {
+        // It reaches the thread that raises it before this returns.
+        var set = sigset_t()
+        sigemptyset(&set)
+        sigaddset(&set, SIGUSR2)
+        pthread_sigmask(SIG_UNBLOCK, &set, nil)
+        raise(SIGUSR2)
+        let isIgnored = handler(SIGUSR2) == unsafeBitCast(SIG_IGN, to: Int.self)
+        isIgnoredAtOnce.withLock { $0 = isIgnored }
+      }.start()
+      #expect(await task.value.isComplete)
+      try await eventually { isIgnoredAtOnce.withLock { $0 } }
     }
 
     /// The signal ends the process if it does what it did before too early, which happens only now and then.

@@ -101,6 +101,8 @@ libo11y_curl_transfer_t *libo11y_curl_begin(libo11y_curl_loop_t *loop, const lib
 void libo11y_curl_perform(libo11y_curl_loop_t *loop);
 /// Returns the context of a transfer that has ended and how it ended, or NULL when there is no other one.
 void *libo11y_curl_next_ended(libo11y_curl_loop_t *loop, libo11y_curl_result_t *result);
+/// Whether the server has given its final status. Then `result` says what there is of its reply.
+bool libo11y_curl_has_reply(libo11y_curl_transfer_t *transfer, libo11y_curl_result_t *result);
 /// Ends a transfer, whatever it does.
 void libo11y_curl_free(libo11y_curl_loop_t *loop, libo11y_curl_transfer_t *transfer);
 

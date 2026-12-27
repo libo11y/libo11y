@@ -30,8 +30,10 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     var lastFailure: Telemetry.ExportError?
     /// Cancels the request that is on its way, or nil while the export waits.
     var cancel: (@Sendable () -> Void)?
-    /// When the collector wants the next try, if it said so.
+    /// The collector wants no other try before this.
     var earliest: DispatchTime?
+    /// Ends the wait for the end of a permission.
+    let forget: @Sendable () -> Void
   }
 
   private let configuration: ExporterConfiguration
@@ -62,8 +64,11 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   func export(_ batch: [Recorded<Item>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
     queue.async { [self] in
       let deadline = DispatchTime.now() + .nanoseconds(Int(configuration.timeout))
+      // The gate of another handle tells only this.
+      let forget = RecordingToken.whenRetired(batch.lazy.map(\.token)) { [weak self] in self?.discard() }
       current = Export(
-        batch: batch, deadline: min(deadline, end ?? deadline), completion: completion, interval: retry.first)
+        batch: batch, deadline: min(deadline, end ?? deadline), completion: completion, interval: retry.first,
+        forget: forget)
       send()
     }
   }
@@ -86,19 +91,28 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
   func stop(by deadline: DispatchTime) {
     queue.async { [self] in
       end = deadline
-      // What still goes on keeps the exporter.
-      queue.async(atDeadline: deadline) { [weak self] in
-        guard let self else { return }
-        current?.cancel?()
-        finish(.failure(timedOut))
-      }
+      queue.async(atDeadline: deadline) { [weak self] in self?.giveUp() }
       // There is no time left for a long wait, unless the collector asked for it.
       guard let export = current, export.cancel == nil else { return }
-      if let earliest = export.earliest {
-        if earliest >= deadline { finish(.failure(timedOut)) }
-      } else {
-        send()
-      }
+      let earliest = export.earliest ?? .now()
+      if earliest >= deadline { finish(.failure(timedOut)) } else { send(at: earliest) }
+    }
+  }
+
+  /// Ends what is on its way. The answer of the transport can still be that the collector has decided.
+  private func giveUp() {
+    guard let cancel = current?.cancel else { return finish(.failure(timedOut)) }
+    cancel()
+    queue.async(atDeadline: .now() + .milliseconds(20)) { [weak self, step] in
+      if let self, step == self.step { finish(.failure(timedOut)) }
+    }
+  }
+
+  func abandon() {
+    queue.async { [self] in
+      end = .now()
+      current?.cancel?()
+      finish(.failure(timedOut))
     }
   }
 
@@ -113,6 +127,7 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     current = nil
     step += 1
     lastProblem.withLock { $0 = "" }
+    export.forget()
     export.completion(result.mapError { $0 })
   }
 
@@ -124,10 +139,9 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     }
     guard !export.batch.isEmpty else { return finish(.success(())) }
     let deadline = min(export.deadline, end ?? export.deadline)
-    guard DispatchTime.now() < deadline else { return finish(.failure(timedOut)) }
-
     let body = export.body ?? self.body(export.batch)
     export.body = body
+    guard DispatchTime.now() < deadline else { return finish(.failure(timedOut)) }
     step += 1
     let tokens = export.batch.map(\.token).filter(\.canRetire)
     var mayGoOn: (@Sendable () -> Bool)?
@@ -163,9 +177,11 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     current?.cancel = nil
     switch outcome {
     case .reply(let reply) where (200..<300).contains(reply.status):
-      if !reply.isCut, let partial = PartialSuccess(reply.body) {
-        report(Telemetry.ExportError.partiallyRejected(count: partial.rejected, message: shortened(partial.message)))
-      }
+      // What the collector refuses is lost, so it is a failure, but trying again would only repeat the rest.
+      guard !reply.isCut, let partial = PartialSuccess(reply.body) else { return finish(.success(())) }
+      let error = Telemetry.ExportError.partiallyRejected(count: partial.rejected, message: shortened(partial.message))
+      if partial.rejected > 0 { return finish(.failure(error)) }
+      report(error)
       finish(.success(()))
     case .reply(let reply):
       let failure = Telemetry.ExportError.rejected(status: reply.status, message: message(in: reply))
@@ -191,14 +207,18 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     export.interval = min(export.interval * retry.factor, retry.longest)
     export.lastFailure = failure
     lastProblem.withLock { $0 = failure.description }
-    step += 1
     // A year is longer than any deadline, and a larger number could overflow.
     let time = DispatchTime.now() + min(wait, 31_536_000)
-    export.earliest = throttle.map { _ in time }
+    export.earliest = throttle.map { .now() + min($0, 31_536_000) }
     current = export
     let deadline = min(export.deadline, end ?? export.deadline)
     guard time < deadline else { return finish(.failure(failure)) }
-    queue.asyncAfter(deadline: time) { [self, step] in if step == self.step { send() } }
+    send(at: time)
+  }
+
+  private func send(at time: DispatchTime) {
+    step += 1
+    queue.asyncAfter(deadline: time) { [weak self, step] in if let self, step == self.step { send() } }
   }
 }
 

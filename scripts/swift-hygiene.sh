@@ -6,10 +6,12 @@
 #
 # It reads every .swift, .c and .h file under DIR outside Generated/
 # directories. Libo11y/LogPipeline/Console.swift is the one file that may
-# name STDOUT_FILENO and STDERR_FILENO. Comments and the text of string literals are blanked first,
-# so a word in either is never a finding. Code inside a Swift string
-# interpolation is read like any other code. Findings, one line each on
-# stderr as FILE:LINE: WHAT in library code:
+# name STDOUT_FILENO and STDERR_FILENO, and CLibo11ySignal/signal.c the one
+# that may call raise, because a forked child must still end on a signal.
+# Comments and the text of string literals are blanked first, so a word in
+# either is never a finding. Code inside a Swift string interpolation is
+# read like any other code. Findings, one line each on stderr as
+# FILE:LINE: WHAT in library code:
 #   Swift  print, debugPrint, dump, NSLog, puts, fputs, putchar, perror,
 #          .standardOutput, .standardError, fatalError, precondition,
 #          preconditionFailure, assert, assertionFailure, abort, exit,
@@ -119,7 +121,9 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 				push @what, [$-[1], $1] while $text =~ /\b(STD(?:OUT|ERR)_FILENO)\b/g;
 			}
 		} else {
-			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c|stdout|stderr)\b/g;
+			while ($text =~ /(?<![\w.>])($c|stdout|stderr)\b/g) {
+				push @what, [$-[1], $1] unless $1 eq "raise" && $file =~ m{/CLibo11ySignal/signal\.c$};
+			}
 		}
 		push @what, [$-[1], $1] while $text =~ /(?:(?<![\w.>])|(?<![\w.])$module\s*\.\s*)(write)\s*\(\s*(?:[12]|(?:$module\s*\.\s*)?STD(?:OUT|ERR)_FILENO)\b/g;
 		for my $what (sort { $a->[0] <=> $b->[0] } @what) {

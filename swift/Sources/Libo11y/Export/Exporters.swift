@@ -48,9 +48,7 @@ enum Exporters {
     if configurations.isEmpty { return [] }
     #if canImport(Darwin)
       // A session keeps its connections, so one that trusts other certificates needs its own.
-      return configurations.map { configuration in
-        URLSessionTransport(anchors: configuration.certificateAuthority.flatMap { certificates(atPath: $0) })
-      }
+      return configurations.map { URLSessionTransport(anchors: $0.anchors) }
     #else
       switch TransportProblem.start() {
       case nil: break

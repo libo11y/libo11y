@@ -32,6 +32,27 @@ private let certificate = """
 
   """
 
+private let key = """
+  -----BEGIN PRIVATE KEY-----
+  MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYgCY2bQ4K9SHlY8Q
+  zK2MUxXeZ9HEnvx/5+U5DQ9edQihRANCAASW2Hmg2tZvSU4hWCs5bsrtnPsNvMPI
+  eNM+0yuax/oq6CM2jhk9GaAVgp/dO6A1v+FE7RAOrKPQPXTox4Cjm//z
+  -----END PRIVATE KEY-----
+
+  """
+
+private let lockedKey = """
+  -----BEGIN ENCRYPTED PRIVATE KEY-----
+  MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBA6kVf1/i0ai3Bpin40
+  jb3hAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQMhukzWs4GRLgJ2H0
+  NP4aTQSBkFQr9PgzSzMzp26BiQLeAx9wEMmQ6kztQq7VlAjB9/GDjP9+n1VJIxvi
+  SLOOqxzDx5zDXYKzoP3yJDpuVSQfJF7fCi0SK3rj8QSoSL67MXDpVusTU9K2KU6O
+  xTn6W8Y0khCCXfBSSu1NiXnWM1s/t5EJeHDmBLy8MFyvbbgw0io8ifUR+gQqAv6Y
+  DXvnGJjtaQ==
+  -----END ENCRYPTED PRIVATE KEY-----
+
+  """
+
 @Suite struct ExporterConfigurationTests {
   @Test(arguments: Signal.allCases) func defaults(_ signal: Signal) throws {
     let found = try configuration(signal, [:])
@@ -59,7 +80,7 @@ private let certificate = """
 
   @Test(arguments: [
     "collector:4318", "ftp://c", "grpc://c", "http://", "http:///v1", "http://c:0", "http://c:65536", "http://c:x",
-    "http://ü.example", "http://c/%zz", "unix:///run/c", "localhost",
+    "http://ü.example", "http://a<b>c:4318", "http://a\"b", "http://a]b", "http://c/%zz", "unix:///run/c", "localhost",
   ])
   func refusesWhatIsNoCollector(_ endpoint: String) {
     let error = #expect(throws: Libo11yError.self) { try configuration(["ENDPOINT": endpoint]) }
@@ -125,7 +146,22 @@ private let certificate = """
     defer { try? FileManager.default.removeItem(at: directory) }
     let (good, bad) = (directory.appendingPathComponent("a.pem").path, directory.appendingPathComponent("b.pem").path)
     try Data(("# mine\n" + certificate).utf8).write(to: URL(fileURLWithPath: good))
-    try Data("nothing".utf8).write(to: URL(fileURLWithPath: bad))
+    // Only a whole certificate or key counts, and not the line above it.
+    let broken = "-----BEGIN CERTIFICATE-----\nnot a cert\n-----END CERTIFICATE-----\n"
+    try Data(broken.utf8).write(to: URL(fileURLWithPath: bad))
+    let other = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+    for text in ["nothing", "", other, certificate + broken, String(certificate.dropLast(40)), key] {
+      let path = directory.appendingPathComponent("c.pem").path
+      try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+      #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CERTIFICATE", path: path)) {
+        try configuration(["ENDPOINT": "https://c", "CERTIFICATE": path])
+      }
+    }
+    let (goodKey, locked) = (
+      directory.appendingPathComponent("k.pem").path, directory.appendingPathComponent("l.pem").path
+    )
+    try Data(key.utf8).write(to: URL(fileURLWithPath: goodKey))
+    try Data(lockedKey.utf8).write(to: URL(fileURLWithPath: locked))
     let secure = ["ENDPOINT": "https://c"]
     func with(_ more: [String: String]) -> [String: String] { secure.merging(more) { $1 } }
 
@@ -140,14 +176,16 @@ private let certificate = """
     #expect(throws: Libo11yError.incompleteClientCertificate(variable: half)) {
       try configuration(with(["TRACES_CLIENT_KEY": good, "CLIENT_CERTIFICATE": good, "CLIENT_KEY": good]))
     }
-    let both = with(["CLIENT_CERTIFICATE": good, "CLIENT_KEY": good])
+    let both = with(["CLIENT_CERTIFICATE": good, "CLIENT_KEY": goodKey])
     #if canImport(Darwin)
       let variable = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"
       #expect(throws: Libo11yError.unsupportedClientCertificate(variable: variable)) { try configuration(both) }
     #else
-      #expect(try configuration(both).clientCertificate == .init(certificate: good, key: good))
-      #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CLIENT_KEY", path: bad)) {
-        try configuration(both.merging(["CLIENT_KEY": bad]) { $1 })
+      #expect(try configuration(both).clientCertificate == .init(certificate: good, key: goodKey))
+      for path in [bad, good, locked] {
+        #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CLIENT_KEY", path: path)) {
+          try configuration(both.merging(["CLIENT_KEY": path]) { $1 })
+        }
       }
     #endif
   }

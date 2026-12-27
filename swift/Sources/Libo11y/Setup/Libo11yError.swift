@@ -24,7 +24,8 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
   /// An `OTEL_EXPORTER_OTLP_*ENDPOINT` variable has no `http` or `https` URL that libo11y can use. `endpoint` has
   /// no user information and no query.
   case invalidEndpoint(variable: String, endpoint: String)
-  /// The file that this variable names cannot be read, or has no certificate or key in PEM form.
+  /// The file that this variable names cannot be read, or has no certificate or key in PEM form. A key with a
+  /// password cannot be used either.
   case invalidCertificate(variable: String, path: String)
   /// This variable is set, and the other half of the client certificate is not.
   case incompleteClientCertificate(variable: String)
@@ -58,7 +59,7 @@ public enum Libo11yError: Error, Sendable, Equatable, CustomStringConvertible {
     case .invalidEndpoint(let variable, let endpoint):
       "o11y: \(variable): not an http or https URL: \(goQuote(endpoint.utf8))"
     case .invalidCertificate(let variable, let path):
-      "o11y: \(variable): no certificate or key in \(goQuote(path.utf8))"
+      "o11y: \(variable): no usable certificate or key in \(goQuote(path.utf8))"
     case .incompleteClientCertificate(let variable):
       "o11y: \(variable): a client certificate needs both a certificate and a key"
     case .unsupportedClientCertificate(let variable):

@@ -98,6 +98,28 @@ private struct TestLogs {
     for (value, want) in values { #expect(AttributeValue(metadata: value) == want) }
   }
 
+  /// The exporters send where a record comes from, and that counts like every other attribute.
+  @Test func theSourceIsWithinTheLimits() throws {
+    let test = try TestLogs {
+      $0.logs.limits = LogLimits([
+        "OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT": "2", "OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT": "3",
+      ])
+    }
+    test.telemetry.logger(label: "x").info("m", metadata: ["a": "12345"], file: "App/a.swift", function: "f()", line: 7)
+    let exported = try #require(test.exported.items.first)
+    #expect(exported.attributes == ["a": "123", "code.file.path": "App"] && exported.droppedAttributeCount == 2)
+    #expect(try test.last().attributes == ["a": "12345"], "a sink gets neither")
+  }
+
+  /// swift-log takes any line number.
+  @Test func noLineNumberStopsTheProgram() throws {
+    let test = try TestLogs()
+    let logger = test.telemetry.logger(label: "x")
+    for line in [0, 7, UInt.max] { logger.info("m", file: "a", function: "f", line: line) }
+    #expect(test.exported.items.map { $0.attributes["code.line.number"] } == [0, 7, nil])
+    #expect(!OTLPRequest.logs(test.exported.items, .empty).isEmpty)
+  }
+
   @Test func saysWhereMetadataIsCut() {
     /// What is inside `count` arrays.
     func inside(_ value: AttributeValue, _ count: Int) -> AttributeValue {

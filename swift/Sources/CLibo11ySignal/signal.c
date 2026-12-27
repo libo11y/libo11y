@@ -3,12 +3,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static int ends[2] = {-1, -1};
 static pid_t owner;
+// What each signal did before. An entry is written before the handler for it is set.
+static struct sigaction before_catch[NSIG];
 
 static void prepare(void) {
   int made[2];
@@ -32,8 +35,13 @@ int libo11y_signal_pipe(void) {
 // This interrupts a thread anywhere, so it calls only what POSIX allows in a signal handler.
 static void notify(int signal) {
   int saved = errno;
-  // A forked child has the same pipe, and its signals are not the parent's.
-  if (getpid() == owner) {
+  // The next signal does again what it did before, however busy the process is.
+  sigaction(signal, &before_catch[signal], NULL);
+  if (getpid() != owner) {
+    // A forked child has the same pipe, and its signals are not the parent's. This one comes again after this
+    // handler has returned.
+    raise(signal);
+  } else {
     unsigned char number = (unsigned char)signal;
     ssize_t written = write(ends[1], &number, 1);
     (void)written;
@@ -41,19 +49,30 @@ static void notify(int signal) {
   errno = saved;
 }
 
-bool libo11y_signal_catch(int signal, struct sigaction *before) {
+bool libo11y_signal_catch(int signal) {
+  if (signal <= 0 || signal >= NSIG) {
+    return false;
+  }
   struct sigaction action;
+  if (sigaction(signal, NULL, &action) != 0) {
+    return false;
+  }
+  // Nobody took the last one back, so it is still in place.
+  if (action.sa_handler == notify) {
+    return true;
+  }
+  before_catch[signal] = action;
   memset(&action, 0, sizeof action);
   // Unlike an ignored signal, a program that this one starts does not inherit it.
   action.sa_handler = notify;
   action.sa_flags = SA_RESTART;
   sigemptyset(&action.sa_mask);
-  return sigaction(signal, &action, before) == 0;
+  return sigaction(signal, &action, NULL) == 0;
 }
 
-void libo11y_signal_release(int signal, const struct sigaction *before) {
+void libo11y_signal_release(int signal) {
   struct sigaction now;
   if (sigaction(signal, NULL, &now) == 0 && now.sa_handler == notify) {
-    sigaction(signal, before, NULL);
+    sigaction(signal, &before_catch[signal], NULL);
   }
 }

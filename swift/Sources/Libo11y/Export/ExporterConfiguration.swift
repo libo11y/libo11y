@@ -25,6 +25,10 @@ struct ExporterConfiguration: Sendable, Equatable {
   var timeout: UInt64 = 10_000_000_000
   /// The file of the certificates that replace those of the system.
   var certificateAuthority: String?
+  #if canImport(Darwin)
+    /// What was in that file.
+    var anchors: Anchors?
+  #endif
   var clientCertificate: ClientCertificate?
   /// The proxy of the environment, for Linux. Apple platforms use the one of the system.
   var proxy: String?
@@ -56,9 +60,12 @@ struct ExporterConfiguration: Sendable, Equatable {
     // Nothing reads the files for an endpoint without TLS, which another signal may have.
     guard endpoint.isSecure else { return }
     if let (variable, path) = reader.value("CERTIFICATE") {
-      try Self.checkPEM(variable, path)
+      let blocks = try Self.blocks(variable, path) { $0.label.hasSuffix("CERTIFICATE") }
       #if canImport(Darwin)
-        if certificates(atPath: path) == nil { throw .invalidCertificate(variable: variable, path: path) }
+        guard let anchors = Anchors(blocks) else { throw .invalidCertificate(variable: variable, path: path) }
+        self.anchors = anchors
+      #else
+        _ = blocks
       #endif
       certificateAuthority = path
     }
@@ -67,16 +74,21 @@ struct ExporterConfiguration: Sendable, Equatable {
         // No public API makes an identity from such files.
         throw .unsupportedClientCertificate(variable: certificate.variable)
       #else
-        try Self.checkPEM(certificate.variable, certificate.value)
-        try Self.checkPEM(key.variable, key.value)
+        _ = try Self.blocks(certificate.variable, certificate.value) { $0.label.hasSuffix("CERTIFICATE") }
+        // OpenSSL would ask for the password of a key on the terminal.
+        _ = try Self.blocks(key.variable, key.value) { $0.label.hasSuffix("PRIVATE KEY") && !$0.isEncrypted }
         clientCertificate = .init(certificate: certificate.value, key: key.value)
       #endif
     }
   }
 
-  private static func checkPEM(_ variable: String, _ path: String) throws(Libo11yError) {
-    guard let data = FileManager.default.contents(atPath: path), data.range(of: Data("-----BEGIN ".utf8)) != nil
-    else { throw .invalidCertificate(variable: variable, path: path) }
+  /// The blocks of the file that `isWanted` picks. It throws when there is none.
+  private static func blocks(
+    _ variable: String, _ path: String, _ isWanted: (PEMBlock) -> Bool
+  ) throws(Libo11yError) -> [PEMBlock] {
+    let blocks = PEMBlock.read(path)?.filter(isWanted) ?? []
+    if blocks.isEmpty { throw .invalidCertificate(variable: variable, path: path) }
+    return blocks
   }
 
   /// Headers that belong to the request itself.
@@ -184,8 +196,8 @@ private struct Endpoint {
       (isSecure ? "https" : "http") + "://" + String(decoding: parsed.escapedHost, as: UTF8.self) + path + query
   }
 
-  /// Splits the port off. Returns nil for a port that cannot be, and for a name that is not ASCII, which each
-  /// platform would look up in its own way.
+  /// Splits the port off. Returns nil for a port that cannot be, and for a name that no host can have. One that is
+  /// not ASCII is among them, because each platform would look it up in its own way.
   private static func split(_ authority: [UInt8]) -> (host: String, port: UInt16?)? {
     guard authority.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { return nil }
     let text = String(decoding: authority, as: UTF8.self)
@@ -196,6 +208,7 @@ private struct Endpoint {
       rest = text[text.index(after: close)...]
     } else {
       name = text.prefix { $0 != ":" }
+      guard name.utf8.allSatisfy({ isAlphanumeric($0) || "-._~!$&'()*+,;=".utf8.contains($0) }) else { return nil }
       rest = text[name.endIndex...]
     }
     guard !name.isEmpty else { return nil }
