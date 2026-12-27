@@ -118,8 +118,11 @@ ts-rn-check: ts-install
 # pod install (which must autolink Libo11yNative), a Release build for the
 # iOS simulator, then a simulator run that checks the app found the module
 # and sent app_load to a local collector. MetricKit delivers no reports in
-# the simulator. CI runs it in the ts-react-native-ios job.
+# the simulator, so scripts/rn-ios-store-test.sh first tests the module's
+# report store on its own with stand-in payloads. CI runs it in the
+# ts-react-native-ios job.
 ts-rn-ios: ts-install
+	bash ts/scripts/rn-ios-store-test.sh
 	bash ts/scripts/rn-fixture.sh
 	bash ts/scripts/rn-ios.sh
 
