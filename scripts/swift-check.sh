@@ -5,7 +5,8 @@
 #
 #   format    swift format lint, strict
 #   test      build and test with the traits off, then with both on,
-#             warnings as errors
+#             warnings as errors. On Linux, also check that linking the
+#             package leaves a host's own use of libcurl alone
 #   lowest    the same with the oldest dependency versions the manifest
 #             allows. The OpenTelemetry bridge runs apart, without swift-log
 #             pinned, because opentelemetry-swift needs a newer one
@@ -45,7 +46,7 @@ if [[ -z "${SWIFT_CHECK_VERSION+set}" ]] && { [[ -n "${SWIFT_IMAGE:-}" ]] || ! c
 			set -euo pipefail
 			mkdir /work && cd /repo
 			cp -r Package.swift .swift-format swift /work/
-			mkdir /work/scripts && cp scripts/swift-check.sh /work/scripts/
+			mkdir /work/scripts && cp scripts/swift-check.sh scripts/swift-curl-host_test.sh /work/scripts/
 			exec /work/scripts/swift-check.sh "$1"' _ "$what"
 fi
 
@@ -61,17 +62,25 @@ format() {
 	swift format lint --strict --parallel --recursive Package.swift swift
 }
 
-# strict_test TRAITS [ARG...]: test with warnings as errors, and have the
-# tests check that exactly TRAITS are on.
-strict_test() {
+# traits_test TRAITS [ARG...]: test, and have the tests check that exactly
+# TRAITS are on.
+traits_test() {
 	local traits="$1"
 	shift
-	LIBO11Y_SWIFT_STRICT=1 LIBO11Y_EXPECT_TRAITS="$traits" swift test -j "$jobs" ${traits:+--traits "$traits"} "$@"
+	LIBO11Y_EXPECT_TRAITS="$traits" swift test -j "$jobs" ${traits:+--traits "$traits"} "$@"
+}
+
+# strict_test TRAITS [ARG...]: the same with warnings as errors.
+strict_test() {
+	LIBO11Y_SWIFT_STRICT=1 traits_test "$@"
 }
 
 run_tests() {
 	strict_test ""
 	strict_test "$both"
+	if [[ "$(uname)" == Linux ]]; then
+		scripts/swift-curl-host_test.sh
+	fi
 }
 
 # pin DIR PATTERN: rewrite the manifest in DIR to the lowest version of every
@@ -105,9 +114,9 @@ sanitize() {
 	echo 'leak:libXCTest' >.build/lsan-suppressions
 	export LSAN_OPTIONS="suppressions=$PWD/.build/lsan-suppressions:print_suppressions=0"
 	for kind in thread address; do
-		swift test -j "$jobs" --traits "$both" --sanitize="$kind" --scratch-path ".build/$kind"
+		traits_test "$both" --sanitize="$kind" --scratch-path ".build/$kind"
 	done
-	swift test -j "$jobs" --traits "$both" --scratch-path .build/actors \
+	traits_test "$both" --scratch-path .build/actors \
 		-Xswiftc -enable-actor-data-race-checks
 }
 

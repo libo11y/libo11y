@@ -14,6 +14,9 @@ typedef enum {
   LIBO11Y_CURL_NO_TLS = 4,
 } libo11y_curl_state_t;
 
-libo11y_curl_state_t libo11y_curl_state(void);
+/// Starts libcurl on the first call and says whether it can be used. Setup makes that call, never a
+/// constructor: a host that links libo11y may start libcurl itself, with its own allocator, and
+/// must not find it started already.
+libo11y_curl_state_t libo11y_curl_start(void);
 
 #endif

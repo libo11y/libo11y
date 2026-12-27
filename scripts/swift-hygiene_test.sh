@@ -21,7 +21,7 @@ expect() {
 }
 
 for call in print debugPrint dump NSLog puts fputs putchar perror fatalError precondition preconditionFailure \
-	assertionFailure abort exit _exit; do
+	assert assertionFailure abort exit _exit; do
 	expect "qualified $call" 1 "a.swift:1: $call in library code" "Swift.$call(1)"
 	expect "$call" 1 "a.swift:2: $call in library code" $'func f() {\n  '"$call"'("x")'$'\n}'
 done
@@ -30,7 +30,7 @@ expect "as!" 1 "a.swift:1: as! in library code" 'let a = b as! C'
 expect "after a string" 1 "a.swift:1: print in library code" 'let a = "x"; print(a)'
 expect "line after a multiline string" 1 "a.swift:4: exit in library code" $'let a = """\n  exit(1)\n  """\nexit(1)'
 expect "other module" 1 "a.swift:1: exit in library code" 'Glibc.exit(1)'
-expect "standard output" 1 "a.swift:1: FileHandle.standardOutput in library code" 'FileHandle.standardOutput.write(d)'
+expect "standard output" 1 "a.swift:1: .standardOutput in library code" 'FileHandle.standardOutput.write(d)'
 expect "interpolation" 1 "a.swift:1: try! in library code" 'let a = "x \(try! f())"'
 expect "call in an interpolation" 1 "a.swift:1: fatalError in library code" 'let a = "x \(g(fatalError("no")))"'
 expect "raw interpolation" 1 "a.swift:1: exit in library code" 'let a = #"x \#(exit(1))"#'
@@ -38,9 +38,17 @@ expect "interpolation in a multiline string" 1 "a.swift:2: abort in library code
 expect "string in an interpolation" 0 "no findings" 'let a = "a \(f("print(1)")) b"'
 expect "code after an interpolation" 1 "a.swift:1: print in library code" 'let a = "a \(f("b")) c"; print(a)'
 expect "nested comment" 0 "no findings" '/* a /* b */ print(1) */ let a = 1'
-for call in printf fprintf puts abort exit assert raise; do
+for call in printf fprintf vfprintf dprintf puts putc abort exit assert raise __builtin_trap; do
 	expect "C $call" 1 "a.c:1: $call in library code" "void f(void) { $call(1); }" a.c
 done
+expect "split call" 1 "a.swift:1: fatalError in library code" $'let a = f() ?? fatalError\n  ("x")'
+expect "passed as an argument" 1 "a.swift:1: print in library code" 'items.forEach(print)'
+expect "passed with its module" 1 "a.swift:1: fatalError in library code" 'x.map(Swift.fatalError)'
+expect "standard error by its short name" 1 "a.swift:1: .standardError in library code" 'let h: FileHandle = .standardError'
+expect "submodule" 1 "a.swift:1: exit in library code" 'Darwin.C.exit(1)'
+expect "C split call" 1 "a.c:2: abort in library code" $'void f(void) {\n  abort\n    ();\n}' a.c
+expect "C stream" 1 "a.c:1: stdout in library code" 'void f(void) { fwrite(b, 1, 1, stdout); }' a.c
+expect "C quote character" 1 "a.c:1: puts in library code" $'void f(int c) { if (c == \'"\') puts("x"); }' a.c
 expect "C header" 1 "a.h:1: abort in library code" 'static void f(void) { abort(); }' a.h
 expect "C comment and string" 0 "no findings" '/* exit(1) */ const char *a = "abort()"; // puts(a)' a.c
 expect "C other names" 0 "no findings" 'void f(void) { snprintf(b, 1, "x"); s->exit(1); }' a.c

@@ -10,12 +10,15 @@
 # interpolation is read like any other code. Findings, one line each on
 # stderr as FILE:LINE: WHAT in library code:
 #   Swift  print, debugPrint, dump, NSLog, puts, fputs, putchar, perror,
-#          FileHandle.standardOutput and .standardError, fatalError,
-#          precondition, preconditionFailure, assertionFailure, abort, exit,
-#          _exit, try!, as!. A call qualified by its module, such as
-#          Swift.print, counts. A method of another value does not.
-#   C      printf, fprintf, vprintf, puts, fputs, putchar, perror, assert,
-#          abort, exit, _exit, raise
+#          .standardOutput, .standardError, fatalError, precondition,
+#          preconditionFailure, assert, assertionFailure, abort, exit,
+#          _exit, try!, as!. A name counts when it is called, also through
+#          its module, such as Swift.print or Darwin.C.exit, and when it is
+#          passed as an argument. A method of another value does not.
+#   C      printf, fprintf, vprintf, vfprintf, dprintf, puts, fputs, putchar,
+#          putc, perror, stdout, stderr, assert, abort, exit, _exit, raise,
+#          __builtin_trap, __builtin_abort
+# A call may be split over several lines.
 # `swift format lint` rejects forced unwraps, because telling `x!` from the
 # `!` operator needs a parser. Exits 0 with a summary line when there are no
 # findings, 1 when there are, and 2 when DIR is not a directory or holds no
@@ -39,9 +42,10 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 		exit 2;
 	}
 	my $swift = join "|", qw(print debugPrint dump NSLog puts fputs putchar perror fatalError precondition
-		preconditionFailure assertionFailure abort exit _exit);
-	my $c = join "|", qw(printf fprintf vprintf puts fputs putchar perror assert abort exit _exit raise);
-	my $module = "(?:Swift|Foundation|Darwin|Glibc|Musl|Dispatch)";
+		preconditionFailure assert assertionFailure abort exit _exit);
+	my $c = join "|", qw(printf fprintf vprintf vfprintf dprintf puts fputs putchar putc perror assert
+		abort exit _exit raise __builtin_trap __builtin_abort);
+	my $module = "(?:Swift|Foundation|Darwin|Glibc|Musl|Dispatch)(?:\\s*\\.\\s*[A-Za-z_]\\w*)*";
 
 	# Copies Swift code to the result with comments and string text blanked and newlines kept.
 	# $until is the closing parenthesis of an interpolation, or undef at the top level.
@@ -97,24 +101,24 @@ find "$root" \( -name '*.swift' -o -name '*.c' -o -name '*.h' \) -not -path '*/G
 			pos($text) = 0;
 			$text = code(\$text, undef);
 		} else {
-			$text =~ s{(/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*")}{$1 =~ s/[^\n]/ /gr}gse;
+			$text =~ s{(/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27)}{$1 =~ s/[^\n]/ /gr}gse;
 		}
-		my $n = 0;
-		for my $line (split /\n/, $text, -1) {
-			$n++;
-			my @what;
-			if ($is_swift) {
-				while ($line =~ /(?:(?<![\w.`])|(?<![\w.`])$module\s*\.\s*)($swift)\s*\(/g) {
-					push @what, $1 unless substr($line, 0, $-[0]) =~ /\bfunc\s+$/;
-				}
-				push @what, $1 while $line =~ /\b(try!|as!|FileHandle\s*\.\s*standard(?:Output|Error))/g;
-			} else {
-				push @what, $1 while $line =~ /(?<![\w.>])($c)\s*\(/g;
+		my @what;
+		if ($is_swift) {
+			while ($text =~ /(?:(?<![\w.`])|(?<![\w.`])$module\s*\.\s*)($swift)\s*\(/g) {
+				push @what, [$-[1], $1] unless substr($text, 0, $-[0]) =~ /\bfunc\s+$/;
 			}
-			for my $what (@what) {
-				print STDERR "$file:$n: $what in library code\n";
-				$found++;
-			}
+			push @what, [$-[1], $1] while $text =~ /[(,:]\s*(?:$module\s*\.\s*)?($swift)\s*(?=[,)])/g;
+			push @what, [$-[1], $1] while $text =~ /\b(try!|as!)/g;
+			push @what, [$-[1], $1] while $text =~ /(\.\s*standard(?:Output|Error))\b/g;
+		} else {
+			push @what, [$-[1], $1] while $text =~ /(?<![\w.>])($c)\s*\(/g;
+			push @what, [$-[1], $1] while $text =~ /\b(stdout|stderr)\b/g;
+		}
+		for my $what (sort { $a->[0] <=> $b->[0] } @what) {
+			my $line = 1 + (substr($text, 0, $what->[0]) =~ tr/\n//);
+			print STDERR "$file:$line: $what->[1] in library code\n";
+			$found++;
 		}
 	}
 	exit 1 if $found;

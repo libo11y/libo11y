@@ -2,19 +2,23 @@
 
 #if defined(__linux__)
 
+#include <features.h>
+#if !defined(__GLIBC__)
+#error "libo11y does not support musl, which the fully static Linux SDK uses. Link the Swift runtime with --static-swift-stdlib instead."
+#endif
 #if defined(__has_include)
 #if !__has_include(<curl/curl.h>)
 #error "libo11y needs the libcurl headers: install libcurl4-openssl-dev (Debian, Ubuntu) or libcurl-devel (Fedora, Amazon Linux)"
 #endif
 #endif
 #include <curl/curl.h>
+#include <pthread.h>
 
+static pthread_once_t once = PTHREAD_ONCE_INIT;
 static libo11y_curl_state_t state = LIBO11Y_CURL_FAILED;
 
-// Runs when the binary is loaded, before the host starts a thread, because older versions of
-// curl_global_init are not thread-safe. Nothing calls curl_global_cleanup: the host or
-// FoundationNetworking may use the same libcurl.
-__attribute__((constructor)) static void libo11y_curl_start(void) {
+// Nothing calls curl_global_cleanup, because the host or FoundationNetworking may use the same libcurl.
+static void start(void) {
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
     return;
   }
@@ -28,10 +32,13 @@ __attribute__((constructor)) static void libo11y_curl_start(void) {
   }
 }
 
-libo11y_curl_state_t libo11y_curl_state(void) { return state; }
+libo11y_curl_state_t libo11y_curl_start(void) {
+  pthread_once(&once, start);
+  return state;
+}
 
 #else
 
-libo11y_curl_state_t libo11y_curl_state(void) { return LIBO11Y_CURL_UNUSED; }
+libo11y_curl_state_t libo11y_curl_start(void) { return LIBO11Y_CURL_UNUSED; }
 
 #endif
