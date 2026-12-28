@@ -145,8 +145,8 @@ final class Gathering: Sendable {
     var waiting: Set<Int>
     var completion: (@Sendable (Telemetry.ExportReport) -> Void)?
     var endTimer: (@Sendable () -> Void)?
-    /// Whether time ran out.
-    var isOver = false
+    /// The report that the caller got. Nothing changes it.
+    var final: Telemetry.ExportReport?
   }
 
   private let signals: [Signal]
@@ -163,14 +163,17 @@ final class Gathering: Sendable {
 
   func finish(_ number: Int) { complete { $0.waiting.remove(number) } }
 
-  /// What is known now.
-  var partialReport: Telemetry.ExportReport { report(unfinished: state.withLock { $0.waiting }) }
+  /// The report, or what is known until there is one.
+  var partialReport: Telemetry.ExportReport {
+    let (final, waiting) = state.withLock { ($0.final, $0.waiting) }
+    return final ?? report(unfinished: waiting)
+  }
 
   private func report(unfinished: Set<Int>) -> Telemetry.ExportReport {
     var report = Telemetry.ExportReport()
     for (index, signal) in signals.enumerated() {
       var failures = windows[index].failures
-      if unfinished.contains(index) { failures.add(Telemetry.ExportError.timedOut(reason: "")) }
+      if unfinished.contains(index) { failures.addTimeout() }
       report[signal] += failures.summary
     }
     return report
@@ -181,7 +184,7 @@ final class Gathering: Sendable {
     complete { _ in }
     if state.withLock({ $0.completion == nil }) { return }
     let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { [self] in
-      complete { $0.isOver = true }
+      complete(isOver: true) { _ in }
     }
     let isWaiting = state.withLock { state in
       state.endTimer = endTimer
@@ -190,14 +193,17 @@ final class Gathering: Sendable {
     if !isWaiting { endTimer() }
   }
 
-  private func complete(_ change: (inout State) -> Void) {
+  private func complete(isOver: Bool = false, _ change: (inout State) -> Void) {
     let finished: (() -> Void)? = state.withLock { state in
+      if state.final != nil { return nil }
       change(&state)
-      guard state.waiting.isEmpty || state.isOver, let completion = state.completion.take() else { return nil }
-      return { [self, unfinished = state.waiting, endTimer = state.endTimer] in
+      guard state.waiting.isEmpty || isOver, let completion = state.completion.take() else { return nil }
+      for window in windows { window.close() }
+      let final = report(unfinished: state.waiting)
+      state.final = final
+      return { [endTimer = state.endTimer] in
         endTimer?()
-        for window in windows { window.close() }
-        completion(report(unfinished: unfinished))
+        completion(final)
       }
     }
     finished?()
@@ -238,6 +244,8 @@ enum Lifecycle {
 extension Telemetry {
   /// Calls `completion` once, by `deadline`.
   func shutdown(by deadline: DispatchTime, completion: @escaping @Sendable (ExportReport) -> Void) {
+    // The error handler can call this. It cannot wait for itself.
+    let isInHandler = exportErrors?.isCallingHandler == true
     /// What ends the timer, and whether the caller has gone on and needs none.
     let timer = Lock((end: (@Sendable () -> Void)?.none, isDone: false))
     let once = callingOnce { (report: ExportReport) in
@@ -264,7 +272,7 @@ extension Telemetry {
     }
     switch step {
     case .done(let report): return once(report)
-    case .start: endExports(by: deadline, once)
+    case .start: endExports(by: deadline, waitsForHandler: !isInHandler, once)
     case .wait: break
     }
     // The timer comes last, so it finds what the exports have said, also when there is no time at all.
@@ -280,7 +288,9 @@ extension Telemetry {
     if isDone { end() }
   }
 
-  private func endExports(by deadline: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void) {
+  private func endExports(
+    by deadline: DispatchTime, waitsForHandler: Bool, _ completion: @escaping @Sendable (ExportReport) -> Void
+  ) {
     // A log sink may block, so what follows the exports has a queue of its own.
     let queue = DispatchQueue(label: "ing.o11y.libo11y.shutdown", qos: .userInitiated)
     // Each step ends a little before the one that waits for it, and what comes after the exports needs time too.
@@ -289,7 +299,7 @@ extension Telemetry {
       until: deadline.reserved(0.5),
       { report in
         queue.async {
-          self.finishShutdown(report, by: deadline)
+          self.finishShutdown(report, by: deadline, waitsForHandler: waitsForHandler)
           completion(report)
         }
       }
@@ -298,7 +308,7 @@ extension Telemetry {
   }
 
   /// Does what comes after the last export, and returns by `deadline` unless a log sink blocks.
-  private func finishShutdown(_ report: ExportReport, by deadline: DispatchTime) {
+  private func finishShutdown(_ report: ExportReport, by deadline: DispatchTime, waitsForHandler: Bool) {
     let others = lifecycle.withLock { state -> [@Sendable (ExportReport) -> Void] in
       defer { state = .stopped(report) }
       if case .stopping(let waiting) = state { return waiting }
@@ -311,7 +321,10 @@ extension Telemetry {
     for transport in transports {
       ending.enter()
       transport.stop(by: deadline) { [self] hasEnded in
-        if !hasEnded { self.report(ExportError.timedOut(reason: "the export thread is still running")) }
+        if !hasEnded {
+          let report = exportErrors?.report ?? self.report
+          report(ExportError.timedOut(reason: "the export thread is still running"))
+        }
         ending.leave()
       }
     }
@@ -328,6 +341,6 @@ extension Telemetry {
     if logs.sinks.contains(where: { $0 is ConsoleSink }) { ConsoleSink.drain(by: deadline) }
     _ = ending.wait(timeout: deadline)
     // A program often ends after this, and the handler may be what tells of a failure.
-    exportErrors?.drain(by: deadline)
+    if waitsForHandler { exportErrors?.drain(by: deadline) }
   }
 }

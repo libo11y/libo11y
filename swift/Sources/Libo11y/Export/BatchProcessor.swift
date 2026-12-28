@@ -46,7 +46,11 @@ package final class FailureWindow: Sendable {
   package var failures: ExportFailures { state.withLock { $0.failures } }
   var isClosed: Bool { state.withLock { $0.isClosed } }
 
-  package func add(_ error: any Error) { state.withLock { if !$0.isClosed { $0.failures.add(error) } } }
+  package func add(_ error: any Error, export: Int? = nil) {
+    state.withLock { if !$0.isClosed { $0.failures.add(error, export: export) } }
+  }
+
+  func addTimeout() { state.withLock { if !$0.isClosed { $0.failures.addTimeout() } } }
   package func close() { state.withLock { $0.isClosed = true } }
 }
 
@@ -58,25 +62,34 @@ package struct ExportFailures: Sendable {
 
   package init() {}
 
-  package mutating func add(_ error: any Error) {
-    // Several clocks end one export, and the first of them may know the least.
-    if case .timedOut(let reason)? = error as? Telemetry.ExportError {
-      if reason.isEmpty, errors.contains(where: Self.isTimeout) { return }
-      if let index = errors.firstIndex(where: { $0 as? Telemetry.ExportError == .timedOut(reason: "") }) {
-        errors[index] = error
+  /// The export whose timeout is the error at this index. Several clocks can end one export.
+  private var timedOutExport: (number: Int, index: Int)?
+
+  /// `export` is the number of the export that failed, when it is known.
+  package mutating func add(_ error: any Error, export: Int? = nil) {
+    if let export, case .timedOut(let reason)? = error as? Telemetry.ExportError {
+      if let known = timedOutExport, known.number == export {
+        // The first clock may know the least.
+        if case .timedOut("")? = errors[known.index] as? Telemetry.ExportError, !reason.isEmpty {
+          errors[known.index] = error
+        }
         return
       }
     }
     let text = String(reflecting: error)
-    if errors.count < 5, !errors.contains(where: { String(reflecting: $0) == text }) {
-      errors.append(error)
-    } else {
+    guard errors.count < 5, !errors.contains(where: { String(reflecting: $0) == text }) else {
       otherCount += 1
+      return
     }
+    errors.append(error)
+    if let export, case .timedOut? = error as? Telemetry.ExportError { timedOutExport = (export, errors.count - 1) }
   }
 
-  private static func isTimeout(_ error: any Error) -> Bool {
-    if case .timedOut? = error as? Telemetry.ExportError { true } else { false }
+  /// Adds that time ran out, unless a timeout says it already.
+  mutating func addTimeout() {
+    if !errors.contains(where: { if case .timedOut? = $0 as? Telemetry.ExportError { true } else { false } }) {
+      add(Telemetry.ExportError.timedOut(reason: ""))
+    }
   }
 
   package var isEmpty: Bool { errors.isEmpty }
@@ -147,6 +160,8 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     var added = 0
     /// While an export is on its way, the index of its first item.
     var exportStart: Int?
+    /// How many items it has.
+    var exportCount = 0
     var dropped = 0
     /// How many of `dropped` the error handler has heard of.
     var reportedDropped = 0
@@ -236,11 +251,13 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 
   package func abandon() {
     let (finished, count) = state.withLock { state in
+      // What has lost its permission is no loss.
+      let finished = state.removeRetired()
       // After a shutdown the report has said it.
-      let count = state.isClosed ? 0 : state.added - state.finishedCount
+      let count = state.isClosed ? 0 : state.queue.count + (state.exportStart == nil ? 0 : state.exportCount)
       (state.isClosed, state.isAbandoned) = (true, true)
       state.forgetQueue()
-      return (state.takeFinishedFlushes(), count)
+      return (finished + state.takeFinishedFlushes(), count)
     }
     exporter.abandon()
     if count > 0 { report(Telemetry.ExportError.abandoned(count: count)) }
@@ -270,13 +287,13 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     // An export that is on its way keeps the processor, so without one there is nobody left to tell.
     let endTimer = queue.async(atDeadline: deadline) { [weak self] in
       guard let self else { return }
-      let late: Flush? = state.withLock { state in
+      let late: (flush: Flush, export: Int?)? = state.withLock { state in
         if isLast { state.forgetQueue() }
         guard let index = state.flushes.firstIndex(where: { $0.number == number }) else { return nil }
-        return state.flushes.remove(at: index)
+        return (state.flushes.remove(at: index), state.exportStart)
       }
-      guard let late else { return }
-      window.add(Telemetry.ExportError.timedOut(reason: exporter.problem))
+      guard let (late, export) = late else { return }
+      window.add(Telemetry.ExportError.timedOut(reason: exporter.problem), export: export)
       late.completion()
     }
     let isStillWaiting = state.withLock { state in
@@ -316,6 +333,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       guard state.isReady(limits) else { return ([], finished) }
       let batch = state.queue.prefix(limits.batchSize).map(\.recorded)
       state.exportStart = state.finishedCount
+      state.exportCount = batch.count
       state.queue.removeFirst(batch.count)
       // What stays behind keeps the timer, or counts as having waited as long.
       state.stopTimerIfEmpty()
@@ -326,24 +344,26 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   }
 
   private func finish(_ result: Result<Void, any Error>) {
-    let (finished, step, dropped, isAbandoned) = state.withLock { state in
+    let (finished, step, dropped, isAbandoned, isForgotten) = state.withLock { state in
+      var isForgotten = false
+      let export = state.exportStart
       state.exportStart = nil
       state.windows.removeAll(where: \.isClosed)
-      if case .failure(let error) = result { for window in state.windows { window.add(error) } }
+      if case .failure(let error) = result { for window in state.windows { window.add(error, export: export) } }
       if let end = state.end, end <= .now(), !state.queue.isEmpty {
-        // One error says enough for all that is left.
-        if case .success = result {
-          for window in state.windows { window.add(Telemetry.ExportError.timedOut(reason: "")) }
-        }
+        // One error says enough for all that is left and was never sent.
+        for window in state.windows { window.addTimeout() }
+        isForgotten = true
         state.forgetQueue()
       }
       let dropped = state.dropped - state.reportedDropped
       state.reportedDropped = state.dropped
-      return (state.takeFinishedFlushes(), state.nextStep(limits), dropped, state.isAbandoned)
+      return (state.takeFinishedFlushes(), state.nextStep(limits), dropped, state.isAbandoned, isForgotten)
     }
     if isAbandoned { return finished.forEach { $0() } }
     take(step)
     if case .failure(let error) = result { report(error) }
+    if isForgotten { report(Telemetry.ExportError.timedOut(reason: "")) }
     if dropped > 0 { report(Telemetry.ExportError.queueFull(count: dropped)) }
     for flush in finished { flush() }
   }

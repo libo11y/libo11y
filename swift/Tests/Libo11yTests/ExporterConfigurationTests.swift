@@ -207,7 +207,10 @@ private let lockedKey = """
       try Data((curveKey + certificate).utf8).write(to: URL(fileURLWithPath: curve))
       let one = with(["CLIENT_CERTIFICATE": curve, "CLIENT_KEY": curve, "CERTIFICATE": curve])
       #expect(try configuration(one).clientCertificate == .init(certificate: curve, key: curve))
-      for path in [bad, good, locked] {
+      // OpenSSL takes the first key.
+      let two = directory.appendingPathComponent("two.pem").path
+      try Data((lockedKey + key).utf8).write(to: URL(fileURLWithPath: two))
+      for path in [bad, good, locked, two] {
         #expect(throws: Libo11yError.invalidCertificate(variable: "OTEL_EXPORTER_OTLP_CLIENT_KEY", path: path)) {
           try configuration(both.merging(["CLIENT_KEY": path]) { $1 })
         }
@@ -246,7 +249,7 @@ private let lockedKey = """
   @Test(arguments: [
     ("c.example", ""), ("c.example", ".c.example"), ("xc.example", "c.example"), ("c.example", "c.example:4318"),
     ("11.1.2.3", "10.0.0.0/8"), ("10.1.2.3", "10.1.2.0/33"), ("10.1.2.3", "10.1.2.0/x"), ("[fd00::1]", "10.0.0.0/8"),
-    ("10.128.0.1", "10.0.0.0/9"),
+    ("10.128.0.1", "10.0.0.0/9"), ("[fd00::1]:9", "[fd00::1]x9"),
   ])
   func keeps(_ host: String, _ list: String) throws {
     #expect(try proxy("http://" + host, ["HTTP_PROXY": "p", "NO_PROXY": list]) == "p")

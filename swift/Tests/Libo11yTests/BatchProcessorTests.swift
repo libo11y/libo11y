@@ -472,8 +472,8 @@ func eventually(_ condition: () -> Bool) async throws {
     processor.shutdown(by: .now(), latest: .now() + 600, window) { isDone.withLock { $0 = true } }
     try await exporter.complete(succeeds ? .success(()) : .failure(Failed()))
     try await eventually { isDone.withLock { $0 } }
-    #expect(exporter.batches.count == 1 && window.failures.summary.count == 1, "\(window.failures)")
-    #expect(reported.withLock { $0 } == (succeeds ? 0 : 1))
+    #expect(exporter.batches.count == 1 && window.failures.summary.count == (succeeds ? 1 : 2), "\(window.failures)")
+    try await eventually { reported.withLock { $0 } == (succeeds ? 1 : 2) }
   }
 
   @Test func aProcessorWithoutAHandleSaysWhatIsLost() async throws {
@@ -491,6 +491,18 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches.count == 1 && reported.withLock { $0.count } == 1)
     processor.abandon()
     #expect(reported.withLock { $0.count } == 1, "there is nothing left")
+  }
+
+  /// Nobody tells this processor that the gate of another handle has closed.
+  @Test func whatLostItsGrantIsNotCalledLost() throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let reported = Lock(0)
+    let processor = processor(ManualExporter(), size: 10, batch: 10) { _ in reported.withLock { $0 += 1 } }
+    for item in 1...2 { processor.add(item, try #require(gate.token)) }
+    gate.close()
+    processor.abandon()
+    #expect(reported.withLock { $0 } == 0)
   }
 
   /// The report of the shutdown has said it.
@@ -546,12 +558,14 @@ func eventually(_ condition: () -> Bool) async throws {
     let (plain, known) = (Telemetry.ExportError.timedOut(reason: ""), Telemetry.ExportError.timedOut(reason: "busy"))
     for errors in [[plain, known], [known, plain], [plain, known, plain]] {
       var failures = ExportFailures()
-      for error in errors { failures.add(error) }
+      for error in errors { failures.add(error, export: 7) }
+      failures.addTimeout()
       #expect(failures.errors as? [Telemetry.ExportError] == [known] && failures.otherCount == 0)
     }
+    // Each export that runs out of time counts.
     var failures = ExportFailures()
-    for error in [known, known, .rejected(status: 400, message: ""), plain] { failures.add(error) }
-    #expect(failures.errors.count == 2 && failures.otherCount == 1)
+    for export in 0..<3 { failures.add(plain, export: export) }
+    #expect(failures.errors.count == 1 && failures.otherCount == 2)
   }
 
   @Test func reportsWhatDidNotFitOnce() async throws {

@@ -394,6 +394,23 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     }
   }
 
+  @Test func aShortSecretIsOneToo() {
+    var configuration = ExporterConfiguration(url: "http://c/?pin=987&n=1")
+    configuration.headers = [
+      .init(name: "k", value: "abc xyz def"), .init(name: "empty", value: ""),
+      .init(name: "authorization", value: "Bearer\tsupersecret99"), .init(name: "id", value: "me:SECRETVALUE"),
+    ]
+    for text in [
+      "unknown key SECRETVALUE", "invalid token supersecret99", "/v1?pin=987 ", "987", "key: abc xyz def.", "n=1",
+      "at 1",
+    ] {
+      #expect(configuration.repeatsSecret(text), "\(text)")
+    }
+    for text in ["", "code 19870", "abc xyz", "2 of 10 spans", "bad 1st span"] {
+      #expect(!configuration.repeatsSecret(text), "\(text)")
+    }
+  }
+
   /// Encoding takes time too.
   @Test func sendsNothingAfterItsDeadline() async throws {
     let subject = Subject(ManualTransport(ok), encodingTime: 100_000) { $0.timeout = 50_000_000 }

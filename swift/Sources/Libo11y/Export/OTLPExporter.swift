@@ -267,7 +267,7 @@ extension OTLPExporter {
   /// What an error shows of the text of a collector: the first 256 characters, on one line and without control
   /// characters. A collector can repeat the request, so a text with a part of a secret is not shown.
   private func shown(_ text: String) -> String {
-    if configuration.secrets.contains(where: text.contains) { return "the answer repeats a secret and is not shown" }
+    if configuration.repeatsSecret(text) { return "the answer repeats a secret and is not shown" }
     let visible = text.unicodeScalars.lazy.map { $0.properties.generalCategory == .control ? " " : $0 }
     return trimmed(String(String.UnicodeScalarView(visible.prefix(256))))
   }

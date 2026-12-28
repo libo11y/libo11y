@@ -10,7 +10,15 @@ final class ExportErrorReporter: Sendable {
   private let waiting = Lock(0)
   private let queue = DispatchQueue(label: "ing.o11y.libo11y.errors", qos: .utility)
 
-  init(_ handler: @escaping @Sendable (any Error) -> Void) { self.handler = handler }
+  private static let key = DispatchSpecificKey<ObjectIdentifier>()
+
+  init(_ handler: @escaping @Sendable (any Error) -> Void) {
+    self.handler = handler
+    queue.setSpecific(key: Self.key, value: ObjectIdentifier(self))
+  }
+
+  /// Whether this thread runs the handler now.
+  var isCallingHandler: Bool { DispatchQueue.getSpecific(key: Self.key) == ObjectIdentifier(self) }
 
   func report(_ error: any Error) {
     let hasRoom = waiting.withLock { count in

@@ -17,6 +17,7 @@
 #error "libo11y needs the libcurl headers: install libcurl4-openssl-dev (Debian, Ubuntu) or libcurl-devel (Fedora, Amazon Linux)"
 #endif
 #endif
+#include <ctype.h>
 #include <curl/curl.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -209,12 +210,20 @@ static size_t receive_header(char *bytes, size_t size, size_t count, void *conte
     // A status line begins the headers of another reply, after a 1xx.
     transfer->has_retry_after = false;
   } else if (length >= sizeof name - 1 && strncasecmp(bytes, name, sizeof name - 1) == 0) {
-    size_t kept = length - (sizeof name - 1);
-    if (kept < sizeof transfer->retry_after) {
-      memcpy(transfer->retry_after, bytes + sizeof name - 1, kept);
-      transfer->retry_after[kept] = '\0';
-      transfer->has_retry_after = true;
+    const char *value = bytes + sizeof name - 1;
+    size_t left = length - (sizeof name - 1);
+    while (left > 0 && isspace((unsigned char)value[0])) {
+      value++;
+      left--;
     }
+    while (left > 0 && isspace((unsigned char)value[left - 1])) {
+      left--;
+    }
+    // What does not fit is a number that is far too long, whose beginning is as good, or no time at all.
+    size_t kept = left < sizeof transfer->retry_after ? left : sizeof transfer->retry_after - 1;
+    memcpy(transfer->retry_after, value, kept);
+    transfer->retry_after[kept] = '\0';
+    transfer->has_retry_after = true;
   } else if (length <= 2) {
     long status = 0;
     curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &status);

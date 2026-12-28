@@ -142,6 +142,18 @@ let canExport = TransportProblem.start() == nil
     }
   }
 
+  @Test func readsAPaddedRetryAfter() async throws {
+    let server = try TestServer { index, _ in
+      let value = index == 0 ? String(repeating: " ", count: 300) + "120 \t" : String(repeating: "9", count: 300)
+      return [.send(TestServer.reply(503, headers: "Retry-After:\(value)\r\n"))]
+    }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    #expect(await transport.outcome(request(server.url)).reply?.retryAfter == "120")
+    let long = await transport.outcome(request(server.url)).reply?.retryAfter
+    #expect(long.flatMap { retryAfter($0, now: Date()) } ?? 0 > 1e100)
+  }
+
   @Test func aProvisionalStatusDecidesNothing() async throws {
     let early = Array("HTTP/1.1 100 Continue\r\nRetry-After: 5\r\n\r\n".utf8)
     let server = try TestServer { index, _ in

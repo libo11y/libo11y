@@ -36,15 +36,31 @@ struct ExporterConfiguration: Sendable, Equatable {
 
   init(url: String) { self.url = url }
 
-  /// How the secrets in the headers and in the query of the URL begin. One that is shorter than four characters is
-  /// none.
-  var secrets: [String] {
+  /// Whether `text` repeats a header value or a query value, whole, or the beginning of a word in one. Both are
+  /// often secrets.
+  func repeatsSecret(_ text: String) -> Bool {
     let query = url.split(separator: "?", maxSplits: 1).dropFirst().joined()
-    let values = query.split(separator: "&").map { String($0.split(separator: "=", maxSplits: 1).last ?? "") }
+    let raw = query.split(separator: "&").map { String($0.split(separator: "=", maxSplits: 1).last ?? "") }
+    let values = headers.map(\.value) + raw + raw.compactMap(\.removingPercentEncoding)
     // Such as `Bearer` and what follows it.
-    let words = (headers.map(\.value) + values + values.compactMap(\.removingPercentEncoding))
-      .flatMap { $0.split(separator: " ") }
-    return words.filter { $0.count >= 4 && !["bearer", "basic"].contains($0.lowercased()) }.map { String($0.prefix(8)) }
+    let words = values.flatMap { $0.split(whereSeparator: { " \t:=;,".contains($0) }) }
+      .filter { $0.count >= 4 && !["bearer", "basic"].contains($0.lowercased()) }
+    return words.contains { text.contains($0.prefix(8)) } || values.contains { Self.contains(text, $0) }
+  }
+
+  /// A short value, such as `1`, counts only where it stands alone.
+  private static func contains(_ text: String, _ value: String) -> Bool {
+    if value.isEmpty { return false }
+    if value.count >= 4 { return text.contains(value) }
+    var rest = text[...]
+    while let range = rest.range(of: value) {
+      let (before, after) = (text[..<range.lowerBound].last, text[range.upperBound...].first)
+      if before?.isLetter != true, before?.isNumber != true, after?.isLetter != true, after?.isNumber != true {
+        return true
+      }
+      rest = rest[rest.index(after: range.lowerBound)...]
+    }
+    return false
   }
 
   init(_ signal: Signal, _ variables: [String: String], report: (String) -> Void) throws(Libo11yError) {
@@ -87,11 +103,10 @@ struct ExporterConfiguration: Sendable, Equatable {
         throw .unsupportedClientCertificate(variable: certificate.variable)
       #else
         _ = try Self.certificates(certificate.variable, certificate.value)
-        // OpenSSL would ask for the password of a key on the terminal.
-        let keys = try Self.blocks(key.variable, key.value) { $0.label.hasSuffix("PRIVATE KEY") && !$0.isEncrypted }
-        guard keys.allSatisfy({ $0.isReadable(libo11y_is_private_key) }) else {
-          throw .invalidCertificate(variable: key.variable, path: key.value)
-        }
+        // OpenSSL takes the first key of the file, and would ask for its password on the terminal.
+        guard let first = PEMBlock.read(key.value)?.first(where: { $0.label.hasSuffix("PRIVATE KEY") }),
+          !first.isEncrypted, first.isSequence, first.isReadable(libo11y_is_private_key)
+        else { throw .invalidCertificate(variable: key.variable, path: key.value) }
         clientCertificate = .init(certificate: certificate.value, key: key.value)
       #endif
     }
@@ -237,7 +252,7 @@ private struct Endpoint {
       guard name.utf8.allSatisfy({ isAlphanumeric($0) || "-._~!$&'()*+,;=".utf8.contains($0) }) else { return nil }
       rest = text[name.endIndex...]
     }
-    guard !name.isEmpty else { return nil }
+    guard !name.isEmpty, rest.first ?? ":" == ":" else { return nil }
     rest = rest.dropFirst()
     if rest.isEmpty { return (name.lowercased(), nil) }
     guard let port = UInt16(rest), port > 0 else { return nil }
@@ -273,7 +288,7 @@ private struct Endpoint {
         guard port == self.port else { continue }
         entry = name
       }
-      if entry.hasPrefix("[") { entry = String(entry.dropFirst().prefix { $0 != "]" }) }
+      if entry.hasPrefix("["), entry.hasSuffix("]") { entry = String(entry.dropFirst().dropLast()) }
       if let other = IPAddress(entry) {
         if other == address { return true }
         continue

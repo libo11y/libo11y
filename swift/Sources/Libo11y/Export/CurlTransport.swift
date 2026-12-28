@@ -289,7 +289,8 @@
           HTTPReply(
             status: result.status, retryAfter: result.retry_after.map { trimmed(String(cString: $0)) },
             body: Array(body), isCut: result.is_cut))
-      case LIBO11Y_CURL_TIMED_OUT: self = .timedOut(problem)
+      // The text of libcurl has the milliseconds in it, so no two would be the same.
+      case LIBO11Y_CURL_TIMED_OUT: self = .timedOut("no answer")
       case LIBO11Y_CURL_REFUSED: self = .cancelled
       default: self = .failed(problem)
       }

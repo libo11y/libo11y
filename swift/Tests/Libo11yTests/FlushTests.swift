@@ -313,6 +313,89 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     try await eventually { returned.withLock { $0 } == count }
   }
 
+  /// A shutdown without time cannot send anything, and says so every time.
+  @Test func aShutdownWithoutTimeSaysWhatIsLost() async throws {
+    let server = try TestServer { _, _ in [.hang] }
+    defer { server.stop() }
+    for _ in 0..<100 {
+      let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"])
+      telemetry.startSpan("a").end()
+      #expect(await telemetry.shutdown(timeout: .zero).traces.count == 1)
+    }
+  }
+
+  /// The report is final, also when a processor answers after it.
+  @Test func aLateProcessorChangesNoReport() async throws {
+    final class Late: TelemetryProcessor {
+      let isQuick = true
+      let completion = Lock<(@Sendable () -> Void)?>(nil)
+      func add(_ item: SpanData, _ token: RecordingToken) {}
+      func discard() {}
+      func flush(by: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void) {}
+      func shutdown(
+        by: DispatchTime, latest: DispatchTime, _: FailureWindow, completion: @escaping @Sendable () -> Void
+      ) { self.completion.withLock { $0 = completion } }
+    }
+    let (late, leave) = (Late(), DispatchSemaphore(value: 0))
+    var parts = Telemetry.Parts(policy: .standard)
+    parts.spanProcessors = [late]
+    parts.logs.sinks = [
+      Sink { _ in
+        late.completion.withLock { $0.take() }?()
+        leave.wait()
+      }
+    ]
+    let telemetry = Telemetry(parts)
+    // The sink holds this caller until its timeout, so it gets what the timer finds.
+    #expect(await telemetry.shutdown(timeout: .seconds(1)).traces.count == 1)
+    leave.signal()
+    #expect(await telemetry.shutdown(timeout: .seconds(60)).traces.count == 1)
+  }
+
+  /// A window that stays open would stay in the processor for ever.
+  @Test func everyWindowCloses() async throws {
+    final class Watching: TelemetryProcessor {
+      let isQuick = true
+      let windows = Lock<[FailureWindow]>([])
+      let answers: Bool
+      init(answers: Bool) { self.answers = answers }
+      func add(_ item: SpanData, _ token: RecordingToken) {}
+      func discard() {}
+      func flush(by: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void) {
+        windows.withLock { $0.append(window) }
+        if answers { completion() }
+      }
+      func shutdown(
+        by: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+      ) { flush(by: by, window, completion: completion) }
+    }
+    for answers in [true, false] {
+      let processor = Watching(answers: answers)
+      var parts = Telemetry.Parts(policy: .standard)
+      parts.spanProcessors = [processor]
+      let telemetry = Telemetry(parts)
+      #expect(await telemetry.forceFlush(timeout: .milliseconds(100)).isComplete == answers)
+      #expect(await telemetry.shutdown(timeout: .milliseconds(100)).isComplete == answers)
+      #expect(processor.windows.withLock { $0.map(\.isClosed) } == [true, true])
+    }
+  }
+
+  /// The handler cannot wait for itself.
+  @Test func anErrorHandlerCanShutDown() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    defer { server.stop() }
+    let (handle, report) = (Lock<Telemetry?>(nil), Lock<Telemetry.ExportReport?>(nil))
+    let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"]) { _ in
+      guard let telemetry = handle.withLock({ $0.take() }) else { return }
+      let found = telemetry.shutdownAndWait(timeout: .seconds(600))
+      report.withLock { $0 = found }
+    }
+    handle.withLock { $0 = telemetry }
+    telemetry.startSpan("a").end()
+    #expect(await telemetry.forceFlush(timeout: .seconds(60)).traces.count == 1)
+    try await eventually { report.withLock { $0?.isComplete } == true }
+  }
+
   /// A processor that never answers hides nothing of what another one says.
   @Test(arguments: [false, true]) func aStuckProcessorHoldsNobody(_ isLast: Bool) async throws {
     final class Stuck: TelemetryProcessor {
