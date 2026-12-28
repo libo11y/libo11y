@@ -82,7 +82,10 @@ extension Telemetry {
   @discardableResult
   public func shutdownAndWait(timeout: Duration = .seconds(5)) -> ExportReport {
     let deadline = DispatchTime(after: timeout)
-    return wait(until: deadline) { shutdown(by: deadline, completion: $0) }
+    let report = wait(until: deadline) { shutdown(by: deadline, completion: $0) }
+    // On a very busy system this goes on before the report has come.
+    Libo11y.release(self)
+    return report
   }
 
   /// The signals that have a processor.
