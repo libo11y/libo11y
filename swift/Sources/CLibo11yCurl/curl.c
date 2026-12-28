@@ -219,11 +219,21 @@ static size_t receive_header(char *bytes, size_t size, size_t count, void *conte
     while (left > 0 && isspace((unsigned char)value[left - 1])) {
       left--;
     }
-    // What does not fit is a number that is far too long, whose beginning is as good, or no time at all.
-    size_t kept = left < sizeof transfer->retry_after ? left : sizeof transfer->retry_after - 1;
+    size_t digits = 0;
+    while (digits < left && isdigit((unsigned char)value[digits])) {
+      digits++;
+    }
+    bool is_number = digits == left;
+    while (is_number && left > 1 && value[0] == '0') {
+      value++;
+      left--;
+    }
+    // Of a number that does not fit, the beginning is as good: it is longer than any wait. No date is as long.
+    size_t room = sizeof transfer->retry_after - 1;
+    size_t kept = left < room ? left : room;
     memcpy(transfer->retry_after, value, kept);
     transfer->retry_after[kept] = '\0';
-    transfer->has_retry_after = true;
+    transfer->has_retry_after = is_number || left <= room;
   } else if (length <= 2) {
     long status = 0;
     curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &status);

@@ -157,8 +157,10 @@ final class OTLPExporter<Item: Sendable>: TelemetryExporter, @unchecked Sendable
     guard DispatchTime.now() < deadline else { return finish(.failure(timedOut)) }
     step += 1
     let tokens = export.batch.map(\.token).filter(\.canRetire)
-    var mayGoOn: (@Sendable () -> Bool)?
-    if !tokens.isEmpty { mayGoOn = { !tokens.contains { $0.isRetired } } }
+    // A busy transport can come to the request late, when a shutdown has begun and ended.
+    let mayGoOn = { @Sendable [shutdownDeadline] in
+      !tokens.contains { $0.isRetired } && shutdownDeadline.withLock { $0.map { .now() < $0 } ?? true }
+    }
     let request = HTTPRequest(
       url: configuration.url, headers: headers(body), body: body.bytes,
       certificateAuthority: configuration.certificateAuthority, clientCertificate: configuration.clientCertificate,
@@ -257,7 +259,12 @@ private func message(in reply: HTTPReply) -> String {
   var message = ""
   do {
     while let (field, value) = try reader.next() {
-      if field == 2, case .bytes(let text) = value { message = String(decoding: text, as: UTF8.self) }
+      switch (field, value) {
+      case (1, .varint), (3, .bytes): break
+      case (2, .bytes(let text)): message = String(decoding: text, as: UTF8.self)
+      // Many short texts have the form of some message, but no text begins with a field of a status.
+      default: throw ProtobufReader.Malformed()
+      }
     }
     return message
   } catch { return String(decoding: reply.body, as: UTF8.self) }

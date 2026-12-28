@@ -133,7 +133,6 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1, 2], token)
     #expect(try await subject.result() == nil)
     let request = try #require(subject.transport.sent.first?.request)
-    #expect(request.mayGoOn == nil, "a server's permission never ends")
     #expect(subject.bodies == [[1, 2]] && request.url == "http://c/v1/traces" && request.isAllowed)
     #expect(request.certificateAuthority == "ca" && request.proxy == "p")
     #expect(
@@ -245,6 +244,15 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     #expect(try await subject.result() == .rejected(status: 400, message: want))
     subject.export([1], token)
     #expect(try await subject.result() == .rejected(status: 400, message: "<h1> [2J</h1>"))
+    // Each of these has the form of a message with fields that a status does not have.
+    for text in ["error", "Error", "503", "quota hit"] {
+      let subject = Subject(ManualTransport(reply(400, text)))
+      subject.export([1], token)
+      #expect(try await subject.result() == .rejected(status: 400, message: text))
+    }
+    let detailed = Subject(ManualTransport(.reply(.init(status: 400, body: status.bytes + [0x1A, 1, 65]))))
+    detailed.export([1], token)
+    #expect(try await detailed.result() == .rejected(status: 400, message: want))
   }
 
   // MARK: The recording gate
@@ -360,6 +368,21 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     #expect(subject.bodies.isEmpty)
   }
 
+  /// A transport that was busy can come to a request only after the shutdown.
+  @Test(arguments: [false, true]) func theTransportSeesTheEndOfAShutdown(_ isAbandoned: Bool) async throws {
+    let subject = Subject(ManualTransport())
+    subject.export([1], token)
+    try await eventually { subject.bodies.count == 1 }
+    let request = try #require(subject.transport.sent.first?.request)
+    subject.exporter.queue.sync {
+      if isAbandoned { subject.exporter.abandon() } else { subject.exporter.end(by: .now() + 0.2) }
+      #expect(isAbandoned || request.isAllowed)
+      usleep(300_000)
+      #expect(!request.isAllowed)
+    }
+    #expect(try await subject.result() == .timedOut(reason: ""))
+  }
+
   /// Nothing is left to be sent again.
   @Test func aBusyCollectorDoesNotKeepAnEmptyBatch() async throws {
     let (gate, mine) = try openGate()
@@ -395,14 +418,16 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   }
 
   @Test func aShortSecretIsOneToo() {
-    var configuration = ExporterConfiguration(url: "http://c/?pin=987&n=1")
+    var configuration = ExporterConfiguration(url: "http://c/?pin=987&n=1&k=Bearer+plusvalue")
     configuration.headers = [
       .init(name: "k", value: "abc xyz def"), .init(name: "empty", value: ""),
       .init(name: "authorization", value: "Bearer\tsupersecret99"), .init(name: "id", value: "me:SECRETVALUE"),
+      .init(name: "quoted", value: "ApiKey key=\"QUOTEDVALUE\""), .init(name: "path", value: "me/PATHVALUE"),
+      .init(name: "base64", value: "ab/c+efghijk"),
     ]
     for text in [
       "unknown key SECRETVALUE", "invalid token supersecret99", "/v1?pin=987 ", "987", "key: abc xyz def.", "n=1",
-      "at 1",
+      "at 1", "bad QUOTEDVALUE", "bad PATHVALUE", "bad plusvalue", "key ab/c+efg...",
     ] {
       #expect(configuration.repeatsSecret(text), "\(text)")
     }

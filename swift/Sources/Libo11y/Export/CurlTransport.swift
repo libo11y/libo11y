@@ -227,6 +227,8 @@
           for transfer in active { cancel(transfer) }
           break
         }
+        // That can have taken a while. After a stop nothing goes out, and the next turn ends what has begun.
+        if state.withLock({ $0.isStopping }) { continue }
         libo11y_curl_perform(curl)
         var result = libo11y_curl_result_t()
         while let context = libo11y_curl_next_ended(curl, &result) {

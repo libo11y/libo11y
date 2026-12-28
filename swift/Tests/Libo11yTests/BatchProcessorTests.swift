@@ -458,7 +458,7 @@ func eventually(_ condition: () -> Bool) async throws {
     try await exporter.complete(.failure(Failed()))
     try await Task.sleep(nanoseconds: 100_000_000)
     processor.queue.sync {}
-    #expect(exporter.batches == [[1, 2]] && reported.withLock { $0 } == 1)
+    #expect(exporter.batches == [[1, 2]] && reported.withLock { $0 } == 2, "the export, and what was never sent")
   }
 
   /// The export that is on its way ends at the deadline, and nothing comes after it.
@@ -475,6 +475,33 @@ func eventually(_ condition: () -> Bool) async throws {
     try await eventually { isDone.withLock { $0 } }
     #expect(exporter.batches.count == 1 && window.failures.summary.count == (succeeds ? 1 : 2), "\(window.failures)")
     try await eventually { reported.withLock { $0 } == (succeeds ? 1 : 2) }
+  }
+
+  /// The export that is on its way can end while a shutdown begins.
+  @Test func aShutdownThatMeetsTheEndOfAnExportMissesNothing() async throws {
+    final class QuickExporter: TelemetryExporter {
+      let sent = Lock(0)
+      func export(_ batch: [Recorded<Int>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
+        sent.withLock { $0 += 1 }
+        DispatchQueue.global().async { completion(.success(())) }
+      }
+      func discard() {}
+      func stop(by deadline: DispatchTime, latest: DispatchTime) {}
+      func abandon() {}
+      let problem = ""
+    }
+    let token = try #require(token)
+    for round in 0..<2_000 {
+      let (exporter, window, isDone) = (QuickExporter(), FailureWindow(), Lock(false))
+      var limits = BatchProcessor<Int>.Limits()
+      (limits.batchSize, limits.delay) = (1, .seconds(600))
+      let processor = BatchProcessor(exporter, limits) { _ in }
+      for item in 0..<8 { processor.add(item, token) }
+      for _ in 0..<round % 50 { _ = DispatchTime.now() }
+      processor.shutdown(by: .now(), latest: .now() + 600, window) { isDone.withLock { $0 = true } }
+      try await eventually { isDone.withLock { $0 } }
+      try #require(exporter.sent.withLock { $0 } == 8 || !window.failures.isEmpty, "round \(round)")
+    }
   }
 
   @Test func aProcessorWithoutAHandleSaysWhatIsLost() async throws {
@@ -506,10 +533,95 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(reported.withLock { $0 } == 0)
   }
 
+  /// The exporter leaves such items out while the batch is on its way.
+  @Test func whatLostItsGrantDuringAnExportIsNotCalledLost() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 10) { error in
+      if let error = error as? Telemetry.ExportError { reported.withLock { $0.append(error) } }
+    }
+    processor.add(1, try #require(gate.token))
+    processor.add(2, try #require(token))
+    try await eventually { exporter.batches == [[1, 2]] }
+    gate.close()
+    processor.abandon()
+    #expect(reported.withLock { $0 } == [.abandoned(count: 1)])
+    try await exporter.complete()
+  }
+
+  @Test func whatWasSentIsNotCalledLost() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock(0))
+    let processor = processor(exporter) { _ in reported.withLock { $0 += 1 } }
+    let token = try #require(token)
+    for item in 1...2 { processor.add(item, token) }
+    try await exporter.complete()
+    processor.abandon()
+    #expect(reported.withLock { $0 } == 0 && exporter.batches == [[1, 2]])
+  }
+
+  /// A shutdown forgets what lost its grant, and that is no loss.
+  @Test func aShutdownDoesNotReportWhatLostItsGrant() async throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    let (exporter, reported, window, isDone) = (ManualExporter(), Lock(0), FailureWindow(), Lock(false))
+    let processor = processor(exporter, size: 10, batch: 1) { _ in reported.withLock { $0 += 1 } }
+    processor.add(1, try #require(token))
+    try await eventually { exporter.batches == [[1]] }
+    processor.add(2, try #require(gate.token))
+    processor.shutdown(by: .now(), latest: .now() + 600, window) { isDone.withLock { $0 = true } }
+    // Nobody tells this processor that the gate of another handle has closed.
+    gate.close()
+    try await exporter.complete()
+    try await eventually { isDone.withLock { $0 } }
+    #expect(window.failures.isEmpty && reported.withLock { $0 } == 0 && exporter.batches == [[1]])
+  }
+
+  /// No later export is there to say it.
+  @Test func aProcessorWithoutAHandleSaysWhatDidNotFit() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 2) { error in
+      if let error = error as? Telemetry.ExportError { reported.withLock { $0.append(error) } }
+    }
+    let token = try #require(token)
+    processor.queue.sync { for item in 1...5 { processor.add(item, token) } }
+    try await eventually { exporter.batches.count == 1 }
+    processor.abandon()
+    processor.abandon()
+    #expect(reported.withLock { $0 } == [.queueFull(count: 3), .abandoned(count: 2)])
+    try await exporter.complete()
+    processor.queue.sync {}
+    #expect(reported.withLock { $0.count } == 2)
+  }
+
+  /// A flush can wait longer than the shutdown that ends it, and what is lost was in both.
+  @Test func aFlushHearsOfWhatAShutdownForgets() async throws {
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 10, batch: 1) { error in
+      if let error = error as? Telemetry.ExportError { reported.withLock { $0.append(error) } }
+    }
+    let token = try #require(token)
+    for item in 1...2 { processor.add(item, token) }
+    try await eventually { exporter.batches == [[1]] }
+    let (flushed, ended) = (Lock<ExportFailures?>(nil), Lock<ExportFailures?>(nil))
+    processor.flush(by: .now() + 600) { found in flushed.withLock { $0 = found } }
+    processor.shutdown(by: .now()) { found in ended.withLock { $0 = found } }
+    try await eventually { ended.withLock { $0 != nil } }
+    // The export still succeeds, after the timer of the shutdown.
+    try await exporter.complete()
+    try await eventually { flushed.withLock { $0 != nil } }
+    let want = Telemetry.ExportError.timedOut(reason: "")
+    #expect(flushed.withLock { $0?.errors.compactMap { $0 as? Telemetry.ExportError } } == [want])
+    #expect(ended.withLock { $0?.errors.count } == 1 && exporter.batches == [[1]])
+    try await eventually { reported.withLock { $0 } == [.timedOut(reason: "refused")] }
+  }
+
   /// The report of the shutdown has said it.
   @Test func aHandleThatWasShutDownIsNotCalledAbandoned() async throws {
     let (exporter, reported) = (ManualExporter(), Lock(0))
-    let processor = processor(exporter, size: 10) { _ in reported.withLock { $0 += 1 } }
+    let processor = processor(exporter, size: 10) { error in
+      if case .abandoned? = error as? Telemetry.ExportError { reported.withLock { $0 += 1 } }
+    }
     let token = try #require(token)
     for item in 1...4 { processor.add(item, token) }
     try await eventually { exporter.batches.count == 1 }
@@ -567,6 +679,20 @@ func eventually(_ condition: () -> Bool) async throws {
     var failures = ExportFailures()
     for export in 0..<3 { failures.add(plain, export: export) }
     #expect(failures.errors.count == 1 && failures.otherCount == 2)
+    // Also when only the number of the others has it.
+    for reasons in [["busy", "busy", "busy"], ["busy", "busy", ""], ["busy", "", "busy"]] {
+      var failures = ExportFailures()
+      for (export, reason) in zip([1, 2, 2], reasons) {
+        failures.add(Telemetry.ExportError.timedOut(reason: reason), export: export)
+      }
+      #expect(failures.errors as? [Telemetry.ExportError] == [known] && failures.otherCount == 1, "\(reasons)")
+    }
+    // The second export is only a number until a clock knows more, and then nothing changes it.
+    failures = ExportFailures()
+    for (export, error) in [(1, plain), (2, plain), (2, known), (2, .timedOut(reason: "late"))] {
+      failures.add(error, export: export)
+    }
+    #expect(failures.errors as? [Telemetry.ExportError] == [plain, known] && failures.otherCount == 0)
   }
 
   @Test func reportsWhatDidNotFitOnce() async throws {

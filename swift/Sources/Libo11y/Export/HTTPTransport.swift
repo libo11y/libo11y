@@ -10,11 +10,10 @@ struct HTTPRequest: Sendable {
   let proxy: String?
   /// When the request ends, whatever it does then.
   let deadline: DispatchTime
-  /// Asked before the request starts and while it is sent. When it is false the request is cancelled. nil when
-  /// the answer is always yes.
-  let mayGoOn: (@Sendable () -> Bool)?
+  /// Asked before the request starts and while it is sent. When it is false the request is cancelled.
+  let mayGoOn: @Sendable () -> Bool
 
-  var isAllowed: Bool { mayGoOn?() ?? true }
+  var isAllowed: Bool { mayGoOn() }
 }
 
 /// How a request ended.

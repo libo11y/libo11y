@@ -32,7 +32,7 @@ private func makeTransport(certificateAuthority: String? = nil) throws -> any HT
 private func request(
   _ url: String, body: [UInt8] = [1, 2, 3], headers: [ExporterConfiguration.Header] = [],
   certificateAuthority: String? = nil, clientCertificate: ExporterConfiguration.ClientCertificate? = nil,
-  proxy: String? = nil, timeout: Double = 20, _ mayGoOn: (@Sendable () -> Bool)? = nil
+  proxy: String? = nil, timeout: Double = 20, _ mayGoOn: @escaping @Sendable () -> Bool = { true }
 ) -> HTTPRequest {
   HTTPRequest(
     url: url, headers: headers, body: body, certificateAuthority: certificateAuthority,
@@ -144,14 +144,103 @@ let canExport = TransportProblem.start() == nil
 
   @Test func readsAPaddedRetryAfter() async throws {
     let server = try TestServer { index, _ in
-      let value = index == 0 ? String(repeating: " ", count: 300) + "120 \t" : String(repeating: "9", count: 300)
-      return [.send(TestServer.reply(503, headers: "Retry-After:\(value)\r\n"))]
+      let values = [
+        String(repeating: " ", count: 300) + "120 \t", String(repeating: "9", count: 300),
+        String(repeating: "0", count: 300) + "120", String(repeating: "0", count: 300),
+        String(repeating: "9", count: 300) + " apples",
+      ]
+      return [.send(TestServer.reply(503, headers: "Retry-After:\(values[index])\r\n"))]
     }
     defer { server.stop() }
     let transport = try makeTransport()
     #expect(await transport.outcome(request(server.url)).reply?.retryAfter == "120")
     let long = await transport.outcome(request(server.url)).reply?.retryAfter
     #expect(long.flatMap { retryAfter($0, now: Date()) } ?? 0 > 1e100)
+    let zeros = await transport.outcome(request(server.url)).reply?.retryAfter
+    #expect(zeros.flatMap { retryAfter($0, now: Date()) } == 120)
+    let zero = await transport.outcome(request(server.url)).reply?.retryAfter
+    #expect(zero.flatMap { retryAfter($0, now: Date()) } == 0)
+    let nonsense = await transport.outcome(request(server.url)).reply?.retryAfter
+    #expect(nonsense.flatMap { retryAfter($0, now: Date()) } == nil)
+  }
+
+  /// The transport can be busy while a shutdown begins and ends, with a request that it has taken already.
+  @Test func startsNothingAfterAShutdown() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    // The connection is there already, so a request would go out at once.
+    #expect(await transport.outcome(request(server.url)).reply?.status == 200)
+    let (asked, answers) = (Lock(0), (0..<2).map { _ in DispatchSemaphore(value: 0) })
+    /// Holds the transport up until the test goes on.
+    func block(_ number: Int) {
+      let blocking = request(server.url, body: []) {
+        asked.withLock { $0 = max($0, number + 1) }
+        answers[number].wait()
+        answers[number].signal()
+        return false
+      }
+      _ = transport.send(blocking) { _ in }
+    }
+    block(0)
+    try await eventually { asked.withLock { $0 } == 1 }
+    block(1)
+    let results = Lock(0)
+    let exporter = OTLPExporter<UInt8>(.init(url: server.url), transport) { _ in
+    } encode: {
+      $0
+    }
+    exporter.export([.init(item: 8, token: try #require(RecordingGate.alwaysOpen().token))]) { result in
+      if case .failure = result { results.withLock { $0 += 1 } }
+    }
+    exporter.queue.sync {}
+    answers[0].signal()
+    try await eventually { asked.withLock { $0 } == 2 }
+    exporter.stop(by: .now() + 0.05, latest: .now() + 0.1)
+    try await eventually { results.withLock { $0 } == 1 }
+    answers[1].signal()
+    #expect(await transport.outcome(request(server.url, body: [9])).reply?.status == 200)
+    #expect(server.requests.map(\.body) == [[1, 2, 3], [9]])
+  }
+
+  @Test func startsNothingAfterAStop() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let transport = try makeTransport()
+    #expect(await transport.outcome(request(server.url)).reply?.status == 200)
+    let (asked, answers) = (Lock(0), (0..<2).map { _ in DispatchSemaphore(value: 0) })
+    let outcomes = Lock<[HTTPOutcome]>([])
+    /// Holds the transport up until the test goes on.
+    func block(_ number: Int) {
+      let blocking = request(server.url) {
+        asked.withLock { $0 = max($0, number + 1) }
+        answers[number].wait()
+        answers[number].signal()
+        return false
+      }
+      _ = transport.send(blocking) { _ in }
+    }
+    func send() {
+      _ = transport.send(request(server.url)) { outcome in outcomes.withLock { $0.append(outcome) } }
+    }
+    block(0)
+    try await eventually { asked.withLock { $0 } == 1 }
+    // The transport takes these together. One is ready to go out when the stop comes, and one waits.
+    send()
+    block(1)
+    send()
+    answers[0].signal()
+    try await eventually { asked.withLock { $0 } == 2 }
+    let hasStopped = Lock<Bool?>(nil)
+    transport.stop(by: .now() + 60) { hasEnded in hasStopped.withLock { $0 = hasEnded } }
+    answers[1].signal()
+    try await eventually { hasStopped.withLock { $0 } == true }
+    #if os(Linux)
+      #expect(outcomes.withLock { $0 } == [.cancelled, .cancelled] && server.requests.count == 1)
+    #else
+      // `URLSession` sends the first one on a thread of its own, so it can have an answer.
+      #expect(outcomes.withLock { $0.contains(.cancelled) && $0.count == 2 } && server.requests.count <= 2)
+    #endif
   }
 
   @Test func aProvisionalStatusDecidesNothing() async throws {
@@ -215,7 +304,9 @@ let canExport = TransportProblem.start() == nil
   }
 
   @Test func aClosedGateStopsABody() async throws {
-    let server = try TestServer(bodyLimit: 100_000) { _, _ in [.hang] }
+    // The server leaves most of the body in the connection until then.
+    let goesOn = DispatchSemaphore(value: 0)
+    let server = try TestServer(bodyLimit: 100_000) { _, _ in [.wait(goesOn), .hang] }
     defer { server.stop() }
     let transport = try makeTransport()
     #expect(await transport.outcome(request(server.url) { false }) == .cancelled)
@@ -225,9 +316,15 @@ let canExport = TransportProblem.start() == nil
     let cancel = transport.send(
       request(server.url, body: [UInt8](repeating: 1, count: 50_000_000), timeout: 600) { isOpen.withLock { $0 } }
     ) { outcome in outcomes.withLock { $0.append(outcome) } }
-    try await eventually { server.connectionCount == 1 }
+    try await eventually { server.requests.count == 1 }
     isOpen.withLock { $0 = false }
-    cancel()
+    #if os(Linux)
+      // libcurl asks before each part.
+      _ = cancel
+    #else
+      cancel()
+    #endif
+    goesOn.signal()
     try await eventually { outcomes.withLock { $0 } == [.cancelled] }
   }
 

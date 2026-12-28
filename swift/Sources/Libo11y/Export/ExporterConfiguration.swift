@@ -42,8 +42,8 @@ struct ExporterConfiguration: Sendable, Equatable {
     let query = url.split(separator: "?", maxSplits: 1).dropFirst().joined()
     let raw = query.split(separator: "&").map { String($0.split(separator: "=", maxSplits: 1).last ?? "") }
     let values = headers.map(\.value) + raw + raw.compactMap(\.removingPercentEncoding)
-    // Such as `Bearer` and what follows it.
-    let words = values.flatMap { $0.split(whereSeparator: { " \t:=;,".contains($0) }) }
+    // Such as `Bearer` and what follows it. The second form keeps a secret whole that has such a sign in it.
+    let words = [" \t:=;,\"'/+", " \t"].flatMap { signs in values.flatMap { $0.split { signs.contains($0) } } }
       .filter { $0.count >= 4 && !["bearer", "basic"].contains($0.lowercased()) }
     return words.contains { text.contains($0.prefix(8)) } || values.contains { Self.contains(text, $0) }
   }
