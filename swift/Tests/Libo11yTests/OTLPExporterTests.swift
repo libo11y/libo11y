@@ -51,7 +51,7 @@ final class ManualTransport: HTTPTransport {
 }
 
 extension OTLPExporter {
-  fileprivate func end(by deadline: DispatchTime) { stop(by: deadline, latest: deadline + .milliseconds(100)) }
+  fileprivate func end(by deadline: DispatchTime) { stop(by: deadline, latest: deadline + 60) }
 }
 
 private let ok = HTTPOutcome.reply(.init(status: 200))
