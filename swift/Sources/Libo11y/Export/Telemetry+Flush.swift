@@ -324,5 +324,7 @@ extension Telemetry {
     }
     if logs.sinks.contains(where: { $0 is ConsoleSink }) { ConsoleSink.drain(by: deadline) }
     _ = ending.wait(timeout: deadline)
+    // A program often ends after this, and the handler may be what tells of a failure.
+    exportErrors?.drain(by: deadline)
   }
 }

@@ -360,6 +360,27 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #expect(await telemetry.shutdown().isComplete)
   }
 
+  /// A program that ends after its shutdown still says what went wrong, and a slow handler holds it no longer than
+  /// it wants.
+  @Test func aShutdownWaitsForTheErrorHandler() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(400))] }
+    defer { server.stop() }
+    let heard = Lock(false)
+    let slow = try make(server, ["OTEL_LOGS_EXPORTER": "none"]) { _ in
+      usleep(500_000)
+      heard.withLock { $0 = true }
+    }
+    slow.startSpan("a").end()
+    #expect(await slow.shutdown(timeout: .seconds(600)).traces.count == 1)
+    #expect(heard.withLock { $0 })
+
+    let leave = DispatchSemaphore(value: 0)
+    let stuck = try make(server, ["OTEL_LOGS_EXPORTER": "none"]) { _ in leave.wait() }
+    stuck.startSpan("a").end()
+    #expect(await stuck.shutdown(timeout: .seconds(1)).traces.count == 1)
+    leave.signal()
+  }
+
   /// A handle that is dropped goes at once, however long a call was willing to wait.
   @Test func aLongTimeoutKeepsNothing() async throws {
     final class Mark: Sendable {}

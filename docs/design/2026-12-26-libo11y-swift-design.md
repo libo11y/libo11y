@@ -289,7 +289,7 @@ Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variab
 - The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. What is still in the queue then is forgotten. A retry wait ends when shutdown begins, or at the time that the collector asked for. Each processor or callback may have one stuck operation. One that can block runs on a queue of its own, so it holds up neither the caller nor another signal.
 - Shutdown runs once, and later callers get the same report or their own timeout.
 - When a signal fails, shutdown emits `o11y.telemetry.dropped` to the console and the extra sinks. The export of logs has ended by then, as in Go.
-- After that it drains the console, whose queue can hold lines that nobody has read yet, and ends the export threads.
+- After that it drains the console, whose queue can hold lines that nobody has read yet, ends the export threads and waits until the error handler has heard of every failure.
 - A handle that is released without a shutdown stops at once and reports how many items are lost.
 - `Libo11y.current` stays the handle that was shut down, so its loggers go on writing to the console, and `setup` may then replace it.
 

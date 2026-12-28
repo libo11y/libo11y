@@ -23,6 +23,7 @@ enum Exporters {
     parts.transports = transports
     let resource = parts.resource
     let reporter = ExportErrorReporter(parts.report)
+    parts.exportErrors = reporter
     for (index, (signal, configuration)) in configurations.enumerated() {
       let transport = transports[index % transports.count]
       switch signal {

@@ -21,6 +21,7 @@ public final class Telemetry: Sendable {
     var logs = LogPipeline()
     /// What the exporters of the processors send with.
     var transports: [any HTTPTransport] = []
+    var exportErrors: ExportErrorReporter?
     var report: @Sendable (any Error) -> Void = { _ in }
   }
 
@@ -39,6 +40,7 @@ public final class Telemetry: Sendable {
   let spanProcessors: [any TelemetryProcessor<SpanData>]
   let logs: LogPipeline
   let transports: [any HTTPTransport]
+  let exportErrors: ExportErrorReporter?
   let lifecycle = Lock(Lifecycle.running)
   /// What the exports of the shutdown have reported until now.
   let shutdownProgress = Lock<Gathering?>(nil)
@@ -64,6 +66,7 @@ public final class Telemetry: Sendable {
     if parts.isDisabled { logs.processors = [] }
     self.logs = logs
     transports = parts.transports
+    exportErrors = parts.exportErrors
     report = parts.report
     processorQueues = (0..<(spanProcessors.count + logs.processors.count)).map { _ in
       DispatchQueue(label: "ing.o11y.libo11y.processor", qos: .userInitiated)

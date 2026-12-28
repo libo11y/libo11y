@@ -24,6 +24,13 @@ final class ExportErrorReporter: Sendable {
       waiting.withLock { $0 -= 1 }
     }
   }
+
+  /// Waits until the handler has had every error from before this call, or until `deadline`.
+  func drain(by deadline: DispatchTime) {
+    let isDone = DispatchSemaphore(value: 0)
+    queue.async { isDone.signal() }
+    _ = isDone.wait(timeout: deadline)
+  }
 }
 
 extension Telemetry {
