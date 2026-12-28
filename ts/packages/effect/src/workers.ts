@@ -38,7 +38,6 @@ import {
   type Baggage,
   INVALID_SPAN_CONTEXT,
   isSpanContextValid,
-  type Context as OtelContext,
   type Link as OtelLink,
   SpanKind as OtelSpanKind,
   context as otelContext,
@@ -52,6 +51,7 @@ import { dual } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import { contextTransformTracer, provideContextTransform } from "./context-tracer.ts";
 import { Libo11yTelemetry } from "./layer.ts";
 import { contextOfSpan, getPropagatedSpan } from "./span-context.ts";
 
@@ -173,52 +173,15 @@ function mergeCarrierBaggage(
   return { baggage: merged, conflicts };
 }
 
-type OtelContextTransform = (ctx: OtelContext) => OtelContext;
-
-const tracerTransformState = new WeakMap<
-  Tracer.Tracer,
-  { readonly root: Tracer.Tracer; readonly transforms: readonly OtelContextTransform[] }
->();
-
-function wrapTracerWithContextTransform(base: Tracer.Tracer, transform: OtelContextTransform): Tracer.Tracer {
-  const existing = tracerTransformState.get(base);
-  const root = existing?.root ?? base;
-  const transforms = [...(existing?.transforms ?? []), transform];
-  const applyAll = (ctx: OtelContext): OtelContext => {
-    let next = ctx;
-    for (const fn of transforms) next = fn(next);
-    return next;
-  };
-  const wrapped = Tracer.make({
-    span: (options) => otelContext.with(applyAll(otelContext.active()), () => root.span(options)),
-    context(primitive, fiber) {
-      const next = applyAll(otelContext.active());
-      return otelContext.with(next, () =>
-        root.context !== undefined
-          ? root.context(primitive, fiber)
-          : primitive["~effect/Effect/evaluate"](fiber),
-      );
-    },
-  });
-  tracerTransformState.set(wrapped, { root, transforms });
-  return wrapped;
-}
-
-function wrapTracerWithBaggage(base: Tracer.Tracer, baggage: Baggage): Tracer.Tracer {
-  return wrapTracerWithContextTransform(base, (ctx) => otelPropagation.setBaggage(ctx, baggage));
-}
-
 function runWithBaggage<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   entries: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<A, E, R> {
   return Effect.suspend(() =>
     Effect.withFiber((fiber) => {
-      const baseTracer = fiber.getRef(Tracer.Tracer);
-      const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) =>
-        setBaggageEntries(ctx, entries),
-      );
-      return Effect.provideService(effect, Tracer.Tracer, wrappedTracer);
+      // A copy, so that a caller changing the object cannot give one scope two sets of entries.
+      const own = { ...entries };
+      return provideContextTransform(effect, fiber, (ctx) => setBaggageEntries(ctx, own));
     }),
   );
 }
@@ -226,10 +189,11 @@ function runWithBaggage<A, E, R>(
 /**
  * Runs an Effect with entries set in the W3C baggage of its OpenTelemetry context, across async
  * boundaries and forked child fibers. An entry whose value is undefined or the empty string removes
- * that key within the effect. The configured propagator sends the baggage on outbound calls and in
- * detached `Carrier`s, and every key listed in `baggageAttributes` is copied onto the Effect spans,
- * log records, and metric data points recorded inside. Supports pipeable
- * (`effect.pipe(withBaggage(entries))`) and data-first (`withBaggage(effect, entries)`) forms.
+ * that key within the effect. The entries are read once, when the effect starts. The configured
+ * propagator sends the baggage on outbound calls and in detached `Carrier`s, and every key listed in
+ * `baggageAttributes` is copied onto the Effect spans, log records, and metric data points recorded
+ * inside. Supports pipeable (`effect.pipe(withBaggage(entries))`) and data-first
+ * (`withBaggage(effect, entries)`) forms.
  */
 export const withBaggage: {
   (
@@ -307,8 +271,7 @@ function withRpcContextEffect<A, E, R>(
     const traced = Effect.withSpan(effect, name, spanOptions);
     const baggage = otelPropagation.getBaggage(extracted);
     if (baggage === undefined) return traced;
-    const baseTracer = fiber.getRef(Tracer.Tracer);
-    return Effect.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage));
+    return provideContextTransform(traced, fiber, (ctx) => otelPropagation.setBaggage(ctx, baggage));
   });
 }
 
@@ -339,10 +302,8 @@ function withRpcContextStream<A, E, R>(
       const traced = Stream.withSpan(stream, name, spanOptions);
       const baggage = otelPropagation.getBaggage(extracted);
       if (baggage === undefined) return Effect.succeed(traced);
-      const baseTracer = fiber.getRef(Tracer.Tracer);
-      return Effect.succeed(
-        Stream.provideService(traced, Tracer.Tracer, wrapTracerWithBaggage(baseTracer, baggage)),
-      );
+      const tracer = contextTransformTracer(fiber, (ctx) => otelPropagation.setBaggage(ctx, baggage));
+      return Effect.succeed(Stream.provideService(traced, Tracer.Tracer, tracer));
     }),
   );
 }
@@ -460,12 +421,10 @@ export const withLinkedContext: {
           ...(allLinks.length > 0 ? { links: allLinks } : {}),
         });
         if (mergedBaggage === undefined && conflicts.length === 0) return traced;
-        const baseTracer = fiber.getRef(Tracer.Tracer);
-        const wrappedTracer = wrapTracerWithContextTransform(baseTracer, (ctx) => {
+        return provideContextTransform(traced, fiber, (ctx) => {
           const next = mergedBaggage !== undefined ? otelPropagation.setBaggage(ctx, mergedBaggage) : ctx;
           return stripBaggageFromContext(next, conflicts);
         });
-        return Effect.provideService(traced, Tracer.Tracer, wrappedTracer);
       }),
     ),
 );

@@ -19,6 +19,29 @@ adhere to [Semantic Versioning](https://semver.org/).
   was enough for it to keep a report. It now waits until RUM records under
   consent in the current launch, then reads the reports MetricKit already
   delivered. No report was sent before consent.
+- `@libo11y/effect`: `withBaggage`, `withTenant`, `withLinkedContext` and
+  `traceDurableObjectMethods` with `acceptRpcCarrier: true` no longer rebuild
+  the baggage and the OpenTelemetry context at every step of the Effect they
+  wrap. They build it once for each context the steps start from, so a long
+  Effect in a tenant scope uses a fraction of the CPU time it did. A scope
+  now reads the `entries` object once, when it
+  starts, as `@libo11y/core`'s `withBaggage` does: changing the object while
+  the scope runs no longer changes the scope's baggage.
+- `@libo11y/effect`: with an application's own Effect `Tracer` installed
+  between two nested baggage scopes, the outer scope's value won. Telemetry in
+  the inner scope was filed under the outer tenant. The inner scope now wins,
+  as it does without the tracer.
+- `@libo11y/effect`: baggage no longer leaks out of its scope where Effect
+  cannot restore a fiber's async context. That is the case in a Worker with
+  the `nodejs_als` flag and without `nodejs_compat`, and in browsers. Work
+  after a `withTenant` scope, or in a fiber the scope woke, could be filed
+  under that scope's tenant. `layer` and `clientLayer` now keep each fiber's
+  OpenTelemetry context there. The exception is a fiber that was already
+  running when the layer was built, such as a request that builds it or waits
+  for a `ManagedRuntime` to: it keeps the context it is first resumed in.
+- `@libo11y/rum`: while an action is open, the context manager keeps one
+  context for it instead of making a new one each time the active context is
+  read, which `@libo11y/effect` does at every step.
 
 ## [0.10.0] - 2026-12-08
 

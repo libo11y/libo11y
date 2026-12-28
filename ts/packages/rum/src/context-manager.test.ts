@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createContextManager } from "@libo11y/web";
-import { ROOT_CONTEXT, trace } from "@opentelemetry/api";
+import { createContextKey, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
 import { rumContextManager } from "./context-manager.ts";
 
@@ -40,4 +40,34 @@ test("with, bind, enable and disable reach the inner manager", () => {
     2,
   );
   assert.equal(cm.disable(), cm);
+});
+
+test("the open action keeps one context for as long as it is open", () => {
+  const tracer = new TracerProvider().getTracer("t");
+  const first = tracer.startSpan("action click");
+  const second = tracer.startSpan("action tap");
+  let open: typeof first | undefined = first;
+  const cm = rumContextManager(createContextManager(), () => open).enable();
+  const held = cm.active();
+  assert.equal(cm.active(), held);
+
+  // What the inner manager holds without a span still shows through, whichever came first.
+  const key = createContextKey("tenant");
+  for (const tenant of ["a", "b", "a"]) {
+    cm.with(ROOT_CONTEXT.setValue(key, tenant), () => {
+      const ctx = cm.active();
+      assert.equal(cm.active(), ctx);
+      assert.equal(ctx.getValue(key), tenant);
+      assert.equal(trace.getSpan(ctx), first);
+    });
+  }
+  assert.equal(cm.active().getValue(key), undefined);
+
+  open = second;
+  assert.equal(trace.getSpan(cm.active()), second);
+  second.end();
+  assert.equal(trace.getSpan(cm.active()), undefined);
+  open = first;
+  assert.equal(trace.getSpan(cm.active()), first);
+  cm.disable();
 });
