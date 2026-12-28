@@ -482,7 +482,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   @Test func aShutdownWaitsOnlyForTheCollector() async throws {
     let subject = Subject(ManualTransport(reply(503, retryAfter: "0"), ok), first: 600)
     subject.export([1], token)
-    try await eventually { subject.bodies.count == 1 }
+    try await eventually { !subject.exporter.problem.isEmpty }
     subject.exporter.end(by: .now() + 600)
     #expect(try await subject.result() == nil)
     #expect(subject.bodies.count == 2)
@@ -505,7 +505,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
   @Test func aShutdownWaitsForNoRetryButTheOneTheCollectorNamed() async throws {
     let subject = Subject(ManualTransport(.failed("x"), ok), first: 600)
     subject.export([1], token)
-    try await eventually { subject.bodies.count == 1 }
+    try await eventually { !subject.exporter.problem.isEmpty }
     let end = DispatchTime.now() + 600
     subject.exporter.end(by: end)
     #expect(try await subject.result() == nil)
@@ -514,7 +514,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     // It gives up at once when the collector wants to wait for longer than there is time.
     let throttled = Subject(ManualTransport(reply(503, retryAfter: "5000"), ok))
     throttled.export([1], token)
-    try await eventually { throttled.bodies.count == 1 }
+    try await eventually { !throttled.exporter.problem.isEmpty }
     throttled.exporter.end(by: .now() + 600)
     #expect(try await throttled.result() == .timedOut(reason: "the collector answered 503"))
     #expect(throttled.bodies.count == 1)

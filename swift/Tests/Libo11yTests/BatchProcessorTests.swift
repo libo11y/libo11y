@@ -449,7 +449,8 @@ func eventually(_ condition: () -> Bool) async throws {
     let (exporter, reported) = (ManualExporter(), Lock(0))
     let processor = processor(exporter, size: 10, delay: .milliseconds(1)) { _ in reported.withLock { $0 += 1 } }
     let token = try #require(token)
-    for item in 1...5 { processor.add(item, token) }
+    // Its timer runs on the same queue, so it cannot send a part of the first batch.
+    processor.queue.sync { for item in 1...5 { processor.add(item, token) } }
     try await eventually { exporter.batches.count == 1 }
     let failures = Lock<ExportFailures?>(nil)
     processor.shutdown(by: .now() + 0.05) { found in failures.withLock { $0 = found } }
