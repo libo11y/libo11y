@@ -771,8 +771,8 @@ and `@libo11y/react-native` in `ts/v0.4.0`; all seven join npm at `0.4.0`.
 `@libo11y/rum-react-native` and `@libo11y/rum-expo-router` first ship in
 `ts/v0.6.0` and join npm there. `@libo11y/workers` and `@libo11y/effect`
 first ship in `ts/v0.8.0` and join npm there. All seventeen packages
-are published on npm at `0.10.0` and attached as tarballs to the `ts/v0.10.0`
-GitHub Release. The TypeScript packages at `ts/v0.10.0` implement spec 1.5.0. Each
+are published on npm at `0.10.1` and attached as tarballs to the `ts/v0.10.1`
+GitHub Release. The TypeScript packages at `ts/v0.10.1` implement spec 1.5.0. Each
 TypeScript release is listed in [`ts/CHANGELOG.md`](ts/CHANGELOG.md).
 Trusted publishing cannot create a package on npm, so a release leaves a
 package that is new to npm out of npm. The GitHub Release for the tag

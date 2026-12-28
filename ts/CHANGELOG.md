@@ -11,6 +11,10 @@ adhere to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-28
+
+Keeps Effect telemetry with its own tenant, cuts the CPU cost of Effect baggage scopes, and keeps no iOS crash report on the device while consent is pending.
+
 ### Fixed
 
 - `@libo11y/react-native`: on iOS the native module no longer writes a crash
@@ -1575,7 +1579,8 @@ sensitivity policy and HTTP instrumentation.
   protobuf. `decodeOtlpProtobuf` and `normalizeOtlp` decode and compare
   bodies directly.
 
-[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...HEAD
+[Unreleased]: https://github.com/libo11y/libo11y/compare/ts/v0.10.1...HEAD
+[0.10.1]: https://github.com/libo11y/libo11y/compare/ts/v0.10.0...ts/v0.10.1
 [0.10.0]: https://github.com/libo11y/libo11y/compare/ts/v0.9.0...ts/v0.10.0
 [0.9.0]: https://github.com/libo11y/libo11y/compare/ts/v0.8.0...ts/v0.9.0
 [0.8.0]: https://github.com/libo11y/libo11y/compare/ts/v0.7.0...ts/v0.8.0
