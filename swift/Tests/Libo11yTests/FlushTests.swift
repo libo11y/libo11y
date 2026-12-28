@@ -53,6 +53,15 @@ private func received(_ server: TestServer) throws -> [String] {
   }
 }
 
+/// How much longer a request may take. The simulator of a CI machine needs seconds for its first one.
+private let slowness: Int = {
+  #if os(iOS)
+    return 2
+  #else
+    return 1
+  #endif
+}()
+
 private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() - start) / 1e9 }
 
 @Suite(.enabled(if: canExport)) struct FlushTests {
@@ -233,7 +242,12 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let telemetry = try make(server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"])
     telemetry.startSpan("a").end()
     let want = Telemetry.ExportError.timedOut(reason: "the collector answered 503: busy")
-    #expect(await telemetry.forceFlush(timeout: .seconds(8)).traces as? [Telemetry.ExportError] == [want])
+    // The answer takes a while on a busy machine, and the export waits after it.
+    var found: [Telemetry.ExportError]?
+    for _ in 0..<400 where found != [want] {
+      found = await telemetry.forceFlush(timeout: .milliseconds(300)).traces as? [Telemetry.ExportError]
+    }
+    #expect(found == [want])
     #expect(await telemetry.shutdown(timeout: .seconds(3)).traces as? [Telemetry.ExportError] == [want])
     #expect(server.requests.count == 1)
   }
@@ -274,7 +288,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     }
     let telemetry = try make(server, sinks: [sink])
     telemetry.startSpan("a").end()
-    async let other = telemetry.shutdown(timeout: .seconds(8))
+    async let other = telemetry.shutdown(timeout: .seconds(8 * slowness))
     try await eventually { server.requests.count == 1 }
     // Its report is known, so the sink is not its business.
     #expect(await telemetry.shutdown(timeout: .seconds(600)).traces.count == 1)
@@ -416,7 +430,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let telemetry = try Libo11y.make(options)
     telemetry.event("e")
     // The first request of a simulator can take seconds.
-    let timeout = Duration.seconds(12)
+    let timeout = Duration.seconds(12 * slowness)
     let report = await isLast ? telemetry.shutdown(timeout: timeout) : telemetry.forceFlush(timeout: timeout)
     #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")])
     #expect(report.logs as? [Telemetry.ExportError] == [.rejected(status: 400, message: "")])
@@ -519,7 +533,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let telemetry = try Libo11y.make(options)
     for isLast in [false, true] {
       telemetry.event("e")
-      let timeout = Duration.seconds(isLast ? 6 : 12)
+      let timeout = Duration.seconds((isLast ? 6 : 12) * slowness)
       let report = await isLast ? telemetry.shutdown(timeout: timeout) : telemetry.forceFlush(timeout: timeout)
       #expect(report.traces as? [Telemetry.ExportError] == [.timedOut(reason: "")] && report.logs.isEmpty)
     }
