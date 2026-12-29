@@ -12,7 +12,7 @@ package protocol MetricReader: FlushableProcessor {
 final class PeriodicMetricReader: MetricReader {
   /// How long a collection waits for callbacks. Later ones skip a callback that has not returned, so it costs this only
   /// once.
-  private static let patience: DispatchTimeInterval = .seconds(2)
+  private let patience: DispatchTimeInterval
 
   /// The interval in `variables`, or a minute. A value that is not a positive number of milliseconds has no effect.
   static func interval(_ variables: [String: String]) -> DispatchTimeInterval {
@@ -30,10 +30,11 @@ final class PeriodicMetricReader: MetricReader {
   init(
     _ exporter: any TelemetryExporter<MetricData>, _ temporality: TemporalityPreference,
     _ interval: DispatchTimeInterval,
-    report: @escaping @Sendable (any Error) -> Void
+    patience: DispatchTimeInterval = .seconds(2), report: @escaping @Sendable (any Error) -> Void
   ) {
     self.temporality = temporality
     self.interval = interval
+    self.patience = patience
     self.report = report
     var limits = BatchProcessor<MetricData>.Limits()
     // What was collected goes out at once. The queue has room for several collections, because flushes can come while
@@ -63,21 +64,24 @@ final class PeriodicMetricReader: MetricReader {
     // A callback that hangs must leave time for the export of the others.
     let half = DispatchTime(
       uptimeNanoseconds: now.uptimeNanoseconds + (max(deadline, now).uptimeNanoseconds - now.uptimeNanoseconds) / 2)
-    let collection = pipeline.collect(for: number, until: min(now + Self.patience, half))
+    let collection = pipeline.collect(for: number, until: min(now + patience, half))
     for problem in collection.problems { window?.add(problem) }
     batch.add(collection.metrics)
     pipeline.deliver(collection, to: number)
   }
 
   /// Collects, and calls `next` when that is done or at `deadline`. `window` hears of what is missing.
-  private func collect(by deadline: DispatchTime, _ window: FailureWindow, then next: @escaping @Sendable () -> Void) {
+  private func collect(
+    by deadline: DispatchTime, _ window: FailureWindow, isFinal: Bool = false, then next: @escaping @Sendable () -> Void
+  ) {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return next() }
     // An export can fail before the collection is done.
     batch.watch(window)
-    let finish = callingOnce { [report] (isInTime: Bool) in
+    let finish = callingOnce { [batch, report] (isInTime: Bool) in
       if !isInTime, pipeline.hasNews(for: number) {
         let error = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
         window.add(error)
+        if isFinal { batch.collectionTimedOut() }
         report(error)
       }
       next()
@@ -87,9 +91,10 @@ final class PeriodicMetricReader: MetricReader {
     let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { finish(false) }
     pipeline.queue.async { [self] in
       // Another collection can have taken all the time, and nobody waits for this one any more.
-      if deadline > .now() { collect(by: deadline, window) }
+      let isInTime = deadline > .now()
+      if isInTime { collect(by: deadline, window) }
       endTimer()
-      finish(true)
+      finish(isInTime)
     }
   }
 
@@ -106,7 +111,7 @@ final class PeriodicMetricReader: MetricReader {
     // An export that waits for its next try does not wait for the callbacks too.
     batch.watch(window)
     batch.stopExporter(by: deadline, latest: latest)
-    collect(by: deadline, window) { [batch] in
+    collect(by: deadline, window, isFinal: true) { [batch] in
       batch.shutdown(by: deadline, latest: latest, window, completion: completion)
     }
   }

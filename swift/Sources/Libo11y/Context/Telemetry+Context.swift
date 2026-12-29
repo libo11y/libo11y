@@ -50,7 +50,7 @@ extension Telemetry {
   public func wrap<each Argument, Output>(
     _ body: @escaping @Sendable (repeat each Argument) -> Output
   ) -> @Sendable (repeat each Argument) -> Output {
-    let (carrier, id, context) = (carrier, id, carrier.storage[id])
+    let (carrier, id, context) = (carrier, id, carrier.storage.captured(for: id))
     return { (argument: repeat each Argument) in
       carrier.withStorage(carrier.storage.with(context, for: id)) { body(repeat each argument) }
     }
@@ -61,7 +61,7 @@ extension Telemetry {
   public func wrap<each Argument, Output>(
     _ body: @escaping @Sendable (repeat each Argument) throws -> Output
   ) -> @Sendable (repeat each Argument) throws -> Output {
-    let (carrier, id, context) = (carrier, id, carrier.storage[id])
+    let (carrier, id, context) = (carrier, id, carrier.storage.captured(for: id))
     return { (argument: repeat each Argument) in
       try carrier.withStorage(carrier.storage.with(context, for: id)) { try body(repeat each argument) }
     }

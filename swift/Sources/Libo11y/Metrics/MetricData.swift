@@ -127,7 +127,7 @@ package struct MetricData: Sendable {
   /// A measurement that stands for the others in its point.
   package struct Exemplar: Sendable {
     package var value: Telemetry.MetricValue
-    package var time: UInt64
+    package var time: UInt64 = 0
     /// The span it was made in.
     package var traceID: Telemetry.TraceID?
     package var spanID: Telemetry.SpanID?

@@ -118,7 +118,15 @@ package final class MetricPipeline: Sendable {
     var collection = Collection()
     guard let token = gate.token else { return collection }
     let (group, callbacks) = (DispatchGroup(), state.withLock { $0.callbacks })
-    let runs = callbacks.map { (callback: $0, list: $0.start(for: reader, token, group)) }
+    for instrument in state.withLock({ $0.instruments }) { instrument.beginCollection(for: reader) }
+    var admissions: [ObjectIdentifier: Admission] = [:]
+    let runs = callbacks.map { callback in
+      let admission = admissions[ObjectIdentifier(callback.instrument), default: Admission()]
+      admissions[ObjectIdentifier(callback.instrument)] = admission
+      return (callback: callback, list: callback.start(for: reader, token, admission, group))
+    }
+    // Only open lists may keep the shared labels while we wait.
+    admissions.removeAll()
     _ = group.wait(timeout: limit)
     var reports: [ObjectIdentifier: [Instrument.Report]] = [:]
     var missing: Set<ObjectIdentifier> = []
@@ -136,8 +144,11 @@ package final class MetricPipeline: Sendable {
     // A view of an observable instrument can measure with others, so these come first.
     for instrument in instruments where instrument.definition.kind.isObservable {
       let id = ObjectIdentifier(instrument)
-      let metrics = instrument.observe(reports[id] ?? [], isComplete: !missing.contains(id), for: reader, token)
-      collection.metrics += metrics.map { Recorded(item: $0, token: token) }
+      // For changes the views run now, and they are code of the application as the callbacks are.
+      bind(token) {
+        let metrics = instrument.observe(reports[id] ?? [], isComplete: !missing.contains(id), for: reader, token)
+        collection.metrics += metrics.map { Recorded(item: $0, token: token) }
+      }
     }
     // What the callbacks measured with others counts too.
     for instrument in instruments where !instrument.definition.kind.isObservable {
@@ -173,6 +184,8 @@ package final class MetricPipeline: Sendable {
     for instrument in instruments { instrument.discard() }
   }
 
+  var isStopped: Bool { state.withLock { $0.isStopped } }
+
   /// Nobody collects any more. This frees what was measured and the callbacks, which can hold parts of the application.
   func stop() {
     let (instruments, callbacks) = state.withLock { state in
@@ -190,13 +203,35 @@ extension Instrument.Definition {
   }
 }
 
+/// Decides which series the callbacks of one instrument have in a collection. Together they have as many as a metric
+/// can, so a series that one of them has is the same in the others.
+private final class Admission: Sendable {
+  /// By stream.
+  private let admitted = Lock<[Int: Set<AttributeValue>]>([:])
+
+  func admits(_ attributes: [String: AttributeValue], _ stream: Int) -> Bool {
+    admitted.withLock { admitted in
+      if admitted[stream, default: []].count >= SeriesTable.limit {
+        return admitted[stream]?.contains(.map(attributes)) == true
+      }
+      admitted[stream, default: []].insert(.map(attributes))
+      return true
+    }
+  }
+}
+
 /// What a callback reports in one collection. It has no more series than a metric can.
 final class ObservationList: Sendable {
   private enum Phase { case open, finished, closed }
 
   private struct State {
     var tables: [SeriesTable]
+    var admission: Admission?
     var phase = Phase.open
+
+    mutating func close() {
+      (phase, tables, admission) = (.closed, [], nil)
+    }
   }
 
   private let instrument: Instrument
@@ -204,11 +239,11 @@ final class ObservationList: Sendable {
   private let token: RecordingToken
   private let state: Lock<State>
 
-  fileprivate init(_ instrument: Instrument, _ reader: Int, _ token: RecordingToken) {
+  fileprivate init(_ instrument: Instrument, _ reader: Int, _ token: RecordingToken, _ admission: Admission) {
     self.instrument = instrument
     self.reader = reader
     self.token = token
-    state = Lock(State(tables: instrument.makeTables(for: reader)))
+    state = Lock(State(tables: instrument.makeTables(for: reader), admission: admission))
   }
 
   func add(_ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue]) {
@@ -217,10 +252,12 @@ final class ObservationList: Sendable {
       return
     }
     let isAtLimit = state.withLock { state in
-      guard state.phase == .open else { return false }
+      guard let admission = state.admission else { return false }
       var isAtLimit = false
       for (index, part) in parts.enumerated() {
-        let result = state.tables[index].add(value, part)
+        // The changes of a series come from its own callback, whatever the others have.
+        let fits = instrument.reportsChanges(to: reader) || admission.admits(part, index)
+        let result = state.tables[index].add(value, part, fits: fits)
         isAtLimit = isAtLimit || result
       }
       return isAtLimit
@@ -228,21 +265,24 @@ final class ObservationList: Sendable {
     if isAtLimit { instrument.reachedLimit() }
   }
 
-  var isEmpty: Bool { state.withLock { $0.tables.allSatisfy(\.isEmpty) } }
+  var isFinished: Bool { state.withLock { $0.phase == .finished } }
+  var isEmpty: Bool { state.withLock { $0.admission == nil && $0.tables.allSatisfy(\.isEmpty) } }
 
   /// The callback has returned.
-  fileprivate func finish() { state.withLock { if $0.phase == .open { $0.phase = .finished } } }
+  fileprivate func finish() {
+    state.withLock { if $0.phase == .open { ($0.phase, $0.admission) = (.finished, nil) } }
+  }
 
   /// Returns everything when the callback has returned. Otherwise nobody waits for it any more.
   fileprivate func take() -> [SeriesTable]? {
     state.withLock { state in
-      defer { (state.phase, state.tables) = (.closed, []) }
+      defer { state.close() }
       return state.phase == .finished ? state.tables : nil
     }
   }
 
   /// Forgets everything and takes nothing more.
-  fileprivate func close() { state.withLock { ($0.phase, $0.tables) = (.closed, []) } }
+  fileprivate func close() { state.withLock { $0.close() } }
 
   fileprivate func discard() { if token.isRetired { close() } }
 }
@@ -252,8 +292,9 @@ final class ObservableCallback: Sendable {
   private struct State {
     /// nil once it is cancelled.
     var body: (@Sendable (ObservationList) -> Void)?
-    /// What it reports to while it runs.
+    /// What it reports to, or reported to in its last call.
     var list: ObservationList?
+    var isRunning = false
   }
 
   /// Runs work that stays with a permission, also when that has ended.
@@ -280,11 +321,13 @@ final class ObservableCallback: Sendable {
   var isCancelled: Bool { state.withLock { $0.body == nil } }
 
   /// Calls the code, unless it is cancelled or has not returned from an earlier call.
-  fileprivate func start(for reader: Int, _ token: RecordingToken, _ group: DispatchGroup) -> ObservationList? {
-    let list = ObservationList(instrument, reader, token)
+  fileprivate func start(
+    for reader: Int, _ token: RecordingToken, _ admission: Admission, _ group: DispatchGroup
+  ) -> ObservationList? {
+    let list = ObservationList(instrument, reader, token, admission)
     let body = state.withLock { state -> (@Sendable (ObservationList) -> Void)? in
-      guard state.list == nil, let body = state.body else { return nil }
-      state.list = list
+      guard !state.isRunning, let body = state.body else { return nil }
+      (state.list, state.isRunning) = (list, true)
       return body
     }
     guard let body else { return nil }
@@ -292,7 +335,7 @@ final class ObservableCallback: Sendable {
     queue.async { [self] in
       bind(token) { body(list) }
       list.finish()
-      state.withLock { $0.list = nil }
+      state.withLock { $0.isRunning = false }
       group.leave()
     }
     return list

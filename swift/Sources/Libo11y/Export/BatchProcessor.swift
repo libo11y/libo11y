@@ -245,11 +245,22 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   /// Has `window` hear of every failure from now on, for a flush that needs time before it can begin.
   func watch(_ window: FailureWindow) { state.withLock { $0.watch(window) } }
 
+  /// A shutdown gave up on the last collection. Flushes waiting to collect lose those measurements too.
+  func collectionTimedOut() {
+    state.withLock { state in
+      for window in state.windows { window.addTimeout() }
+    }
+  }
+
   /// Stores all of `items` before the next batch begins. What does not fit is a failure of the flushes that wait for
   /// it.
   func add(_ items: [Recorded<Item>]) {
     let (finished, step): ([() -> Void], Step) = state.withLock { state in
-      if state.isClosed { return ([], .nothing) }
+      if state.isClosed {
+        // A shutdown has ended meanwhile, and its own report does not reach the flush that waits for these.
+        if items.contains(where: { !$0.token.isRetired }) { for window in state.windows { window.addTimeout() } }
+        return ([], .nothing)
+      }
       let isTight = state.queue.count + items.count > limits.queueSize && state.canRetire
       let finished = isTight ? state.removeRetired() : []
       let before = state.dropped

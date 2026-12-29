@@ -27,6 +27,8 @@ struct SeriesTable: Sendable {
   private var series: [Series] = []
   /// Where the series with these attributes is. `AttributeValue` compares bytes, which Swift's `String` does not.
   private var indices: [AttributeValue: Int] = [:]
+  /// Where the series for all others is, once something did not fit.
+  private var restIndex: Int?
 
   init(_ aggregation: MetricStream.Aggregation, start: UInt64) {
     self.aggregation = aggregation
@@ -35,11 +37,16 @@ struct SeriesTable: Sendable {
 
   var isEmpty: Bool { series.isEmpty }
 
-  /// Adds one measurement, and returns whether its sum has reached the limit of its numbers.
+  /// Adds one measurement, and returns whether its sum has reached the limit of its numbers. One that does not fit
+  /// goes to the series for all others.
   mutating func add(
-    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil
+    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil,
+    fits: Bool = true
   ) -> Bool {
-    let (index, isNew) = index(of: attributes)
+    let known = fits ? indices[.map(attributes)] : nil
+    let isRest = known == nil && (!fits || series.count - (restIndex == nil ? 0 : 1) >= Self.limit)
+    let (index, isNew) = known.map { ($0, false) } ?? index(of: isRest ? Self.overflow : attributes)
+    if isRest { restIndex = index }
     var (isAtLimit, bucket) = (false, 0)
     switch aggregation {
     case .lastValue: series[index].value = value
@@ -49,32 +56,33 @@ struct SeriesTable: Sendable {
       } else {
         series[index].value = value
       }
-    case .histogram(let bounds, _):
+    case .histogram(let bounds, let hasSum):
       let number = value.double
       bucket = bounds.partitioningIndex { $0 >= number }
       if isNew { series[index].bucketCounts = Array(repeating: 0, count: bounds.count + 1) }
       series[index].bucketCounts[bucket] += 1
       series[index].count += 1
-      let sum = Telemetry.MetricValue.double(series[index].sum).adding(.double(number))
-      (series[index].sum, isAtLimit) = (sum.sum.double, sum.isAtLimit)
+      if hasSum {
+        let sum = Telemetry.MetricValue.double(series[index].sum).adding(.double(number))
+        (series[index].sum, isAtLimit) = (sum.sum.double, sum.isAtLimit)
+      }
       series[index].min = Swift.min(series[index].min, number)
       series[index].max = Swift.max(series[index].max, number)
     }
-    if let exemplar {
+    if var exemplar {
+      // Read where the measurement goes in, so it lies in the interval of its point.
+      exemplar.time = Swift.max(Clock.now(), start)
+      // The point does not say what the measurement was.
+      if isRest { exemplar.attributes.merge(attributes) { $1 } }
       if series[index].exemplars == nil { series[index].exemplars = makeReservoir() }
       series[index].exemplars?.offer(exemplar, bucket: bucket)
     }
     return isAtLimit
   }
 
-  /// The series of `attributes`, or the one for all others when there are too many.
+  /// The series of `attributes`, which is made when there is none.
   private mutating func index(of attributes: [String: AttributeValue]) -> (Int, isNew: Bool) {
     if let index = indices[.map(attributes)] { return (index, false) }
-    var attributes = attributes
-    if series.count >= Self.limit {
-      attributes = Self.overflow
-      if let index = indices[.map(attributes)] { return (index, false) }
-    }
     indices[.map(attributes)] = series.count
     series.append(Series(attributes: attributes, value: .int(0)))
     return (series.count - 1, true)
@@ -92,12 +100,11 @@ struct SeriesTable: Sendable {
 
   /// The attributes and the value of each series, without the one for all others.
   var entries: [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)] {
-    let overflow = indices[.map(Self.overflow)]
-    return series.enumerated().filter { $0.offset != overflow }.map { ($0.element.attributes, $0.element.value) }
+    series.enumerated().filter { $0.offset != restIndex }.map { ($0.element.attributes, $0.element.value) }
   }
 
   /// What did not fit in a series of its own.
-  var rest: Telemetry.MetricValue? { indices[.map(Self.overflow)].map { series[$0].value } }
+  var rest: Telemetry.MetricValue? { restIndex.map { series[$0].value } }
 
   /// Begins the next interval, which has nothing before `time`.
   mutating func begin(at time: UInt64) { start = Swift.max(start, time) }
