@@ -146,9 +146,11 @@ package final class MemoryMetricReader: MetricReader {
   /// Calls the callbacks and returns what this reader has not collected yet, or the totals.
   package func collect() -> [MetricData] {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return [] }
-    let collection = pipeline.queue.sync { pipeline.collect(for: number, until: .now() + patience) }
-    pipeline.deliver(collection, to: number)
-    return collection.metrics.filter { !$0.token.isRetired }.map(\.item)
+    return pipeline.queue.sync {
+      let collection = pipeline.collect(for: number, until: .now() + patience)
+      pipeline.deliver(collection, to: number)
+      return collection.metrics.filter { !$0.token.isRetired }.map(\.item)
+    }
   }
 
   package var isQuick: Bool { true }

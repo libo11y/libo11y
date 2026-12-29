@@ -771,7 +771,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     #expect(try received(server) == ["c", "c", "c"])
   }
 
-  /// A collection can wait for a callback longer than a shutdown has time.
+  /// A blocked collection queue cannot hold up shutdown.
   @Test func aShutdownDoesNotWaitForACollection() async throws {
     let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
     defer { server.stop() }
@@ -779,15 +779,23 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let telemetry = try make(server, Self.onlyMetrics) { error in errors.withLock { $0.append("\(error)") } }
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    // Something else holds up the collections.
-    telemetry.metrics.queue.async { release.wait() }
+    // The timeout keeps a regression from hanging the suite. Only the caller should release this queue.
+    let expired = Lock(false)
+    telemetry.metrics.queue.async {
+      if release.wait(timeout: .now() + .seconds(5 * slowness)) == .timedOut { expired.withLock { $0 = true } }
+    }
     telemetry.counter("c").add(1)
-    let start = Clock.monotonic()
-    let report = await telemetry.shutdown(timeout: .milliseconds(300))
-    #expect(!report.metrics.isEmpty && seconds(since: start) < 60)
+    // Check the completion itself. On a busy cooperative pool the test task can resume much later.
+    let report: Telemetry.ExportReport = await withCheckedContinuation { continuation in
+      telemetry.shutdown(by: .now() + .milliseconds(300)) { report in
+        release.signal()
+        continuation.resume(returning: report)
+      }
+    }
+    #expect(!report.metrics.isEmpty)
     #expect(errors.withLock { $0.contains("timed out: the metrics were not collected in time") })
-    release.signal()
     telemetry.metrics.queue.sync {}
+    #expect(!expired.withLock { $0 }, "shutdown returned before the collection queue was released")
     #expect(server.connectionCount == 0, "what was collected late does not go out")
   }
 

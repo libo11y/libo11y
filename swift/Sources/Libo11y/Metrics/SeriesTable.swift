@@ -27,8 +27,7 @@ struct SeriesTable: Sendable {
   private var series: [Series] = []
   /// Where the series with these attributes is. `AttributeValue` compares bytes, which Swift's `String` does not.
   private var indices: [AttributeValue: Int] = [:]
-  /// Where the series for all others is, once something did not fit.
-  private var restIndex: Int?
+  private var latestExemplar: UInt64 = 0
 
   init(_ aggregation: MetricStream.Aggregation, start: UInt64) {
     self.aggregation = aggregation
@@ -40,13 +39,12 @@ struct SeriesTable: Sendable {
   /// Adds one measurement, and returns whether its sum has reached the limit of its numbers. One that does not fit
   /// goes to the series for all others.
   mutating func add(
-    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil,
-    fits: Bool = true
+    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil
   ) -> Bool {
-    let known = fits ? indices[.map(attributes)] : nil
-    let isRest = known == nil && (!fits || series.count - (restIndex == nil ? 0 : 1) >= Self.limit)
+    let known = indices[.map(attributes)]
+    // The overflow point can share its attributes with an ordinary series. That never frees a place.
+    let isRest = known == nil && series.count >= Self.limit
     let (index, isNew) = known.map { ($0, false) } ?? index(of: isRest ? Self.overflow : attributes)
-    if isRest { restIndex = index }
     var (isAtLimit, bucket) = (false, 0)
     switch aggregation {
     case .lastValue: series[index].value = value
@@ -62,16 +60,17 @@ struct SeriesTable: Sendable {
       if isNew { series[index].bucketCounts = Array(repeating: 0, count: bounds.count + 1) }
       series[index].bucketCounts[bucket] += 1
       series[index].count += 1
-      if hasSum {
+      series[index].min = Swift.min(series[index].min, number)
+      if hasSum, series[index].min >= 0 {
         let sum = Telemetry.MetricValue.double(series[index].sum).adding(.double(number))
         (series[index].sum, isAtLimit) = (sum.sum.double, sum.isAtLimit)
       }
-      series[index].min = Swift.min(series[index].min, number)
       series[index].max = Swift.max(series[index].max, number)
     }
     if var exemplar {
       // Read where the measurement goes in, so it lies in the interval of its point.
       exemplar.time = Swift.max(Clock.now(), start)
+      latestExemplar = Swift.max(latestExemplar, exemplar.time)
       // The point does not say what the measurement was.
       if isRest { exemplar.attributes.merge(attributes) { $1 } }
       if series[index].exemplars == nil { series[index].exemplars = makeReservoir() }
@@ -98,21 +97,13 @@ struct SeriesTable: Sendable {
   /// As OpenTelemetry suggests, as many as there are processors, but a large machine needs no more than eight.
   private static let reservoirSize = Swift.min(ProcessInfo.processInfo.activeProcessorCount, 8)
 
-  /// The attributes and the value of each series, without the one for all others.
-  var entries: [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)] {
-    series.enumerated().filter { $0.offset != restIndex }.map { ($0.element.attributes, $0.element.value) }
-  }
-
-  /// What did not fit in a series of its own.
-  var rest: Telemetry.MetricValue? { restIndex.map { series[$0].value } }
-
   /// Begins the next interval, which has nothing before `time`.
   mutating func begin(at time: UInt64) { start = Swift.max(start, time) }
 
   /// Returns what is here at `time`. A table of changes then starts again.
   mutating func collect(_ temporality: Temporality, at time: UInt64) -> MetricData.Content {
     // Somebody can have set the clock back, or made the instrument after the collection read it.
-    let time = Swift.max(time, start)
+    let time = Swift.max(time, start, latestExemplar)
     var exemplars: [[MetricData.Exemplar]] = []
     for index in series.indices { exemplars.append(series[index].exemplars?.collect() ?? []) }
     let content: MetricData.Content
@@ -141,9 +132,134 @@ struct SeriesTable: Sendable {
   }
 }
 
-extension [Double] {
+/// A callback reports only sums or last values. Keep its labels separate until we know which callbacks returned.
+/// In particular, the overflow of a report is never an application label, even if the two look alike on the wire.
+struct ObservationTable: Sendable {
+  struct Entry: Sendable {
+    let attributes: [String: AttributeValue]
+    var value: Telemetry.MetricValue
+    var order: Int
+
+    var bytes: [UInt8] {
+      var writer = ProtobufWriter()
+      writer.attributes(1, attributes)
+      return writer.bytes
+    }
+  }
+
+  enum Limit { case skip, overflow, shared }
+
+  private let limit: Limit
+  private let isGauge: Bool
+  private var indices: [AttributeValue: Int] = [:]
+  private(set) var entries: [Entry] = []
+  private(set) var isCut = false
+  private var rest: Entry?
+  private var order = 0
+  private var ranked: [(bytes: [UInt8], index: Int)] = []
+
+  init(_ limit: Limit, isGauge: Bool = false) {
+    self.limit = limit
+    self.isGauge = isGauge
+  }
+
+  var isEmpty: Bool { entries.isEmpty }
+
+  mutating func add(_ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue]) -> Bool {
+    order += 1
+    return insert(Entry(attributes: attributes, value: value, order: order))
+  }
+
+  private mutating func insert(_ entry: Entry) -> Bool {
+    let key = AttributeValue.map(entry.attributes)
+    if let index = indices[key] {
+      if isGauge {
+        entries[index] = entry
+        return false
+      }
+      let result = entries[index].value.adding(entry.value)
+      entries[index].value = result.sum
+      return result.isAtLimit
+    }
+    if entries.count < SeriesTable.limit {
+      indices[key] = entries.count
+      entries.append(entry)
+      return false
+    }
+    if limit == .skip {
+      isCut = true
+      return false
+    }
+    guard limit == .shared, let index = place(for: entry.bytes) else { return overflow(entry) }
+    let displaced = entries[index]
+    indices[.map(displaced.attributes)] = nil
+    indices[key] = index
+    entries[index] = entry
+    return overflow(displaced)
+  }
+
+  /// With several callbacks, use the same ordering locally and when combining their reports. A series outside
+  /// the first 2,000 in one report cannot be among the first 2,000 in their union, so no series gets split.
+  /// Only a full table pays for ordering.
+  private mutating func place(for bytes: [UInt8]) -> Int? {
+    if ranked.isEmpty {
+      ranked = entries.enumerated().map { ($0.element.bytes, $0.offset) }
+      ranked.sort { $0.bytes.lexicographicallyPrecedes($1.bytes) }
+    }
+    let position = ranked.partitioningIndex { !$0.bytes.lexicographicallyPrecedes(bytes) }
+    guard position < ranked.count else { return nil }
+    let index = ranked.removeLast().index
+    ranked.insert((bytes, index), at: position)
+    return index
+  }
+
+  private mutating func overflow(_ entry: Entry) -> Bool {
+    if let previous = rest {
+      if !isGauge {
+        let result = previous.value.adding(entry.value)
+        rest?.value = result.sum
+        return result.isAtLimit
+      }
+      if previous.order > entry.order { return false }
+    }
+    rest = Entry(attributes: SeriesTable.overflow, value: entry.value, order: entry.order)
+    return false
+  }
+
+  /// Orders observations within one callback and the callbacks in registration order.
+  mutating func merge(_ other: Self) -> Bool {
+    var isAtLimit = false
+    for var entry in other.entries {
+      entry.order += order
+      if insert(entry) { isAtLimit = true }
+    }
+    if var rest = other.rest {
+      rest.order += order
+      if overflow(rest) { isAtLimit = true }
+    }
+    order += other.order
+    return isAtLimit
+  }
+
+  /// Only here can an ordinary label and the overflow have the same destination.
+  func write(to table: inout SeriesTable) -> Bool {
+    var isAtLimit = false
+    for entry in entries {
+      if table.add(entry.value, entry.attributes) { isAtLimit = true }
+    }
+    if let rest {
+      if isGauge, let index = indices[.map(SeriesTable.overflow)], entries[index].order > rest.order {
+        return isAtLimit
+      }
+      if table.add(rest.value, SeriesTable.overflow) { isAtLimit = true }
+    }
+    return isAtLimit
+  }
+}
+
+extension Array {
   /// The first index whose element fulfils `condition`, which holds for all after it too.
-  fileprivate func partitioningIndex(_ condition: (Double) -> Bool) -> Int {
+  fileprivate func partitioningIndex(_ condition: (Element) -> Bool) -> Int {
     var (low, high) = (0, count)
     while low < high {
       let middle = (low + high) / 2

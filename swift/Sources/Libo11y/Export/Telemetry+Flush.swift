@@ -276,6 +276,8 @@ extension Telemetry {
     // The timer comes last, so it finds what the exports have said, also when there is no time at all.
     let end = DispatchQueue.timers.async(atDeadline: deadline) { [weak self, signals] in
       // A handle that is gone by then has reported.
+      // A shorter timeout of a second caller must not end the first caller's collection.
+      if case .start = step { self?.metrics.stopRecording() }
       let progress = self?.shutdownProgress.withLock { $0 }
       once(progress?.partialReport ?? ExportReport(unfinished: signals))
     }
@@ -296,6 +298,9 @@ extension Telemetry {
     let progress = gather(
       until: deadline.reserved(0.5),
       { report in
+        // Publish the cutoff before any caller sees the final report. Releasing a callback can itself
+        // call shutdown, so it must wait until finishShutdown has published the report.
+        self.metrics.stopRecording()
         queue.async {
           self.finishShutdown(report, by: deadline, waitsForHandler: waitsForHandler)
           completion(report)

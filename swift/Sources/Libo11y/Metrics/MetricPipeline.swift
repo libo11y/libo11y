@@ -20,9 +20,10 @@ package final class MetricPipeline: Sendable {
     var callbacks: [ObservableCallback] = []
     /// How many of the first callbacks are of libo11y itself.
     var ownCallbackCount = 0
+    /// By reader, the grant of an application report taken but not handed to the exporter yet.
+    var pendingObservations: [Int: RecordingToken] = [:]
     /// The number of the last callback.
     var lastCallback = 0
-    var isStopped = false
   }
 
   private let settings: Settings
@@ -31,6 +32,8 @@ package final class MetricPipeline: Sendable {
   private let bind: ObservableCallback.Binder
   let report: @Sendable (any Error) -> Void
   private let state = Lock(State())
+  /// A deadline can end recording before the shutdown queue gets to release the callbacks.
+  private let stopped = Lock(false)
   /// Collections run here, one after another. While one waits for a callback it holds up a thread, but no caller.
   let queue = DispatchQueue(label: "ing.o11y.libo11y.metrics", qos: .utility)
 
@@ -56,9 +59,13 @@ package final class MetricPipeline: Sendable {
     }
     var problems: [String] = []
     let instrument = state.withLock { state -> Instrument? in
-      if state.isStopped { return nil }
+      if isStopped { return nil }
       let key = definition.withLowercaseName
       if let index = state.indices[key] {
+        let name = state.instruments[index].definition.name
+        if name != definition.name {
+          problems.append("the instrument \(definition.name) already exists as \(name). It keeps its first spelling")
+        }
         if let buckets, buckets != state.buckets[index] ?? MetricStream.defaultBounds {
           problems.append("the histogram \(definition.name) exists with other buckets, which it keeps")
         }
@@ -70,8 +77,7 @@ package final class MetricPipeline: Sendable {
       }
       let instrument = Instrument(
         definition, streams, settings.temporalities.map { $0.temporality(of: definition.kind) }, policy,
-        settings.filter,
-        gate.token, report: report)
+        settings.filter, gate.token, stopped: stopped, report: report)
       state.indices[key] = state.instruments.count
       state.buckets[state.instruments.count] = buckets
       state.instruments.append(instrument)
@@ -85,7 +91,7 @@ package final class MetricPipeline: Sendable {
   func observe(_ instrument: Instrument, _ body: @escaping @Sendable (ObservationList) -> Void) -> Int? {
     if settings.temporalities.isEmpty || instrument.streams.isEmpty { return nil }
     return state.withLock { state in
-      if state.isStopped { return nil }
+      if isStopped { return nil }
       state.lastCallback += 1
       state.callbacks.append(ObservableCallback(state.lastCallback, instrument, bind, body))
       instrument.add(callback: state.lastCallback)
@@ -116,23 +122,33 @@ package final class MetricPipeline: Sendable {
   /// totals. Call it on `queue`, and ``deliver(_:to:)`` once somebody else is responsible for the metrics.
   func collect(for reader: Int, until limit: DispatchTime) -> Collection {
     var collection = Collection()
-    guard let token = gate.token else { return collection }
-    let (group, callbacks) = (DispatchGroup(), state.withLock { $0.callbacks })
-    for instrument in state.withLock({ $0.instruments }) { instrument.beginCollection(for: reader) }
-    var admissions: [ObjectIdentifier: Admission] = [:]
-    let runs = callbacks.map { callback in
-      let admission = admissions[ObjectIdentifier(callback.instrument), default: Admission()]
-      admissions[ObjectIdentifier(callback.instrument)] = admission
-      return (callback: callback, list: callback.start(for: reader, token, admission, group))
+    guard !isStopped, let token = gate.token else { return collection }
+    let group = DispatchGroup()
+    let callbacks = state.withLock { state in
+      for instrument in state.instruments where instrument.definition.kind.isObservable {
+        instrument.beginCollection(for: reader)
+      }
+      return state.callbacks
     }
-    // Only open lists may keep the shared labels while we wait.
-    admissions.removeAll()
+    let counts = Dictionary(callbacks.map { (ObjectIdentifier($0.instrument), 1) }, uniquingKeysWith: +)
+    let runs = callbacks.map { callback in
+      let shared = (counts[ObjectIdentifier(callback.instrument)] ?? 0) > 1
+      return (callback: callback, list: callback.start(for: reader, token, shared: shared, group))
+    }
     _ = group.wait(timeout: limit)
     var reports: [ObjectIdentifier: [Instrument.Report]] = [:]
     var missing: Set<ObjectIdentifier> = []
     for (callback, list) in runs where !callback.isCancelled {
       let instrument = ObjectIdentifier(callback.instrument)
       if let tables = list?.take() {
+        // A view can block after this point. Cancelling its callback must not hide the pending export.
+        if tables.contains(where: { !$0.isEmpty }) {
+          state.withLock { state in
+            if callback.number > state.ownCallbackCount, !token.isRetired, !isStopped {
+              state.pendingObservations[reader] = token
+            }
+          }
+        }
         reports[instrument, default: []].append((callback.number, tables))
       } else if !token.isRetired {
         missing.insert(instrument)
@@ -160,9 +176,10 @@ package final class MetricPipeline: Sendable {
     return collection
   }
 
-  /// The exporter of `reader` has `collection`, or has said that it is lost.
+  /// The exporter of `reader` has `collection`, or has said that it is lost. Call on `queue` before collecting again.
   func deliver(_ collection: Collection, to reader: Int) {
     for (instrument, count) in collection.counts { instrument.deliver(count, to: reader) }
+    state.withLock { $0.pendingObservations[reader] = nil }
   }
 
   /// How many instruments have measured something that `reader` has not collected.
@@ -173,27 +190,37 @@ package final class MetricPipeline: Sendable {
   /// Whether the application loses something when `reader` does not collect any more. What libo11y measures itself is
   /// no such thing.
   func hasNews(for reader: Int) -> Bool {
-    gate.token != nil
-      && (state.withLock { $0.callbacks.count > $0.ownCallbackCount } || newsCount(for: reader) > 0)
+    guard let token = gate.token else { return false }
+    let observed = state.withLock {
+      $0.callbacks.count > $0.ownCallbackCount || $0.pendingObservations[reader] === token
+    }
+    return observed || newsCount(for: reader) > 0
   }
 
   /// Forgets what was measured under a grant that has ended.
   func discard() {
-    let (instruments, callbacks) = state.withLock { ($0.instruments, $0.callbacks) }
+    let (instruments, callbacks) = state.withLock { state in
+      state.pendingObservations = state.pendingObservations.filter { !$0.value.isRetired }
+      return (state.instruments, state.callbacks)
+    }
     for callback in callbacks { callback.discard() }
     for instrument in instruments { instrument.discard() }
   }
 
-  var isStopped: Bool { state.withLock { $0.isStopped } }
+  var isStopped: Bool { stopped.withLock { $0 } }
+
+  func stopRecording() { stopped.withLock { $0 = true } }
 
   /// Nobody collects any more. This frees what was measured and the callbacks, which can hold parts of the application.
   func stop() {
+    stopRecording()
     let (instruments, callbacks) = state.withLock { state in
-      defer { (state.isStopped, state.callbacks) = (true, []) }
+      state.pendingObservations = [:]
+      defer { state.callbacks = [] }
       return (state.instruments, state.callbacks)
     }
-    for callback in callbacks { callback.cancel() }
     for instrument in instruments { instrument.stop() }
+    for callback in callbacks { callback.cancel() }
   }
 }
 
@@ -203,34 +230,16 @@ extension Instrument.Definition {
   }
 }
 
-/// Decides which series the callbacks of one instrument have in a collection. Together they have as many as a metric
-/// can, so a series that one of them has is the same in the others.
-private final class Admission: Sendable {
-  /// By stream.
-  private let admitted = Lock<[Int: Set<AttributeValue>]>([:])
-
-  func admits(_ attributes: [String: AttributeValue], _ stream: Int) -> Bool {
-    admitted.withLock { admitted in
-      if admitted[stream, default: []].count >= SeriesTable.limit {
-        return admitted[stream]?.contains(.map(attributes)) == true
-      }
-      admitted[stream, default: []].insert(.map(attributes))
-      return true
-    }
-  }
-}
-
 /// What a callback reports in one collection. It has no more series than a metric can.
 final class ObservationList: Sendable {
   private enum Phase { case open, finished, closed }
 
   private struct State {
-    var tables: [SeriesTable]
-    var admission: Admission?
+    var tables: [ObservationTable]
     var phase = Phase.open
 
     mutating func close() {
-      (phase, tables, admission) = (.closed, [], nil)
+      (phase, tables) = (.closed, [])
     }
   }
 
@@ -239,25 +248,24 @@ final class ObservationList: Sendable {
   private let token: RecordingToken
   private let state: Lock<State>
 
-  fileprivate init(_ instrument: Instrument, _ reader: Int, _ token: RecordingToken, _ admission: Admission) {
+  fileprivate init(_ instrument: Instrument, _ reader: Int, _ token: RecordingToken, shared: Bool) {
     self.instrument = instrument
     self.reader = reader
     self.token = token
-    state = Lock(State(tables: instrument.makeTables(for: reader), admission: admission))
+    state = Lock(State(tables: instrument.makeTables(for: reader, shared: shared)))
   }
 
   func add(_ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue]) {
     if token.isRetired { return close() }
-    guard state.withLock({ $0.phase == .open }), let parts = instrument.parts(of: value, attributes, for: reader) else {
+    guard state.withLock({ $0.phase == .open }), let parts = instrument.parts(of: value, attributes, for: reader, token)
+    else {
       return
     }
     let isAtLimit = state.withLock { state in
-      guard let admission = state.admission else { return false }
+      guard state.phase == .open, !token.isRetired, !instrument.isStopped else { return false }
       var isAtLimit = false
       for (index, part) in parts.enumerated() {
-        // The changes of a series come from its own callback, whatever the others have.
-        let fits = instrument.reportsChanges(to: reader) || admission.admits(part, index)
-        let result = state.tables[index].add(value, part, fits: fits)
+        let result = state.tables[index].add(value, part)
         isAtLimit = isAtLimit || result
       }
       return isAtLimit
@@ -266,15 +274,15 @@ final class ObservationList: Sendable {
   }
 
   var isFinished: Bool { state.withLock { $0.phase == .finished } }
-  var isEmpty: Bool { state.withLock { $0.admission == nil && $0.tables.allSatisfy(\.isEmpty) } }
+  var isEmpty: Bool { state.withLock { $0.tables.allSatisfy(\.isEmpty) } }
 
   /// The callback has returned.
   fileprivate func finish() {
-    state.withLock { if $0.phase == .open { ($0.phase, $0.admission) = (.finished, nil) } }
+    state.withLock { if $0.phase == .open { $0.phase = .finished } }
   }
 
   /// Returns everything when the callback has returned. Otherwise nobody waits for it any more.
-  fileprivate func take() -> [SeriesTable]? {
+  fileprivate func take() -> [ObservationTable]? {
     state.withLock { state in
       defer { state.close() }
       return state.phase == .finished ? state.tables : nil
@@ -322,9 +330,9 @@ final class ObservableCallback: Sendable {
 
   /// Calls the code, unless it is cancelled or has not returned from an earlier call.
   fileprivate func start(
-    for reader: Int, _ token: RecordingToken, _ admission: Admission, _ group: DispatchGroup
+    for reader: Int, _ token: RecordingToken, shared: Bool, _ group: DispatchGroup
   ) -> ObservationList? {
-    let list = ObservationList(instrument, reader, token, admission)
+    let list = ObservationList(instrument, reader, token, shared: shared)
     let body = state.withLock { state -> (@Sendable (ObservationList) -> Void)? in
       guard !state.isRunning, let body = state.body else { return nil }
       (state.list, state.isRunning) = (list, true)
@@ -333,7 +341,7 @@ final class ObservableCallback: Sendable {
     guard let body else { return nil }
     group.enter()
     queue.async { [self] in
-      bind(token) { body(list) }
+      if !token.isRetired, !instrument.isStopped, !isCancelled { bind(token) { body(list) } }
       list.finish()
       state.withLock { $0.isRunning = false }
       group.leave()

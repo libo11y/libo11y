@@ -36,7 +36,6 @@ final class Instrument: Sendable {
     /// The callbacks that are not cancelled.
     var callbacks: Set<Int> = []
     var reported: Set<Problem> = []
-    var isStopped = false
 
     mutating func clear() {
       (token, tables, observed) = (nil, [], [])
@@ -51,17 +50,22 @@ final class Instrument: Sendable {
   private let filter: Telemetry.ExemplarFilter
   private let report: @Sendable (any Error) -> Void
   private let state: Lock<State>
+  private let stopped: Lock<Bool>
+
+  var isStopped: Bool { stopped.withLock { $0 } }
 
   /// `temporalities` has the one that each reader wants.
   init(
     _ definition: Definition, _ streams: [MetricStream], _ temporalities: [Temporality], _ policy: SensitivityPolicy,
-    _ filter: Telemetry.ExemplarFilter, _ token: RecordingToken?, report: @escaping @Sendable (any Error) -> Void
+    _ filter: Telemetry.ExemplarFilter, _ token: RecordingToken?, stopped: Lock<Bool>,
+    report: @escaping @Sendable (any Error) -> Void
   ) {
     self.definition = definition
     self.streams = streams
     self.temporalities = temporalities
     self.policy = policy
     self.filter = filter
+    self.stopped = stopped
     self.report = report
     state = Lock(State(delivered: temporalities.map { _ in 0 }))
     // Totals count from here.
@@ -70,26 +74,37 @@ final class Instrument: Sendable {
 
   /// What one stream keeps of a measurement.
   private struct Part {
-    let attributes: [String: AttributeValue]
+    var attributes: [String: AttributeValue]
     var exemplar: MetricData.Exemplar?
   }
 
   /// Applies the policy and the views, which are code of the application, so no lock is held.
-  private func split(_ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil) -> [Part] {
+  private func split(
+    _ attributes: [String: AttributeValue], _ token: RecordingToken, _ exemplar: MetricData.Exemplar? = nil
+  ) -> [Part]? {
     var attributes = attributes
     policy.applyToMetric(&attributes)
-    return streams.map { stream in
-      guard let keeps = stream.keepsAttribute else { return Part(attributes: attributes, exemplar: exemplar) }
-      let kept = attributes.filter { keeps($0.key) }
-      var part = Part(attributes: kept, exemplar: exemplar)
-      if kept.count < attributes.count { part.exemplar?.attributes = attributes.filter { kept[$0.key] == nil } }
-      return part
+    var parts: [Part] = []
+    for stream in streams {
+      var part = Part(attributes: attributes, exemplar: exemplar)
+      if let keeps = stream.keepsAttribute {
+        // A filter can end the grant or shut down the handle itself.
+        for (key, value) in attributes {
+          guard !token.isRetired, !isStopped else { return nil }
+          if !keeps(key) {
+            part.attributes[key] = nil
+            part.exemplar?.attributes[key] = value
+          }
+        }
+      }
+      parts.append(part)
     }
+    return parts
   }
 
   /// Whether work with `token` may go in. What an earlier grant left is forgotten then.
   private func accept(_ token: RecordingToken, _ state: inout State) -> Bool {
-    if token.isRetired || state.isStopped { return false }
+    if token.isRetired || isStopped { return false }
     let token = token.handleToken
     if state.token !== token {
       let now = Clock.now()
@@ -134,14 +149,14 @@ final class Instrument: Sendable {
     _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ span: Telemetry.SpanContext?,
     _ token: RecordingToken
   ) {
-    guard !streams.isEmpty, !temporalities.isEmpty, isUsable(value) else { return }
+    guard !streams.isEmpty, !temporalities.isEmpty, !isStopped, !token.isRetired, isUsable(value) else { return }
     // An exemplar cannot outlive the grant of its span, which another handle may end.
     let span = span.flatMap { $0.provenance.joined(to: token) === token ? $0 : nil }
     var exemplar: MetricData.Exemplar?
     if filter.allows(span) {
       exemplar = .init(value: value, traceID: span?.traceID, spanID: span?.spanID)
     }
-    let parts = split(attributes, exemplar)
+    guard let parts = split(attributes, token, exemplar) else { return }
     let isAtLimit = state.withLock { state in
       guard accept(token, &state) else { return false }
       state.recorded += 1
@@ -172,13 +187,8 @@ final class Instrument: Sendable {
   /// Forgets everything whose grant has ended.
   func discard() { state.withLock { if $0.token?.isRetired == true { $0.clear() } } }
 
-  /// Forgets everything, and measures nothing any more.
-  func stop() {
-    state.withLock { state in
-      state.isStopped = true
-      state.clear()
-    }
-  }
+  /// Forgets everything once the pipeline has stopped.
+  func stop() { state.withLock { $0.clear() } }
 
   /// Returns what `reader` has not collected yet, or the totals, and how many measurements that covers.
   func collect(for reader: Int, _ token: RecordingToken) -> (metrics: [MetricData], count: Int) {
@@ -222,11 +232,31 @@ extension Instrument {
     /// Those of cancelled callbacks. A new one that reports such a series goes on with it, until a collection has gone
     /// by without it.
     var left = Baselines()
-    /// Whether a collection has begun, and whether one of `left` came after that. It says nothing about those.
+    /// A collection can end a series cancelled before it, but says nothing about later cancellations.
     var isCollecting = false
-    var hasLateLeft = false
+    var late: Set<Int> = []
+    var lateWasCut = false
     /// By stream, when each series of a total began. One that was away begins again.
     var starts: [[AttributeValue: UInt64]]
+
+    mutating func cancel(_ baselines: Baselines) {
+      left.merge(baselines) { $0.adding($1).sum }
+      guard isCollecting else { return }
+      // Mark the retained keys in the same bounded history, including totals shared by several callbacks.
+      for key in baselines.values.keys {
+        if left.values[key] != nil { late.insert(key) } else { lateWasCut = true }
+      }
+      if baselines.isCut { lateWasCut = true }
+    }
+
+    mutating func endCollection(complete: Bool) {
+      if complete {
+        left.values = left.values.filter { late.contains($0.key) }
+        left.isCut = lateWasCut
+      }
+      late = []
+      (isCollecting, lateWasCut) = (false, false)
+    }
   }
 
   /// The last value of each series that a callback reported.
@@ -254,7 +284,7 @@ extension Instrument {
   }
 
   /// What a callback reported, by its number.
-  typealias Report = (callback: Int, tables: [SeriesTable])
+  typealias Report = (callback: Int, tables: [ObservationTable])
 
   func add(callback: Int) { state.withLock { _ = $0.callbacks.insert(callback) } }
 
@@ -265,8 +295,7 @@ extension Instrument {
         guard let baselines = state.observed[reader].baselines.removeValue(forKey: callback) else { continue }
         // Under a grant nobody knows whether a new callback counts the same thing.
         if state.token?.canRetire == false {
-          state.observed[reader].left.merge(baselines) { $0.adding($1).sum }
-          state.observed[reader].hasLateLeft = state.observed[reader].isCollecting
+          state.observed[reader].cancel(baselines)
         }
       }
     }
@@ -274,6 +303,7 @@ extension Instrument {
 
   /// `reader` begins to collect. ``observe(_:isComplete:for:_:)`` ends that.
   func beginCollection(for reader: Int) {
+    guard reportsChanges(to: reader) else { return }
     state.withLock { if !$0.observed.isEmpty { $0.observed[reader].isCollecting = true } }
   }
 
@@ -283,17 +313,17 @@ extension Instrument {
 
   /// Tables for what a callback reports to `reader`: one for each stream, or a single one for each series as it was
   /// reported.
-  func makeTables(for reader: Int) -> [SeriesTable] {
-    if reportsChanges(to: reader) { return [SeriesTable(.sum(isMonotonic: definition.kind.isMonotonic), start: 0)] }
-    return streams.map { SeriesTable($0.aggregation, start: 0) }
+  func makeTables(for reader: Int, shared: Bool = false) -> [ObservationTable] {
+    if reportsChanges(to: reader) { return [ObservationTable(.skip)] }
+    return streams.map { ObservationTable(shared ? .shared : .overflow, isGauge: $0.aggregation == .lastValue) }
   }
 
-  /// Returns what to add to each table that ``makeTables(for:)`` gave, or nil for a value that does not count.
+  /// Returns what to add to each report table, or nil for a value that does not count.
   func parts(
-    of value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], for reader: Int
+    of value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], for reader: Int, _ token: RecordingToken
   ) -> [[String: AttributeValue]]? {
-    guard isUsable(value) else { return nil }
-    return reportsChanges(to: reader) ? [attributes] : split(attributes).map(\.attributes)
+    guard !isStopped, isUsable(value) else { return nil }
+    return reportsChanges(to: reader) ? [attributes] : split(attributes, token)?.map(\.attributes)
   }
 
   /// Tells that a sum in a report has reached its limit.
@@ -308,18 +338,13 @@ extension Instrument {
   ) -> [MetricData] {
     let time = Clock.now()
     let isDelta = reportsChanges(to: reader)
-    let taken = state.withLock { state -> (last: UInt64, changes: [Measurement])? in
+    let taken = state.withLock { state -> (last: UInt64, reports: [Report], changes: [Measurement])? in
       guard accept(token, &state) else { return nil }
+      let active = reports.filter { state.callbacks.contains($0.callback) }
       let last = state.observed[reader].last
       state.observed[reader].last = max(last, time)
-      var changes: [Measurement] = []
-      if isDelta {
-        let active = reports.filter { state.callbacks.contains($0.callback) }
-        changes = self.changes(active, token, &state.observed[reader])
-      }
-      if isComplete, !state.observed[reader].hasLateLeft { state.observed[reader].left = Baselines() }
-      (state.observed[reader].isCollecting, state.observed[reader].hasLateLeft) = (false, false)
-      return (last, changes)
+      let changes = isDelta ? self.changes(active, isComplete, token, &state.observed[reader]) : []
+      return (last, active, changes)
     }
     guard let taken else { return [] }
 
@@ -327,25 +352,24 @@ extension Instrument {
     var tables = streams.map { SeriesTable($0.aggregation, start: taken.last) }
     var isAtLimit = false
     for change in taken.changes {
-      for (stream, part) in split(change.attributes).enumerated() {
+      guard !token.isRetired, !isStopped, let parts = split(change.attributes, token) else { return [] }
+      for (stream, part) in parts.enumerated() {
         let result = tables[stream].add(change.value, part.attributes)
         isAtLimit = isAtLimit || result
       }
     }
-    for report in isDelta ? [] : reports {
-      for (stream, table) in report.tables.enumerated() {
-        for (attributes, value) in table.entries {
-          let result = tables[stream].add(value, attributes)
-          isAtLimit = isAtLimit || result
+    if !isDelta, let first = taken.reports.first {
+      for stream in tables.indices {
+        var total = first.tables[stream]
+        for report in taken.reports.dropFirst() {
+          if total.merge(report.tables[stream]) { isAtLimit = true }
         }
-        if let rest = table.rest {
-          let result = tables[stream].add(rest, SeriesTable.overflow, fits: false)
-          isAtLimit = isAtLimit || result
-        }
+        if total.write(to: &tables[stream]) { isAtLimit = true }
       }
     }
+    guard !token.isRetired, !isStopped else { return [] }
     if isAtLimit { tell(.limit) }
-    if isDelta, reports.contains(where: { $0.tables.contains { $0.rest != nil } }) { tell(.sources) }
+    if isDelta, taken.reports.contains(where: { $0.tables[0].isCut }) { tell(.sources) }
 
     var contents = tables.indices.map { stream in
       tables[stream].isEmpty ? nil : tables[stream].collect(isDelta ? .delta : .cumulative, at: time)
@@ -368,15 +392,29 @@ extension Instrument {
     definition.kind.isMonotonic && value < baseline ? value : value.subtracting(baseline)
   }
 
-  private func changes(_ reports: [Report], _ token: RecordingToken, _ observed: inout Observed) -> [Measurement] {
+  private func changes(
+    _ reports: [Report], _ isComplete: Bool, _ token: RecordingToken, _ observed: inout Observed
+  ) -> [Measurement] {
+    // A missing report can contain any part of a replacement total. A truncated report can only
+    // contribute to a known total if we have that series in its retained prefix.
+    let truncated = reports.filter { $0.tables[0].isCut }
+    var comparable = isComplete ? Set(observed.left.values.keys).subtracting(observed.late) : []
+    for report in truncated where !comparable.isEmpty {
+      comparable.formIntersection(report.tables[0].entries.map { Self.hash($0.attributes) })
+    }
     var changes: [Measurement] = []
     // When several callbacks replace others for the same series, only their combined totals are comparable.
     var replacements: [Int: Int] = [:]
     for report in reports {
       let before = observed.baselines[report.callback] ?? Baselines()
-      var now = Baselines(isCut: report.tables.contains { $0.rest != nil })
-      for source in report.tables.flatMap(\.entries) {
+      let table = report.tables[0]
+      var now = Baselines(isCut: table.isCut)
+      for source in table.entries {
         let key = Self.hash(source.attributes)
+        if before.values[key] == nil, observed.left.values[key] != nil, !comparable.contains(key) {
+          // Do not advance a callback's baseline before we can compare the combined totals.
+          continue
+        }
         now.values[key] = source.value
         if let baseline = before.values[key] {
           changes.append((source.attributes, change(source.value, since: baseline)))
@@ -384,10 +422,10 @@ extension Instrument {
           changes[index].value = changes[index].value.adding(source.value).sum
         } else if observed.left.values[key] != nil {
           replacements[key] = changes.count
-          changes.append(source)
+          changes.append((source.attributes, source.value))
         } else if !token.canRetire && !before.isCut && !observed.left.isCut {
           // Only count a first value if it cannot predate a grant or belong to a series we had no room for.
-          changes.append(source)
+          changes.append((source.attributes, source.value))
         }
       }
       if now.isCut { now.merge(before) { new, _ in new } }
@@ -398,6 +436,7 @@ extension Instrument {
         changes[index].value = change(changes[index].value, since: baseline)
       }
     }
+    observed.endCollection(complete: isComplete && truncated.isEmpty)
     return changes
   }
 
