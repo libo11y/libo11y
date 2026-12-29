@@ -133,6 +133,11 @@ extension Libo11y {
     parts.logs.limits = LogLimits(variables)
     parts.logs.processors = options.logProcessors
 
+    parts.metrics.views = options.metricViews
+    parts.metrics.filter = options.exemplarFilter ?? exemplarFilter(variables, report: problem)
+    parts.metricReaders = options.metricReaders
+    parts.measuresProcess = options.collectsProcessMetrics
+
     var configuration = [
       "console": options.writesLogsToConsole ? "json" : "off", "level": options.logLevel.severityText,
       "sampler": samplerName(options, variables), "propagators": propagatorSummary(parts.propagators),
@@ -157,6 +162,16 @@ extension Libo11y {
     for (rule, count) in parts.resource.violations.byRule { telemetry.violations.add(resourceRule: rule, count) }
     for rule in parts.resource.identityViolations { telemetry.violations.add(resourceRule: rule) }
     return telemetry
+  }
+
+  private static func exemplarFilter(
+    _ variables: [String: String], report: (String) -> Void
+  ) -> Telemetry.ExemplarFilter {
+    let name = trimmed(variables["OTEL_METRICS_EXEMPLAR_FILTER"] ?? "").lowercased()
+    if name.isEmpty { return .traceBased }
+    if let filter = Telemetry.ExemplarFilter(rawValue: name) { return filter }
+    report("OTEL_METRICS_EXEMPLAR_FILTER is not trace_based, always_on or always_off. Exemplars are trace_based")
+    return .traceBased
   }
 
   /// The names in `OTEL_PROPAGATORS`, or the default ones.
@@ -197,6 +212,7 @@ extension Libo11y {
     if isDisabled { return "none" }
     let isInjected =
       signal == "traces" && !options.spanProcessors.isEmpty || signal == "logs" && !options.logProcessors.isEmpty
+      || signal == "metrics" && !options.metricReaders.isEmpty
     if isInjected { return "injected" }
     if case .hermetic = options.environment { return "none" }
     let variable = "OTEL_\(signal.uppercased())_EXPORTER"

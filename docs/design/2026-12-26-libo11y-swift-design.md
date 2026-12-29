@@ -194,7 +194,8 @@ Opening the gate creates a new recording token. Closing it retires that token.
 - An open span forgets what it holds when its token is retired, and `isRecording` is false from then on.
 - Closing the gate clears series, observable baselines, exemplars and queues, and cancels sends.
 - On a RUM handle, an observable counter series without a baseline only sets one, and that value is never exported. This covers the first value after a grant, a series that appears late, one that stops and comes back, and a callback that was stuck. The cost is the first value of a new series. An observable up-down counter reports a level, so a RUM handle refuses it like a gauge.
-- A recording made inside an observable callback uses the token the callback started with.
+- What an observable callback reports belongs to the token its collection started with. Reports of a callback that returns after its collection are lost. What it records with other instruments is work of its own, like that of any other code.
+- An exemplar names a span only when that span depends on no other handle's token. Otherwise it could outlive the grant of the span.
 - While the gate is closed, or remote configuration has `enabled: false`, the HTTP client injects nothing and removes propagation headers.
 
 Closing the gate cannot recall bytes that a server already received. No new send starts, and a late reply changes nothing.
@@ -227,17 +228,23 @@ libo11y implements counters, up-down counters, histograms with explicit buckets,
 
 - One lock per instrument covers a whole recording or the whole reading of its state, so a value cannot reach the wrong series.
 - Each reader has its own aggregation state and temporality, keyed by scope and instrument identity. Building an instrument twice returns the same state.
-- An instrument that no view matches uses the default aggregation. A matching view replaces the default.
-- For each measurement the policy runs first, then the view's attribute filter, then the series limit. A stream holds 2000 series for each reader, plus one overflow series with `otel.metric.overflow=true`. Delta collection resets the count.
+- An instrument that no view matches uses the default aggregation. A matching view replaces the default. A histogram can name its own buckets, and a view wins over them. A view that cannot work is reported, and the instrument keeps what the view would have changed.
+- Names of instruments are compared without their case, as OpenTelemetry says, and the first spelling counts. Two different instruments with one name both export and are reported. A name that OpenTelemetry does not allow is reported, and the instrument measures nothing.
+- A sum takes only finite numbers, and a counter none below zero. What it does not take is reported once for each instrument.
+- For each measurement the policy runs first, then the view's attribute filter, then the series limit. A stream holds 2000 series for each reader, plus one overflow series with `otel.metric.overflow=true`. Go counts the overflow series among its 2000, and PARITY.md records the difference. Delta collection resets the count. Two sets of attributes are one series when a receiver would get the same bytes for them.
 - When a callback reports one attribute set twice in a collection, counters and up-down counters add the values and gauges keep the last one.
-- A delta observable counter reports the change since the reader's previous collection. The baseline belongs to the series as the callback reported it, before the policy or a view merges series. libo11y takes the change of each source series first and merges the changes, on every handle. It keeps a hash of the source attributes and not their values, for at most 2000 source series, and drops the rest. A series loses its baseline when its callback finishes without reporting it, as in Go. A callback that did not finish changes no baseline. A lower value than before counts as a restart from zero. Go reports a negative change there, and PARITY.md records the difference.
-- An integer sum that would overflow stays at the limit and is reported to the error handler.
-- Exemplars use the aligned histogram and fixed-size reservoirs and are kept when they have no attributes. The default filter is trace-based.
+- A delta observable counter reports the change since the reader's previous collection. The baseline belongs to the series as the callback reported it, before the policy or a view merges series. libo11y takes the change of each source series first and merges the changes, on every handle. It keeps a hash of the source attributes and not their values, for at most 2000 source series. It drops the rest and reports that. A series loses its baseline when its callback finishes without reporting it, as in Go. A callback that did not finish changes no baseline. A lower value than before counts as a restart from zero. Go reports a negative change there, and PARITY.md records the difference.
+- A sum that would overflow stays at the largest number and is reported to the error handler, once for each instrument.
+- Exemplars use the aligned histogram and fixed-size reservoirs and are kept when they have no attributes. A fixed-size one has as many places as the machine has processors, and eight at most. The default filter is trace-based, and `OTEL_METRICS_EXEMPLAR_FILTER` or an option changes it.
 - PII attributes are dropped in `drop` and `hash` mode and kept in explicit `allow` mode, as SPEC.md section 5 requires.
 
-Observable callbacks are `@Sendable`. They run on a dedicated thread with no libo11y lock held, so a callback may record other metrics. If one does not return, collection continues without it, and it is not called again until it returns.
+Observable callbacks are `@Sendable`. Each runs on a dispatch queue of its own with no libo11y lock held, so a callback may record other metrics. A collection waits for them for 2 seconds, and for half of the time that a flush has left when that is less. If one does not return, the collection continues without it, the flush and the error handler hear of it, and it is not called again until it returns.
 
-Process metrics are on by default on macOS and Linux and off on iOS.
+The metrics are collected and exported every 60 seconds, or at `OTEL_METRIC_EXPORT_INTERVAL`, and in every flush. While an export is on its way the interval does nothing: the metrics go on counting, so nothing piles up behind a slow collector and no change is lost. One collection goes out as one request, or as several when it has more than 512 metrics.
+
+Process metrics are on by default on macOS and Linux. They have the names of OpenTelemetry's conventions and are those of the Zig library. There are none on iOS, because a gateway takes no levels from a RUM handle, and all but the processor time are levels.
+
+The violations of the specification are the metric `o11y.schema.violations`. A flush without time that finds only this or process metrics to send does not count that as a failure.
 
 ### Export
 
@@ -245,7 +252,7 @@ libo11y encodes OTLP protobuf itself. The encoder writes the message types that 
 
 The settings come from the `OTEL_EXPORTER_OTLP_*` variables, where the variable of a signal wins over the general one. `Options.environment` can give them in code.
 
-- The default endpoint is `http://localhost:4318`, as OpenTelemetry specifies. A general endpoint gets `/v1/traces` or `/v1/logs` added to its path, and one of a signal is used as it is. The query stays, because some collectors take their key there.
+- The default endpoint is `http://localhost:4318`, as OpenTelemetry specifies. A general endpoint gets `/v1/traces`, `/v1/metrics` or `/v1/logs` added to its path, and one of a signal is used as it is. The query stays, because some collectors take their key there.
 - Setup fails for an endpoint that is no `http` or `https` URL, another protocol, a certificate or key file with nothing usable in it, for which libo11y asks the OpenSSL that libcurl uses, and half a client certificate. A timeout, compression or header that makes no sense is reported and left out. No message shows a password, a query or the value of a header. The text of a collector that repeats one of them is not shown either.
 - User information in an endpoint is not sent, which is reported. Nobody can replace the headers that belong to the request itself.
 
@@ -274,7 +281,7 @@ On Linux:
 
 It follows the shared retry profiles in DESIGN.md: the native server profile for a server handle, and the mobile profile with strict `Retry-After` for RUM. Both retry 408, 429, 502, 503 and 504 and network errors with jittered backoff inside the export deadline. Partial success is reported and not retried.
 
-The server profile is that of OpenTelemetry's Go exporter: 5 seconds at first, one and a half times as long each time, at most 30 seconds, and up to a half more or less. The whole export, with every try, has 10 seconds unless `OTEL_EXPORTER_OTLP_TIMEOUT` changes that, because OpenTelemetry defines it as the time for a batch. Go gives each try that long, and 30 seconds to the whole export through `OTEL_BSP_EXPORT_TIMEOUT` and `OTEL_BLRP_EXPORT_TIMEOUT`, which libo11y does not read. So here a collector that never answers costs one batch and not three times as long, and PARITY.md records the difference. When the next try would come after the deadline, the export fails at once with what went wrong. `Retry-After` can only make a wait longer.
+The server profile is that of OpenTelemetry's Go exporter: 5 seconds at first, one and a half times as long each time, at most 30 seconds, and up to a half more or less. The whole export, with every try, has 10 seconds unless `OTEL_EXPORTER_OTLP_TIMEOUT` changes that, because OpenTelemetry defines it as the time for a batch. Go gives each try that long, and 30 seconds to the whole export through `OTEL_BSP_EXPORT_TIMEOUT` and `OTEL_BLRP_EXPORT_TIMEOUT`, which libo11y does not read, and neither `OTEL_METRIC_EXPORT_TIMEOUT`. So here a collector that never answers costs one batch and not three times as long, and PARITY.md records the difference. When the next try would come after the deadline, the export fails at once with what went wrong. `Retry-After` can only make a wait longer.
 
 Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variables. Apple platforms honour the first. There setup fails with a typed error for a client certificate, because no public API makes an identity from PEM files. It never ignores the variable of an `https` endpoint. A client key with a password is refused, because OpenSSL would ask for it on the terminal.
 
@@ -283,7 +290,7 @@ Linux honours `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate variab
 `await telemetry.forceFlush(timeout:)` and `await telemetry.shutdown(timeout:)` handle the three signals at the same time under one absolute deadline, 5 seconds by default, and return an `ExportReport`. It has each export that failed until the call was over, by signal: the first five errors that differ and a count of the others. Neither throws, because an application has nothing to do about it. Cancelling the task that waits ends neither, because a program often shuts down when it is cancelled.
 
 - A flush covers everything recorded before the call, including a batch that is already being sent. Overlapping flushes each report on their own boundary.
-- Both collect metrics before exporting.
+- Both collect metrics before exporting. When the time runs out before that is done, the report says so.
 - The caller resumes at the deadline whatever is still running. libo11y does not wait for it in a task group, because a group waits for children that ignore cancellation.
 - An export belongs to its processor and has its own timeout. A caller that reaches its deadline stops waiting and does not cancel an export that another caller may be waiting for. If the export succeeds later, its batch is still marked as sent.
 - The shutdown deadline cancels every request and retry wait. The exporters get it a tenth earlier, and at most 100 ms, so the report can say what went wrong and not only that time ran out. What is still in the queue then is forgotten. A retry wait ends when shutdown begins, or at the time that the collector asked for. Each processor or callback may have one stuck operation. One that can block runs on a queue of its own, so it holds up neither the caller nor another signal.

@@ -72,6 +72,15 @@ extension Libo11y {
     /// nil to remove the attribute.
     public var replaceLogAttribute: (@Sendable (Telemetry.LogAttribute) -> Telemetry.LogAttribute?)?
 
+    /// Changes the metrics that instruments make, such as the buckets of a histogram.
+    public var metricViews: [Telemetry.MetricView] = []
+    /// Which measurements become exemplars. It replaces `OTEL_METRICS_EXEMPLAR_FILTER`, and without either it is those
+    /// in a sampled span.
+    public var exemplarFilter: Telemetry.ExemplarFilter?
+    /// Whether libo11y measures the processor time, the memory, the threads and the open files of this process. It
+    /// does so only on macOS and Linux.
+    public var collectsProcessMetrics = true
+
     /// Whether ``Libo11y/setup(_:)`` writes its configuration as the event `o11y.telemetry.configured`. That
     /// also checks the log sinks: when one throws, setup fails.
     public var writesStartupSummary = true
@@ -83,6 +92,7 @@ extension Libo11y {
     /// Processors that replace the exporters, for `Libo11yTesting`.
     package var spanProcessors: [any TelemetryProcessor<SpanData>] = []
     package var logProcessors: [any TelemetryProcessor<Telemetry.LogRecord>] = []
+    package var metricReaders: [any MetricReader] = []
 
     public init(
       serviceName: String? = nil, serviceVersion: String? = nil, deploymentEnvironment: Spec.Environment? = nil

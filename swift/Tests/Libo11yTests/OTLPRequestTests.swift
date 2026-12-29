@@ -8,6 +8,7 @@ import Testing
 @testable import Libo11ySpec
 
 typealias TraceRequest = Opentelemetry_Proto_Collector_Trace_V1_ExportTraceServiceRequest
+typealias MetricsRequest = Opentelemetry_Proto_Collector_Metrics_V1_ExportMetricsServiceRequest
 typealias LogsRequest = Opentelemetry_Proto_Collector_Logs_V1_ExportLogsServiceRequest
 private typealias AnyValue = Opentelemetry_Proto_Common_V1_AnyValue
 private typealias KeyValue = Opentelemetry_Proto_Common_V1_KeyValue
@@ -30,6 +31,8 @@ private func hasUnknownFields(_ message: any Message) -> Bool {
       for message in value { try message.traverse(visitor: &self) }
     }
     mutating func visitSingularDoubleField(value: Double, fieldNumber: Int) throws {}
+    mutating func visitSingularFixed64Field(value: UInt64, fieldNumber: Int) throws {}
+    mutating func visitSingularSFixed64Field(value: Int64, fieldNumber: Int) throws {}
     mutating func visitSingularInt64Field(value: Int64, fieldNumber: Int) throws {}
     mutating func visitSingularUInt64Field(value: UInt64, fieldNumber: Int) throws {}
     mutating func visitSingularBoolField(value: Bool, fieldNumber: Int) throws {}
@@ -258,4 +261,103 @@ private let resource = Resource(attributes: ["service.name": "shop", "n": -1])
       [0x0A] + [UInt8](repeating: 0xFF, count: 9) + [0x01], [UInt8](repeating: 0xFF, count: 11), [0x09, 1], [0x0D, 1],
     ] as [[UInt8]])
   func anythingElseSaysNothing(_ reply: [UInt8]) { #expect(PartialSuccess(reply) == nil) }
+
+  // MARK: Metrics
+
+  private func decoded(_ metric: MetricData) throws -> Opentelemetry_Proto_Metrics_V1_Metric {
+    let request: MetricsRequest = try decode(OTLPRequest.metrics([metric], resource))
+    return try #require(request.resourceMetrics.first?.scopeMetrics.first?.metrics.first)
+  }
+
+  private func metric(_ content: MetricData.Content, scope: String = OTLPRequest.scopeName) -> MetricData {
+    MetricData(scope: scope, name: "n", unit: "s", description: "d", content: content)
+  }
+
+  @Test func writesASum() throws {
+    let exemplar = MetricData.Exemplar(
+      value: .int(-4), time: 9, traceID: .init(high: 1, low: 2), spanID: .init(value: 3), attributes: ["left": "x"])
+    let points: [MetricData.NumberPoint] = [
+      .init(attributes: ["b": 1, "a": true], start: 1, time: 2, value: .int(-3), exemplars: [exemplar]),
+      .init(start: 1, time: 2, value: .int(0)), .init(start: 1, time: 2, value: .double(0)),
+      .init(start: 1, time: 2, value: .double(-0.5), exemplars: [.init(value: .double(0), time: 9)]),
+    ]
+    let found = try decoded(metric(.sum(isMonotonic: true, .delta, points)))
+    let want = Opentelemetry_Proto_Metrics_V1_Metric.with { metric in
+      (metric.name, metric.unit, metric.description_p) = ("n", "s", "d")
+      metric.sum.isMonotonic = true
+      metric.sum.aggregationTemporality = .delta
+      metric.sum.dataPoints = [
+        .with {
+          $0.attributes = [pair("a", .boolValue(true)), pair("b", .intValue(1))]
+          ($0.startTimeUnixNano, $0.timeUnixNano, $0.asInt) = (1, 2, -3)
+          $0.exemplars = [
+            .with {
+              ($0.timeUnixNano, $0.asInt) = (9, -4)
+              $0.traceID = Data([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2])
+              $0.spanID = Data([0, 0, 0, 0, 0, 0, 0, 3])
+              $0.filteredAttributes = [pair("left", .stringValue("x"))]
+            }
+          ]
+        },
+        .with { ($0.startTimeUnixNano, $0.timeUnixNano, $0.asInt) = (1, 2, 0) },
+        .with { ($0.startTimeUnixNano, $0.timeUnixNano, $0.asDouble) = (1, 2, 0) },
+        .with {
+          ($0.startTimeUnixNano, $0.timeUnixNano, $0.asDouble) = (1, 2, -0.5)
+          $0.exemplars = [.with { ($0.timeUnixNano, $0.asDouble) = (9, 0) }]
+        },
+      ]
+    }
+    #expect(found == want)
+    let level = try decoded(metric(.sum(isMonotonic: false, .cumulative, [])))
+    #expect(!level.sum.isMonotonic && level.sum.aggregationTemporality == .cumulative)
+  }
+
+  @Test func writesAGauge() throws {
+    let found = try decoded(metric(.gauge([.init(start: 1, time: 2, value: .double(1.5))])))
+    let want = Opentelemetry_Proto_Metrics_V1_Metric.with { metric in
+      (metric.name, metric.unit, metric.description_p) = ("n", "s", "d")
+      metric.gauge.dataPoints = [.with { ($0.startTimeUnixNano, $0.timeUnixNano, $0.asDouble) = (1, 2, 1.5) }]
+    }
+    #expect(found == want)
+  }
+
+  @Test func writesAHistogram() throws {
+    let points: [MetricData.HistogramPoint] = [
+      .init(
+        attributes: ["a": 1], start: 1, time: 2, count: 300, sum: -1.5, min: -2, max: 0, bounds: [-1, 0.5],
+        bucketCounts: [299, 1, 0], exemplars: [.init(value: .double(0), time: 9)]),
+      // A minimum of zero is there, and not missing.
+      .init(start: 1, time: 2, count: 1, sum: 0, min: 0, max: 0, bounds: [], bucketCounts: [1]),
+    ]
+    let found = try decoded(metric(.histogram(.cumulative, points)))
+    let want = Opentelemetry_Proto_Metrics_V1_Metric.with { metric in
+      (metric.name, metric.unit, metric.description_p) = ("n", "s", "d")
+      metric.histogram.aggregationTemporality = .cumulative
+      metric.histogram.dataPoints = [
+        .with {
+          $0.attributes = [pair("a", .intValue(1))]
+          ($0.startTimeUnixNano, $0.timeUnixNano, $0.count) = (1, 2, 300)
+          ($0.sum, $0.min, $0.max) = (-1.5, -2, 0)
+          ($0.explicitBounds, $0.bucketCounts) = ([-1, 0.5], [299, 1, 0])
+          $0.exemplars = [.with { ($0.timeUnixNano, $0.asDouble) = (9, 0) }]
+        },
+        .with {
+          ($0.startTimeUnixNano, $0.timeUnixNano, $0.count, $0.bucketCounts) = (1, 2, 1, [1])
+          ($0.sum, $0.min, $0.max) = (0, 0, 0)
+        },
+      ]
+    }
+    #expect(found == want)
+  }
+
+  @Test func groupsMetricsByTheirScope() throws {
+    let empty = MetricData.Content.gauge([])
+    let request: MetricsRequest = try decode(
+      OTLPRequest.metrics([metric(empty, scope: "a"), metric(empty), metric(empty, scope: "a")], resource))
+    let resourceMetrics = try #require(request.resourceMetrics.first)
+    #expect(resourceMetrics.schemaURL == Spec.schemaURL && resourceMetrics.resource.attributes.count == 2)
+    #expect(resourceMetrics.scopeMetrics.map(\.scope.name) == ["a", "github.com/libo11y/libo11y/swift"])
+    #expect(resourceMetrics.scopeMetrics.map(\.scope.version) == ["", libo11yVersion])
+    #expect(resourceMetrics.scopeMetrics.map(\.metrics.count) == [2, 1])
+  }
 }

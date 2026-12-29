@@ -1,0 +1,151 @@
+import Dispatch
+
+/// Collects metrics from a handle.
+package protocol MetricReader: FlushableProcessor {
+  var temporality: TemporalityPreference { get }
+
+  /// Gives it the instruments of its handle, once. `number` is that of the reader there.
+  func attach(to pipeline: MetricPipeline, number: Int)
+}
+
+/// Collects and exports the metrics of a handle at an interval, and when somebody flushes.
+final class PeriodicMetricReader: MetricReader {
+  /// How long a collection waits for callbacks. Later ones skip a callback that has not returned, so it costs this only
+  /// once.
+  private static let patience: DispatchTimeInterval = .seconds(2)
+
+  /// The interval in `variables`, or a minute. A value that is not a positive number of milliseconds has no effect.
+  static func interval(_ variables: [String: String]) -> DispatchTimeInterval {
+    let milliseconds = variables["OTEL_METRIC_EXPORT_INTERVAL"].flatMap { Int(trimmed($0)) } ?? 0
+    return milliseconds > 0 ? .milliseconds(milliseconds) : .seconds(60)
+  }
+
+  let temporality: TemporalityPreference
+  private let interval: DispatchTimeInterval
+  private let batch: BatchProcessor<MetricData>
+  private let report: @Sendable (any Error) -> Void
+  private let source = Lock<(pipeline: MetricPipeline, number: Int)?>(nil)
+  private let isClosed = Lock(false)
+
+  init(
+    _ exporter: any TelemetryExporter<MetricData>, _ temporality: TemporalityPreference,
+    _ interval: DispatchTimeInterval,
+    report: @escaping @Sendable (any Error) -> Void
+  ) {
+    self.temporality = temporality
+    self.interval = interval
+    self.report = report
+    var limits = BatchProcessor<MetricData>.Limits()
+    // What was collected goes out at once. The queue has room for several collections, because flushes can come while
+    // a collector does not answer.
+    (limits.delay, limits.queueSize) = (.nanoseconds(0), 10_000)
+    batch = BatchProcessor(exporter, limits, report: report)
+  }
+
+  func attach(to pipeline: MetricPipeline, number: Int) {
+    source.withLock { $0 = (pipeline, number) }
+    waitForNextExport(on: pipeline.queue)
+  }
+
+  private func waitForNextExport(on queue: DispatchQueue) {
+    queue.asyncAfter(deadline: .now() + interval) { [weak self, weak queue] in
+      guard let self, let queue, !isClosed.withLock({ $0 }) else { return }
+      // While a collector does not answer, the metrics go on counting and nothing piles up.
+      if batch.isIdle { collect(by: .now() + 60, nil) }
+      waitForNextExport(on: queue)
+    }
+  }
+
+  /// Hands everything to the exporter. `window` hears of what is missing, and of what fails from then on. It runs on
+  /// the queue of the pipeline.
+  private func collect(by deadline: DispatchTime, _ window: FailureWindow?) {
+    guard let (pipeline, number) = source.withLock({ $0 }) else { return }
+    let now = DispatchTime.now()
+    // A callback that hangs must leave time for the export of the others.
+    let half = DispatchTime(
+      uptimeNanoseconds: now.uptimeNanoseconds + (max(deadline, now).uptimeNanoseconds - now.uptimeNanoseconds) / 2)
+    let collection = pipeline.collect(for: number, until: min(now + Self.patience, half))
+    for problem in collection.problems { window?.add(problem) }
+    batch.add(collection.metrics, window)
+  }
+
+  /// Collects, and calls `next` when that is done or at `deadline`. `window` hears of what is missing.
+  private func collect(by deadline: DispatchTime, _ window: FailureWindow, then next: @escaping @Sendable () -> Void) {
+    guard let (pipeline, number) = source.withLock({ $0 }) else { return next() }
+    let finish = callingOnce { [report] (isInTime: Bool) in
+      if !isInTime, pipeline.hasNews(for: number) {
+        let error = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
+        window.add(error)
+        report(error)
+      }
+      next()
+    }
+    // Without time there is no collection, and the caller is not kept to hear that.
+    if deadline <= .now() { return finish(false) }
+    let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { finish(false) }
+    pipeline.queue.async { [self] in
+      collect(by: deadline, window)
+      endTimer()
+      finish(true)
+    }
+  }
+
+  var isQuick: Bool { true }
+
+  func flush(by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void) {
+    collect(by: deadline, window) { [batch] in batch.flush(by: deadline, window, completion: completion) }
+  }
+
+  func shutdown(
+    by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  ) {
+    isClosed.withLock { $0 = true }
+    collect(by: deadline, window) { [batch] in
+      batch.shutdown(by: deadline, latest: latest, window, completion: completion)
+    }
+  }
+
+  func discard() { batch.discard() }
+
+  func abandon() {
+    let isLate = isClosed.withLock { isClosed in
+      defer { isClosed = true }
+      return isClosed
+    }
+    batch.abandon()
+    // After a shutdown the report has said it.
+    guard !isLate, let (pipeline, number) = source.withLock({ $0 }) else { return }
+    let count = pipeline.newsCount(for: number)
+    if count > 0 { report(Telemetry.ExportError.abandoned(count: count)) }
+  }
+}
+
+/// Collects when a test asks for it.
+package final class MemoryMetricReader: MetricReader {
+  package let temporality: TemporalityPreference
+  private let patience: DispatchTimeInterval
+  private let source = Lock<(pipeline: MetricPipeline, number: Int)?>(nil)
+
+  package init(_ temporality: TemporalityPreference = .cumulative, patience: DispatchTimeInterval = .seconds(60)) {
+    self.temporality = temporality
+    self.patience = patience
+  }
+
+  package func attach(to pipeline: MetricPipeline, number: Int) { source.withLock { $0 = (pipeline, number) } }
+
+  /// Calls the callbacks and returns what this reader has not collected yet, or the totals.
+  package func collect() -> [MetricData] {
+    guard let (pipeline, number) = source.withLock({ $0 }) else { return [] }
+    let collection = pipeline.queue.sync { pipeline.collect(for: number, until: .now() + patience) }
+    return collection.metrics.filter { !$0.token.isRetired }.map(\.item)
+  }
+
+  package var isQuick: Bool { true }
+  package func discard() {}
+  package func flush(
+    by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  ) { completion() }
+  package func shutdown(
+    by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
+  ) { completion() }
+}

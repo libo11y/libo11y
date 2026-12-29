@@ -1,6 +1,6 @@
 import Dispatch
 
-/// Takes finished spans or log records.
+/// Takes finished spans, log records or metrics.
 package protocol TelemetryProcessor<Item>: FlushableProcessor {
   associatedtype Item: Sendable
 
@@ -115,7 +115,7 @@ package struct Recorded<Item: Sendable>: Sendable {
   package let token: RecordingToken
 }
 
-/// Sends batches of spans or log records.
+/// Sends batches of spans, log records or metrics.
 package protocol TelemetryExporter<Item>: Sendable {
   associatedtype Item: Sendable
 
@@ -229,13 +229,28 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
         state.dropped += 1
         return (finished, .nothing)
       }
-      state.queue.append((state.added, Recorded(item: item, token: token)))
-      state.added += 1
-      state.canRetire = state.canRetire || token.canRetire
+      state.append(Recorded(item: item, token: token))
       return (finished, state.nextStep(limits))
     }
     take(step)
     for flush in finished { flush() }
+  }
+
+  /// Whether nothing waits and nothing is on its way.
+  var isIdle: Bool { state.withLock { $0.exportStart == nil && $0.queue.isEmpty } }
+
+  /// Stores all of `items` before the next batch begins. `window` hears of every failure from then on, because their
+  /// export can end before a flush with it begins.
+  func add(_ items: [Recorded<Item>], _ window: FailureWindow?) {
+    let step = state.withLock { state in
+      if state.isClosed { return Step.nothing }
+      if let window { state.windows.append(window) }
+      for recorded in items where !recorded.token.isRetired {
+        if state.queue.count < limits.queueSize { state.append(recorded) } else { state.dropped += 1 }
+      }
+      return state.nextStep(limits)
+    }
+    take(step)
   }
 
   package func discard() {
@@ -288,7 +303,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       // An export can end at any moment, and forgets the queue after the end. The window has to hear of that.
       if let end { (state.isClosed, state.end) = (true, end) }
       state.windows.removeAll(where: \.isClosed)
-      state.windows.append(window)
+      if !state.windows.contains(where: { $0 === window }) { state.windows.append(window) }
       state.flushCount += 1
       let number = state.flushCount
       state.flushes.append(Flush(number: number, target: state.added, completion: completion))
@@ -395,6 +410,12 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 }
 
 extension BatchProcessor.State {
+  fileprivate mutating func append(_ recorded: Recorded<Item>) {
+    queue.append((added, recorded))
+    added += 1
+    canRetire = canRetire || recorded.token.canRetire
+  }
+
   /// How many of the first items are done, which means exported, failed or discarded. What is discarded
   /// behind an export counts only after that export.
   fileprivate var finishedCount: Int { exportStart ?? queue.first?.index ?? added }

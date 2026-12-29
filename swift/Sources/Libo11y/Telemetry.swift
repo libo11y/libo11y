@@ -19,6 +19,9 @@ public final class Telemetry: Sendable {
     var spanLimits = SpanLimits()
     var spanProcessors: [any TelemetryProcessor<SpanData>] = []
     var logs = LogPipeline()
+    var metrics = MetricPipeline.Settings()
+    var metricReaders: [any MetricReader] = []
+    var measuresProcess = false
     /// What the exporters of the processors send with.
     var transports: [any HTTPTransport] = []
     var exportErrors: ExportErrorReporter?
@@ -39,13 +42,14 @@ public final class Telemetry: Sendable {
   let spanLimits: SpanLimits
   let spanProcessors: [any TelemetryProcessor<SpanData>]
   let logs: LogPipeline
+  let metrics: MetricPipeline
+  let metricReaders: [any MetricReader]
   let transports: [any HTTPTransport]
   let exportErrors: ExportErrorReporter?
   let lifecycle = Lock(Lifecycle.running)
   /// What the exports of the shutdown have reported until now.
   let shutdownProgress = Lock<Gathering?>(nil)
-  /// Runs one call at a time to a processor that can block, in the order of `spanProcessors` and then of those of
-  /// `logs`.
+  /// Runs one call at a time to a processor that can block, in the order of `processors`.
   let processorQueues: [DispatchQueue]
   /// Reports a problem of libo11y itself. It never logs through this handle.
   let report: @Sendable (any Error) -> Void
@@ -68,21 +72,37 @@ public final class Telemetry: Sendable {
     transports = parts.transports
     exportErrors = parts.exportErrors
     report = parts.report
-    processorQueues = (0..<(spanProcessors.count + logs.processors.count)).map { _ in
+    metricReaders = parts.isDisabled ? [] : parts.metricReaders
+    var settings = parts.metrics
+    settings.temporalities = metricReaders.map(\.temporality)
+    metrics = MetricPipeline(settings, policy, gate, report: exportErrors?.report ?? report)
+    processorQueues = (0..<(spanProcessors.count + logs.processors.count + metricReaders.count)).map { _ in
       DispatchQueue(label: "ing.o11y.libo11y.processor", qos: .userInitiated)
     }
+    if metricReaders.isEmpty { return }
+    observeViolations()
+    #if os(macOS) || os(Linux)
+      if parts.measuresProcess { observeProcess() }
+    #endif
+    metrics.finishOwnCallbacks()
+    for (number, reader) in metricReaders.enumerated() { reader.attach(to: metrics, number: number) }
+  }
+
+  /// Everything that takes telemetry out of the handle.
+  var processors: [(signal: Signal, processor: any FlushableProcessor)] {
+    spanProcessors.map { (.traces, $0) } + metricReaders.map { (.metrics, $0) } + logs.processors.map { (.logs, $0) }
   }
 
   /// Without a shutdown, everything that is not sent yet is lost.
   deinit {
-    for processor in spanProcessors { processor.abandon() }
-    for processor in logs.processors { processor.abandon() }
+    for (_, processor) in processors { processor.abandon() }
+    metrics.stop()
   }
 
   /// Stops recording, and forgets everything that is not sent yet.
   package func stopRecording() {
     gate.close()
-    for processor in spanProcessors { processor.discard() }
-    for processor in logs.processors { processor.discard() }
+    metrics.discard()
+    for (_, processor) in processors { processor.discard() }
   }
 }
