@@ -13,10 +13,11 @@ struct Resource: Sendable {
   let identityViolations: [String]
 
   /// The resource of a handle that sends nothing.
-  static let empty = Resource()
+  static let empty = Resource(attributes: [:])
 
-  private init() {
-    (attributes, usesVersionFallback, violations, identityViolations) = ([:], false, Violations(), [])
+  /// Has these attributes, without the checks and the policy.
+  init(attributes: [String: AttributeValue]) {
+    (self.attributes, usesVersionFallback, violations, identityViolations) = (attributes, false, Violations(), [])
   }
 
   static let fallbackVersion = "0.0.0-unknown"

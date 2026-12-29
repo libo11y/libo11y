@@ -26,6 +26,13 @@ struct ConsoleSink: Telemetry.LogSink {
       try LineWriter.standardOutput.write(record.jsonLine, record.token, reportLate: report)
     #endif
   }
+
+  /// Waits until the lines from before this call are written or lost, or until `deadline`.
+  static func drain(by deadline: DispatchTime) {
+    #if !os(iOS)
+      LineWriter.standardOutput.drain(by: deadline)
+    #endif
+  }
 }
 
 /// Writes lines to a descriptor that the host owns, and that may have nobody at its other end.
@@ -155,6 +162,13 @@ final class LineWriter: Sendable {
       return line.failure
     }
     if let failure { throw failure }
+  }
+
+  /// Waits until the lines from before this call are written or lost, or until `deadline`.
+  func drain(by deadline: DispatchTime) {
+    let isDone = DispatchSemaphore(value: 0)
+    queue.async { isDone.signal() }
+    _ = isDone.wait(timeout: deadline)
   }
 
   /// Takes room in the backlog, or throws when there is none in time. Returns whether the caller waits for its

@@ -17,7 +17,7 @@ func sanitizedEndpoint(_ endpoint: String) -> String {
   // an '@' anywhere but after the user information withholds everything.
   let count = text.count { $0 == UInt8(ascii: "@") }
   guard count == (url.hasUser ? 1 : 0) else { return withheld }
-  let rest = String(decoding: escape(url.host, .host) + url.path, as: UTF8.self)
+  let rest = String(decoding: url.escapedHost + url.path, as: UTF8.self)
   guard !rest.contains("@") else { return withheld }
   let scheme = url.scheme.isEmpty ? "" : String(decoding: url.scheme, as: UTF8.self) + ":"
   return hasScheme ? scheme + "//" + rest : rest
@@ -26,13 +26,15 @@ func sanitizedEndpoint(_ endpoint: String) -> String {
 private enum URLPart { case path, host, zone, user }
 
 /// The parts of a URL with a host, as Go 1.26 parses it.
-private struct ParsedURL {
-  var scheme: [UInt8] = []
-  var hasUser = false
-  /// Without its escapes.
-  var host: [UInt8] = []
+struct ParsedURL {
+  private(set) var scheme: [UInt8] = []
+  private(set) var hasUser = false
+  /// The name or address and the port, without escapes.
+  private(set) var host: [UInt8] = []
   /// With its escapes.
-  var path: [UInt8] = []
+  private(set) var path: [UInt8] = []
+  /// What follows the first `?`, as it was written.
+  private(set) var query: [UInt8]?
 
   init?(_ text: [UInt8]) {
     var rest = text[...]
@@ -41,7 +43,10 @@ private struct ParsedURL {
       rest = rest[..<hash]
     }
     guard !rest.contains(where: { $0 < 0x20 || $0 == 0x7F }) else { return nil }
-    if let query = rest.firstIndex(of: UInt8(ascii: "?")) { rest = rest[..<query] }
+    if let mark = rest.firstIndex(of: UInt8(ascii: "?")) {
+      query = Array(rest[(mark + 1)...])
+      rest = rest[..<mark]
+    }
     let slashes = Array("//".utf8)
     if !rest.starts(with: slashes) {
       guard let colon = rest.firstIndex(of: UInt8(ascii: ":")) else { return nil }
@@ -71,6 +76,9 @@ private struct ParsedURL {
     let isAllowed = written.allSatisfy { "!$&'()*+,;=:@[]%".utf8.contains($0) || !needsEscape($0, .path) }
     path = isAllowed ? written : canonical
   }
+
+  /// The host and the port with escapes, as they stand in a URL.
+  var escapedHost: [UInt8] { escape(host, .host) }
 
   private static func isUserInformation(_ text: ArraySlice<UInt8>) -> Bool {
     text.allSatisfy { isAlphanumeric($0) || "-._:~!$&'()*+,;=%@".utf8.contains($0) }
@@ -107,7 +115,7 @@ private struct ParsedURL {
   }
 }
 
-private func isAlphanumeric(_ byte: UInt8) -> Bool {
+func isAlphanumeric(_ byte: UInt8) -> Bool {
   switch byte {
   case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
     UInt8(ascii: "0")...UInt8(ascii: "9"):

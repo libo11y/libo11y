@@ -43,6 +43,8 @@ let package = Package(
     .package(url: "https://github.com/open-telemetry/opentelemetry-swift.git", .upToNextMinor(from: "3.0.0")),
     .package(url: "https://github.com/apple/swift-distributed-tracing.git", from: "1.4.0"),
     .package(url: "https://github.com/apple/swift-metrics.git", from: "2.5.0"),
+    // Only the tests use it, to read what the exporters send. An application does not download it.
+    .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.41.0"),
   ],
   targets: [
     // The specification's names and tables, written by go/internal/specgen.
@@ -57,11 +59,15 @@ let package = Package(
     // libcurl, which exports on Linux. It is empty elsewhere.
     .target(
       name: "CLibo11yCurl", path: "swift/Sources/CLibo11yCurl", cSettings: cSettings,
-      linkerSettings: [.linkedLibrary("curl", .when(platforms: [.linux]))]),
+      linkerSettings: [
+        .linkedLibrary("curl", .when(platforms: [.linux])), .linkedLibrary("dl", .when(platforms: [.linux])),
+      ]),
+    // The signal handler of a shutdown. Swift code cannot run in one.
+    .target(name: "CLibo11ySignal", path: "swift/Sources/CLibo11ySignal", cSettings: cSettings),
     .target(
       name: "Libo11y",
       dependencies: [
-        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", "CLibo11yCurl",
+        "Libo11ySpec", "Libo11yPolicy", "CLibo11yZlib", "CLibo11yCurl", "CLibo11ySignal",
         .product(name: "Logging", package: "swift-log"),
       ],
       path: "swift/Sources/Libo11y", swiftSettings: settings),
@@ -101,9 +107,17 @@ let package = Package(
         .product(name: "CoreMetrics", package: "swift-metrics", condition: .when(traits: [swiftServerBridge])),
       ],
       path: "swift/Sources/Libo11ySwiftServer", swiftSettings: settings),
+    // Starts libcurl before the test runner has threads.
+    .target(
+      name: "CLibo11yTestStart", dependencies: ["CLibo11yCurl"], path: "swift/Tests/CLibo11yTestStart",
+      cSettings: cSettings),
     .testTarget(
       name: "Libo11yTests",
-      dependencies: ["Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec"],
+      dependencies: [
+        "CLibo11yTestStart",
+        "Libo11y", "Libo11yHTTP", "Libo11yRegistry", "Libo11yTesting", "Libo11yPolicy", "Libo11ySpec",
+        .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+      ],
       path: "swift/Tests/Libo11yTests", swiftSettings: settings),
     .testTarget(
       name: "Libo11yRUMTests", dependencies: ["Libo11yRUMEngine", "Libo11yRUM", "CLibo11yStart"],

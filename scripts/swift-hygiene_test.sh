@@ -63,6 +63,18 @@ if [[ "$out" != "$want" ]]; then
 	echo "FAIL one file may name the output: $out" >&2
 	failures=$((failures + 1))
 fi
+mkdir -p "$tmp/two/CLibo11ySignal" "$tmp/two/Other"
+for place in CLibo11ySignal Other; do
+	printf 'void f(void) { raise(15); }\nvoid g(void) { abort(); }\n' >"$tmp/two/$place/signal.c"
+done
+out="$("$script" "$tmp/two" 2>&1 | sed "s|$tmp/two/||")" || true
+want='CLibo11ySignal/signal.c:2: abort in library code
+Other/signal.c:1: raise in library code
+Other/signal.c:2: abort in library code'
+if [[ "$out" != "$want" ]]; then
+	echo "FAIL one file may raise a signal: $out" >&2
+	failures=$((failures + 1))
+fi
 expect "write through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(STDERR_FILENO, "x", 1)'
 expect "write through Darwin" 1 "a.swift:1: write in library code" '_ = Darwin . write(1, "x", 1)'
 expect "descriptor through Glibc" 1 "a.swift:1: write in library code" '_ = Glibc.write(Glibc.STDERR_FILENO, "x", 1)'

@@ -4,33 +4,73 @@
 /// under its own lock, and closing the gate retires the token before it clears those parts. So nothing that
 /// started before the gate closed is stored after it.
 package final class RecordingToken: Sendable {
+  private struct Retirement {
+    var isRetired = false
+    /// What to call when it is retired, by number.
+    var observers: [Int: @Sendable () -> Void] = [:]
+    var lastNumber = 0
+  }
+
   /// nil for a gate that never closes, which then costs nothing to check.
-  private let retired: Lock<Bool>?
+  private let retirement: Lock<Retirement>?
   /// Other permissions that the work depends on, because it continues what another handle gave out.
   private let others: [RecordingToken]
   /// The permission of the handle that does the work.
   private let own: RecordingToken?
 
   fileprivate init(canRetire: Bool) {
-    retired = canRetire ? Lock(false) : nil
+    retirement = canRetire ? Lock(Retirement()) : nil
     (others, own) = ([], nil)
   }
 
   fileprivate init(_ token: RecordingToken, and others: [RecordingToken]) {
-    retired = nil
+    retirement = nil
     self.others = [token] + others
     own = token.handleToken
   }
 
   /// Whether it can ever be retired.
-  var canRetire: Bool { retired != nil || !others.isEmpty }
+  var canRetire: Bool { retirement != nil || !others.isEmpty }
 
-  package var isRetired: Bool { retired?.withLock { $0 } ?? others.contains(where: \.isRetired) }
+  package var isRetired: Bool { retirement?.withLock { $0.isRetired } ?? others.contains(where: \.isRetired) }
+
+  /// The permissions of single gates that it depends on, without those that never end.
+  var parts: [RecordingToken] { retirement == nil ? others.flatMap(\.parts) : [self] }
+
+  /// How many wait for its end.
+  var observerCount: Int { retirement?.withLock { $0.observers.count } ?? 0 }
+
+  /// Calls `body` when one of `tokens` is retired, or now when one is already. Returns what ends this.
+  static func whenRetired(
+    _ tokens: some Sequence<RecordingToken>, _ body: @escaping @Sendable () -> Void
+  ) -> @Sendable () -> Void {
+    let parts = Dictionary(tokens.flatMap(\.parts).map { (ObjectIdentifier($0), $0) }) { first, _ in first }
+    let numbers = parts.mapValues { $0.observe(body) }
+    return { for (id, number) in numbers { parts[id]?.retirement?.withLock { $0.observers[number] = nil } } }
+  }
+
+  private func observe(_ body: @escaping @Sendable () -> Void) -> Int {
+    let number: Int? = retirement?.withLock { state in
+      if state.isRetired { return nil }
+      state.lastNumber += 1
+      state.observers[state.lastNumber] = body
+      return state.lastNumber
+    }
+    if number == nil { body() }
+    return number ?? 0
+  }
 
   /// The token that the gate of the handle gave.
   var handleToken: RecordingToken { own ?? self }
 
-  fileprivate func retire() { retired?.withLock { $0 = true } }
+  /// Returns what to call after the lock of the gate.
+  fileprivate func retire() -> [@Sendable () -> Void] {
+    retirement?.withLock { state in
+      state.isRetired = true
+      defer { state.observers = [:] }
+      return Array(state.observers.values)
+    } ?? []
+  }
 }
 
 /// The permissions that a value depends on: that of the handle that gave it out, and those of every handle it
@@ -83,9 +123,10 @@ package final class RecordingGate: Sendable {
 
   /// Retires the token. The caller then clears what was stored with it.
   package func close() {
-    current.withLock { token in
-      token?.retire()
-      token = nil
+    let observers = current.withLock { token in
+      defer { token = nil }
+      return token?.retire() ?? []
     }
+    for observer in observers { observer() }
   }
 }

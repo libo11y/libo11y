@@ -98,6 +98,40 @@ private struct TestLogs {
     for (value, want) in values { #expect(AttributeValue(metadata: value) == want) }
   }
 
+  /// The exporters send where a record comes from, and that counts like every other attribute.
+  @Test func theSourceIsWithinTheLimits() throws {
+    let test = try TestLogs {
+      $0.logs.limits = LogLimits([
+        "OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT": "2", "OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT": "3",
+      ])
+    }
+    test.telemetry.logger(label: "x").info("m", metadata: ["a": "12345"], file: "App/a.swift", function: "f()", line: 7)
+    let exported = try #require(test.exported.items.first)
+    #expect(exported.attributes == ["a": "123", "code.file.path": "App"] && exported.droppedAttributeCount == 2)
+    #expect(try test.last().attributes == ["a": "12345"], "a sink gets neither")
+  }
+
+  /// swift-log takes any line number.
+  @Test func noLineNumberStopsTheProgram() throws {
+    let test = try TestLogs()
+    let logger = test.telemetry.logger(label: "x")
+    for line in [0, 7, UInt.max] { logger.info("m", file: "a", function: "f", line: line) }
+    #expect(test.exported.items.map { $0.attributes["code.line.number"] } == [0, 7, nil])
+    #expect(!OTLPRequest.logs(test.exported.items, .empty).isEmpty)
+  }
+
+  @Test func saysWhereMetadataIsCut() {
+    /// What is inside `count` arrays.
+    func inside(_ value: AttributeValue, _ count: Int) -> AttributeValue {
+      (0..<count).reduce(value) { value, _ in if case .array(let elements) = value { elements.first ?? 0 } else { 0 } }
+    }
+    let deep = (0..<40).reduce(Logger.MetadataValue.string("x")) { value, _ in .array([value]) }
+    #expect(inside(AttributeValue(metadata: deep), 32) == ["truncated"])
+    let maps = AttributeValue(metadata: .array([.array(.init(repeating: "x", count: 1 << 18)), ["k": "v"], "text"]))
+    guard case .array(let elements) = maps else { return #expect(Bool(false)) }
+    #expect(elements.count == 3 && elements[1] == "truncated" && elements[2] == "text")
+  }
+
   @Test func boundsMetadata() throws {
     let test = try TestLogs()
     let logger = test.telemetry.logger(label: "x")
@@ -693,7 +727,7 @@ private struct TestLogs {
   /// The limit is for lines that nobody waits for.
   @Test func longLinesAtOnceAllArriveWhenSomebodyReads() throws {
     let ends = try pipe()
-    let writer = LineWriter(ends.write)
+    let writer = LineWriter(ends.write, patience: .seconds(60))
     writer.queue.suspend()
     let (sent, failures) = (DispatchGroup(), Lock(0))
     for _ in 0..<4 {

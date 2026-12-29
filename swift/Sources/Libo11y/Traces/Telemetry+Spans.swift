@@ -57,7 +57,8 @@ extension Telemetry {
     let context = currentContext
     // The token comes first. A parent that ends after this check ends its child too.
     let token = context?.token ?? gate.token
-    return startSpan(name, kind, parentContext(parent, context), attributes, links, token, at: time)
+    return startSpan(
+      name, kind, parentContext(parent, context), attributes, links, token, clock(parent, context), at: time)
   }
 
   /// The active span, or nil when this process has started none here.
@@ -71,6 +72,11 @@ extension Telemetry {
     }
   }
 
+  /// The clock of the active span, for its child.
+  private func clock(_ parent: Span.Parent, _ current: Context?) -> SteadyClock? {
+    if case .current = parent { current?.span?.clock } else { nil }
+  }
+
   private func begin(
     _ name: String, _ kind: Span.Kind, _ parent: Span.Parent, _ attributes: [String: AttributeValue],
     _ links: [Span.Link]
@@ -78,7 +84,8 @@ extension Telemetry {
     // One reading gives the parent and the token, also when the gate closes and opens meanwhile.
     var storage = carrier.storage
     var context = storage[id] ?? gate.token.map { Context(token: $0) }
-    let span = startSpan(name, kind, parentContext(parent, context), attributes, links, context?.token)
+    let span = startSpan(
+      name, kind, parentContext(parent, context), attributes, links, context?.token, clock(parent, context))
     context?.activate(span)
     storage[id] = context
     return (span, storage)
@@ -86,7 +93,7 @@ extension Telemetry {
 
   private func startSpan(
     _ name: String, _ kind: Span.Kind, _ parent: SpanContext?, _ attributes: [String: AttributeValue],
-    _ links: [Span.Link], _ token: RecordingToken?, at time: Date? = nil
+    _ links: [Span.Link], _ token: RecordingToken?, _ parentClock: SteadyClock?, at time: Date? = nil
   ) -> Span {
     guard let token else { return Span(context: nil) }
     // A service that is turned off passes the trace on without a span of its own.
@@ -103,11 +110,13 @@ extension Telemetry {
       provenance: provenance)
     guard isSampled else { return Span(context: context) }
 
-    var data = SpanData(
-      context: context, parent: parent, kind: kind, startTime: time.map(nanoseconds) ?? Clock.now(), name: name)
+    let clock = time == nil ? parentClock ?? SteadyClock() : nil
+    // The first span of a clock starts with it.
+    let start = time.map(nanoseconds) ?? parentClock?.now ?? clock?.start ?? 0
+    var data = SpanData(context: context, parent: parent, kind: kind, startTime: start, name: name)
     data.droppedAttributeCount = data.attributes.add(attributes, limit: spanLimits.attributeCount)
     for link in links { data.addLink(link, limits: spanLimits) }
-    return Span(data, self, provenance.joined(to: token), startsNow: time == nil)
+    return Span(data, self, provenance.joined(to: token), clock)
   }
 
   /// Applies the policy to a span that has ended and hands it to the processors.

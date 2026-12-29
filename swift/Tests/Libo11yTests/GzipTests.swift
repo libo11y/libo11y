@@ -5,7 +5,7 @@ import Testing
 @testable import Libo11y
 
 /// Decodes gzip with zlib's own decoder, which rejects a raw DEFLATE stream or a bad trailer.
-private func gunzip(_ input: [UInt8], capacity: Int) throws -> [UInt8] {
+func gunzip(_ input: [UInt8], capacity: Int) throws -> [UInt8] {
   var stream = z_stream()
   try #require(inflateInit2_(&stream, 15 + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK)
   defer { inflateEnd(&stream) }

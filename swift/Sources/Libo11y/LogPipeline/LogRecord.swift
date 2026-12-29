@@ -54,6 +54,18 @@ extension Telemetry {
   }
 }
 
+extension Telemetry.LogRecord {
+  /// Adds where the record was logged, for the exporters. What the application wrote under these names stays.
+  mutating func addSource() {
+    guard let source else { return }
+    var found: [String: AttributeValue] = [
+      "code.file.path": .string(source.file), "code.function.name": .string(source.function),
+    ]
+    if let line = Int(exactly: source.line) { found["code.line.number"] = .int(line) }
+    attributes.merge(found) { given, _ in given }
+  }
+}
+
 extension Logger.Level {
   /// The severity of OpenTelemetry's log data model.
   var severityNumber: Int {

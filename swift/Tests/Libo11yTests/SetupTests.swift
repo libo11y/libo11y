@@ -19,10 +19,11 @@ private final class Sink: Telemetry.LogSink {
 
 private struct Broken: Error, CustomStringConvertible { let description = "broken" }
 
-/// Options that read these variables and write nowhere but to `sinks`.
+/// Options that read these variables and write nowhere but to `sinks`, unless the variables name an exporter.
 private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) -> Libo11y.Options {
   var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
-  options.environment = .values(variables)
+  let none = Signal.allCases.map { ("OTEL_\($0.rawValue.uppercased())_EXPORTER", "none") }
+  options.environment = .values(.init(uniqueKeysWithValues: none).merging(variables) { $1 })
   options.writesLogsToConsole = false
   options.logSinks = sinks
   return options
@@ -54,12 +55,28 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     #expect(summary.eventName == "o11y.telemetry.configured")
     #expect(summary.attributes["service.name"] == "shop" && summary.attributes["service.version"] == "1")
     #expect(summary.attributes["o11y.config.propagators"] == "baggage")
+
+    // After a shutdown another handle can take its place. Until then its loggers go on.
+    #expect(telemetry.shutdownAndWait().isComplete && Libo11y.current === telemetry)
+    #expect(throws: Libo11yError.noServiceName) { try Libo11y.setup(.init()) }
+    #expect(Libo11y.current === telemetry)
+    let next = try Libo11y.setup(options())
+    #expect(Libo11y.current === next && telemetry.shutdownAndWait().isComplete)
+    #expect(throws: Libo11yError.alreadySetup) { try Libo11y.setup(options()) }
+    // Whoever has waited for a shutdown can go on, also when it ran out of time.
+    #expect(next.shutdownAndWait().isComplete)
+    for _ in 0..<20 {
+      let last = try Libo11y.setup(options())
+      last.shutdownAndWait(timeout: .zero)
+    }
   }
 }
 
 @Suite struct MakeTests {
   @Test func reportsWhatItWorksWith() throws {
-    var configuration = try Libo11y.make(options()).effectiveConfiguration
+    // An empty variable counts as unset.
+    let unset = ["OTEL_TRACES_EXPORTER": "", "OTEL_METRICS_EXPORTER": "", "OTEL_LOGS_EXPORTER": ""]
+    var configuration = try Libo11y.make(options(unset)).effectiveConfiguration
     #expect(
       configuration == [
         "o11y.config.traces": "otlp", "o11y.config.metrics": "otlp", "o11y.config.logs": "otlp",
@@ -94,6 +111,14 @@ private func options(_ variables: [String: String] = [:], sinks: [Sink] = []) ->
     (["OTEL_PROPAGATORS": "tracecontext,b3"], Libo11yError.unknownPropagator("b3")),
     (["OTEL_PROPAGATORS": "none,B3"], .unknownPropagator("B3")),
     (["OTEL_TRACES_EXPORTER": "zipkin"], .unknownExporter(variable: "OTEL_TRACES_EXPORTER", name: "zipkin")),
+    (
+      ["OTEL_METRICS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "grpc"],
+      .unsupportedProtocol(variable: "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", name: "grpc")
+    ),
+    (
+      ["OTEL_LOGS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"],
+      .unsupportedProtocol(variable: "OTEL_EXPORTER_OTLP_PROTOCOL", name: "grpc")
+    ),
   ])
   func refusesWhatItCannotDo(_ variables: [String: String], _ error: Libo11yError) {
     #expect(throws: error) { try Libo11y.make(options(variables)) }

@@ -136,21 +136,23 @@ extension Telemetry {
 
   func log(
     _ level: Logger.Level, _ message: String, _ attributes: [String: AttributeValue], eventName: String? = nil,
-    logger: String? = nil, source: LogRecord.Source? = nil, _ permission: LogPermission
+    logger: String? = nil, source: LogRecord.Source? = nil, _ permission: LogPermission, isExported: Bool = true
   ) {
     do {
-      try write(level, message, attributes, eventName: eventName, logger: logger, source: source, permission)
+      try write(
+        level, message, attributes, eventName: eventName, logger: logger, source: source, permission,
+        isExported: isExported)
     } catch {
       report(error)
     }
   }
 
   /// Writes a record to every sink, and throws the first error after that. `exportsRejected` says whether a
-  /// record that a sink refused is still exported.
+  /// record that a sink refused is still exported, and `isExported` whether any is.
   func write(
     _ level: Logger.Level, _ message: String, _ attributes: [String: AttributeValue], eventName: String?,
     logger: String? = nil, source: LogRecord.Source? = nil, _ permission: LogPermission?,
-    exportsRejected: Bool = true
+    exportsRejected: Bool = true, isExported: Bool = true
   ) throws {
     guard let permission else { return }
     let spanContext = permission.context?.spanContext
@@ -170,8 +172,11 @@ extension Telemetry {
       do { try sink.write(record) } catch { failure = failure ?? error }
     }
     if let failure, !exportsRejected { throw failure }
-    logs.limits.apply(to: &record)
-    for processor in logs.processors { processor.add(record, token) }
+    if isExported, !logs.processors.isEmpty {
+      record.addSource()
+      logs.limits.apply(to: &record)
+      for processor in logs.processors { processor.add(record, token) }
+    }
     if let failure { throw failure }
   }
 }

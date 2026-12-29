@@ -1,3 +1,4 @@
+import Dispatch
 import Libo11yPolicy
 
 /// A telemetry pipeline: traces, logs and metrics that share one identity.
@@ -18,6 +19,9 @@ public final class Telemetry: Sendable {
     var spanLimits = SpanLimits()
     var spanProcessors: [any TelemetryProcessor<SpanData>] = []
     var logs = LogPipeline()
+    /// What the exporters of the processors send with.
+    var transports: [any HTTPTransport] = []
+    var exportErrors: ExportErrorReporter?
     var report: @Sendable (any Error) -> Void = { _ in }
   }
 
@@ -35,6 +39,14 @@ public final class Telemetry: Sendable {
   let spanLimits: SpanLimits
   let spanProcessors: [any TelemetryProcessor<SpanData>]
   let logs: LogPipeline
+  let transports: [any HTTPTransport]
+  let exportErrors: ExportErrorReporter?
+  let lifecycle = Lock(Lifecycle.running)
+  /// What the exports of the shutdown have reported until now.
+  let shutdownProgress = Lock<Gathering?>(nil)
+  /// Runs one call at a time to a processor that can block, in the order of `spanProcessors` and then of those of
+  /// `logs`.
+  let processorQueues: [DispatchQueue]
   /// Reports a problem of libo11y itself. It never logs through this handle.
   let report: @Sendable (any Error) -> Void
   let violations = ViolationCounter()
@@ -53,7 +65,18 @@ public final class Telemetry: Sendable {
     var logs = parts.logs
     if parts.isDisabled { logs.processors = [] }
     self.logs = logs
+    transports = parts.transports
+    exportErrors = parts.exportErrors
     report = parts.report
+    processorQueues = (0..<(spanProcessors.count + logs.processors.count)).map { _ in
+      DispatchQueue(label: "ing.o11y.libo11y.processor", qos: .userInitiated)
+    }
+  }
+
+  /// Without a shutdown, everything that is not sent yet is lost.
+  deinit {
+    for processor in spanProcessors { processor.abandon() }
+    for processor in logs.processors { processor.abandon() }
   }
 
   /// Stops recording, and forgets everything that is not sent yet.
