@@ -62,6 +62,8 @@ final class TestServer: Sendable {
   var url: String { "http://127.0.0.1:\(port)" }
   var requests: [Request] { state.withLock { $0.requests } }
   var connectionCount: Int { state.withLock { $0.connectionCount } }
+  /// How many connections have not ended, or have something left to read.
+  var openConnectionCount: Int { state.withLock { $0.connections.count } }
 
   func stop() {
     let open = state.withLock { state in

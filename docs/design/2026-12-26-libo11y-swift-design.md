@@ -255,7 +255,7 @@ It parses and keeps at most 64 KiB of an OTLP reply and stops a longer one. When
 
 A request that is lost on a kept connection, which the server has just closed, is sent again at once on a new one. libcurl does that itself, and libo11y does it on Apple platforms. An answer that is not HTTP is a failure on both.
 
-A gate that closes ends a request that is on its way, and also a wait for the next try. The token tells every exporter that has an item with it, so this also holds for the gate of another handle. The transports ask again at the moment when a request starts, and libcurl asks before each part of the body. What is left of the batch goes out again without the rest, unless the collector had already given its status.
+A gate that closes ends a request that is on its way, and also a wait for the next try. The token tells every exporter that has an item with it, so this also holds for the gate of another handle. The transports ask again at the moment when a request starts, and libcurl asks before the request and before each part of its body. A libcurl before 7.80, such as that of RHEL 9, asks only before each part. They also ask whether there is time left, because other requests can hold one up. What is left of the batch goes out again without the rest, unless the collector had already given its status.
 
 A collector can take a request and reject some of its items. That is a failure in the report and for the error handler, and nothing is sent again. A warning without a rejected item goes only to the error handler.
 

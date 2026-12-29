@@ -721,4 +721,90 @@ func eventually(_ condition: () -> Bool) async throws {
       ], prefix: "BLRP")
     #expect(limits.queueSize == 100 && limits.batchSize == 100 && limits.delay == .milliseconds(250))
   }
+
+  /// Nothing is left to export, so no export says it.
+  @Test(arguments: [true, false]) func aFullQueueIsReportedWithoutAnExport(_ shutsDown: Bool) async throws {
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 2, batch: 4) { error in
+      reported.withLock { $0 += [error as? Telemetry.ExportError].compactMap { $0 } }
+    }
+    let gate = RecordingGate.closed()
+    gate.open()
+    let token = try #require(gate.token)
+    for number in 0..<3 { processor.add(number, token) }
+    gate.close()
+    let isDone = Lock(false)
+    let done: @Sendable (ExportFailures) -> Void = { failures in isDone.withLock { $0 = failures.isEmpty } }
+    // The processor may not have looked at its queue yet, so the flush sees the items.
+    processor.discard()
+    if shutsDown {
+      processor.shutdown(by: .now() + 600, completion: done)
+    } else {
+      processor.flush(by: .now() + 600, completion: done)
+    }
+    try await eventually { isDone.withLock { $0 } }
+    #expect(reported.withLock { $0 } == [.queueFull(count: 1)] && exporter.batches.isEmpty)
+  }
+
+  /// The queue of the processor can be late, so the end of a shutdown can come before an export that is due.
+  @Test(arguments: [true, false]) func startsNoExportAfterTheEnd(_ isOverAtOnce: Bool) async throws {
+    let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
+    let processor = processor(exporter, size: 9, batch: 4) { error in
+      reported.withLock { $0 += [error as? Telemetry.ExportError].compactMap { $0 } }
+    }
+    let goesOn = DispatchSemaphore(value: 0)
+    processor.queue.async { goesOn.wait() }
+    processor.add(1, try #require(token))
+    let failures = Lock<ExportFailures?>(nil)
+    let window = FailureWindow()
+    let end = DispatchTime.now() + (isOverAtOnce ? 0 : 0.3)
+    processor.shutdown(by: end, latest: end + 600, window) { failures.withLock { $0 = window.failures } }
+    #expect(exporter.end == end)
+    if isOverAtOnce {
+      #expect(failures.withLock { $0?.errors.count } == 1, "it waits for nothing")
+    } else {
+      try await Task.sleep(nanoseconds: 400_000_000)
+    }
+    goesOn.signal()
+    try await eventually { failures.withLock { $0 != nil } }
+    #expect(failures.withLock { $0?.errors as? [Telemetry.ExportError] } == [.timedOut(reason: "")])
+    processor.queue.sync {}
+    #expect(exporter.batches.isEmpty && reported.withLock { $0 } == [.timedOut(reason: "")])
+  }
+
+  /// Otherwise the exporter would give the first request more time than there is.
+  @Test func theExporterKnowsTheEndBeforeItGetsABatch() async throws {
+    final class Exporter: TelemetryExporter {
+      let calls = Lock<[String]>([])
+      func export(_ batch: [Recorded<Int>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
+        calls.withLock { $0.append("export") }
+        completion(.success(()))
+      }
+      func discard() {}
+      func stop(by deadline: DispatchTime, latest: DispatchTime) {
+        // A batch that was on its way to the queue would be there by now.
+        usleep(20_000)
+        calls.withLock { $0.append("stop") }
+      }
+      func abandon() {}
+      let problem = ""
+    }
+    let exporter = Exporter()
+    let processor = BatchProcessor<Int>(exporter, .init()) { _ in }
+    processor.add(1, try #require(token))
+    let isDone = Lock(false)
+    processor.shutdown(by: .now() + 600) { _ in isDone.withLock { $0 = true } }
+    try await eventually { isDone.withLock { $0 } }
+    #expect(exporter.calls.withLock { $0 } == ["stop", "export"])
+  }
+
+  @Test func aTimeoutThatOnlyCountsIsStillOne() {
+    var failures = ExportFailures()
+    for number in 1...5 { failures.add(Failed(number: number)) }
+    failures.add(Telemetry.ExportError.timedOut(reason: "busy"), export: 1)
+    failures.addTimeout()
+    #expect(failures.otherCount == 1)
+    failures.add(Telemetry.ExportError.timedOut(reason: "busy"), export: 2)
+    #expect(failures.otherCount == 2, "another export")
+  }
 }

@@ -213,10 +213,8 @@
         }
         for transfer in added {
           active.append(transfer)
-          if isStopping || !transfer.request.isAllowed {
-            end(transfer, .cancelled)
-          } else if transfer.request.deadline <= .now() {
-            end(transfer, .timedOut("there was no time left"))
+          if let refusal = isStopping ? .cancelled : transfer.request.refusal {
+            end(transfer, refusal)
           } else if !begin(transfer) {
             end(transfer, .failed("libcurl refused the request"))
           }
@@ -232,7 +230,9 @@
         libo11y_curl_perform(curl)
         var result = libo11y_curl_result_t()
         while let context = libo11y_curl_next_ended(curl, &result) {
-          end(Unmanaged<Transfer>.fromOpaque(context).takeUnretainedValue(), HTTPOutcome(result))
+          let transfer = Unmanaged<Transfer>.fromOpaque(context).takeUnretainedValue()
+          let isRefused = result.ending == LIBO11Y_CURL_REFUSED
+          end(transfer, isRefused ? transfer.request.refusal ?? .cancelled : HTTPOutcome(result))
         }
         libo11y_curl_wait(curl)
       }
@@ -270,7 +270,7 @@
           given.timeout_ms = Int(clamping: max(left / 1_000_000, 1))
           given.is_allowed = { context in
             guard let context else { return false }
-            return Unmanaged<Transfer>.fromOpaque(context).takeUnretainedValue().request.isAllowed
+            return Unmanaged<Transfer>.fromOpaque(context).takeUnretainedValue().request.refusal == nil
           }
           // `active` keeps it alive for as long as libcurl has it.
           given.context = Unmanaged.passUnretained(transfer).toOpaque()
@@ -293,7 +293,6 @@
             body: Array(body), isCut: result.is_cut))
       // The text of libcurl has the milliseconds in it, so no two would be the same.
       case LIBO11Y_CURL_TIMED_OUT: self = .timedOut("no answer")
-      case LIBO11Y_CURL_REFUSED: self = .cancelled
       default: self = .failed(problem)
       }
     }

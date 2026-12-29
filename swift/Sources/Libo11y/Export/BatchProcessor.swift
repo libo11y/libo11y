@@ -66,9 +66,12 @@ package struct ExportFailures: Sendable {
   private var timedOutExport: (number: Int, reason: String)?
   /// Where that timeout is, unless it is one of the others.
   private var timeoutIndex: Int?
+  /// Whether time ran out for anything, also when that only counts.
+  private var hasTimeout = false
 
   /// `export` is the number of the export that failed, when it is known.
   package mutating func add(_ error: any Error, export: Int? = nil) {
+    if case .timedOut? = error as? Telemetry.ExportError { hasTimeout = true }
     guard let export, case .timedOut(let reason)? = error as? Telemetry.ExportError else {
       _ = insert(error)
       return
@@ -95,9 +98,7 @@ package struct ExportFailures: Sendable {
 
   /// Adds that time ran out, unless a timeout says it already.
   mutating func addTimeout() {
-    if !errors.contains(where: { if case .timedOut? = $0 as? Telemetry.ExportError { true } else { false } }) {
-      add(Telemetry.ExportError.timedOut(reason: ""))
-    }
+    if !hasTimeout { add(Telemetry.ExportError.timedOut(reason: "")) }
   }
 
   package var isEmpty: Bool { errors.isEmpty }
@@ -249,11 +250,12 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow,
     completion: @escaping @Sendable () -> Void
   ) {
-    // The flush comes first, so it hears of what the exporter gives up at once. The exporter has half of the time
-    // after the deadline, so the flush also hears of what it gives up then.
-    flush(by: latest, end: deadline, window, completion)
+    // The exporter has half of the time after the deadline, so the flush also hears of what it gives up then.
     let between = latest.uptimeNanoseconds - min(deadline, latest).uptimeNanoseconds
-    exporter.stop(by: deadline, latest: DispatchTime(uptimeNanoseconds: latest.uptimeNanoseconds - between / 2))
+    let latestExport = DispatchTime(uptimeNanoseconds: latest.uptimeNanoseconds - between / 2)
+    flush(by: latest, end: deadline, window, completion) { [exporter] in
+      exporter.stop(by: deadline, latest: latestExport)
+    }
   }
 
   package func abandon() {
@@ -276,12 +278,13 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
     by deadline: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
   ) { flush(by: deadline, end: nil, window, completion) }
 
-  /// `end` is the end of a shutdown. After it nothing is sent any more.
+  /// `end` is the end of a shutdown. After it nothing is sent any more. `stop` tells the exporter, which happens once
+  /// this flush would hear of what it gives up, and before it gets another batch.
   private func flush(
     by deadline: DispatchTime, end: DispatchTime?, _ window: FailureWindow,
-    _ completion: @escaping @Sendable () -> Void
+    _ completion: @escaping @Sendable () -> Void, stop: () -> Void = {}
   ) {
-    let (number, finished, isWaiting, step) = state.withLock { state in
+    let (number, finished, isWaiting, step, dropped, isForgotten) = state.withLock { state in
       // An export can end at any moment, and forgets the queue after the end. The window has to hear of that.
       if let end { (state.isClosed, state.end) = (true, end) }
       state.windows.removeAll(where: \.isClosed)
@@ -289,10 +292,19 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       state.flushCount += 1
       let number = state.flushCount
       state.flushes.append(Flush(number: number, target: state.added, completion: completion))
+      // An export that is on its way does this when it ends, or the timer of this flush does.
+      let isForgotten = state.exportStart == nil && state.forgetQueueIfOver()
       let finished = state.takeFinishedFlushes()
-      return (number, finished, state.flushes.contains { $0.number == number }, state.nextStep(limits))
+      // With nothing left to export, nothing else would say it.
+      let dropped = state.takeDropped()
+      return (
+        number, finished, state.flushes.contains { $0.number == number }, state.nextStep(limits), dropped, isForgotten
+      )
     }
+    stop()
     take(step)
+    if isForgotten { report(Telemetry.ExportError.timedOut(reason: "")) }
+    if dropped > 0 { report(Telemetry.ExportError.queueFull(count: dropped)) }
     for flush in finished { flush() }
     guard isWaiting else { return }
     // An export that is on its way keeps the processor, so without one there is nobody left to tell.
@@ -342,20 +354,23 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
 
   /// Exports one batch, unless an earlier call has already sent what this one was for.
   private func exportNext() {
-    let (batch, finished): ([Recorded<Item>], [() -> Void]) = state.withLock { state in
-      guard state.exportStart == nil else { return ([], []) }
+    let (batch, finished, isForgotten): ([Recorded<Item>], [() -> Void], Bool) = state.withLock { state in
+      guard state.exportStart == nil else { return ([], [], false) }
+      // The queue can come to this late, when a shutdown is over.
+      let isForgotten = state.forgetQueueIfOver()
       // Retired items are done, and wait for no export of what came after them.
       let finished = state.removeRetired()
-      guard state.isReady(limits) else { return ([], finished) }
+      guard state.isReady(limits) else { return ([], finished, isForgotten) }
       let batch = state.queue.prefix(limits.batchSize).map(\.recorded)
       state.exportStart = state.finishedCount
       state.exportTokens = batch.map(\.token)
       state.queue.removeFirst(batch.count)
       // What stays behind keeps the timer, or counts as having waited as long.
       state.stopTimerIfEmpty()
-      return (batch, finished)
+      return (batch, finished, false)
     }
     if !batch.isEmpty { exporter.export(batch) { self.finish($0) } }
+    if isForgotten { report(Telemetry.ExportError.timedOut(reason: "")) }
     for flush in finished { flush() }
   }
 
@@ -365,7 +380,7 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
       (state.exportStart, state.exportTokens) = (nil, [])
       state.windows.removeAll(where: \.isClosed)
       if case .failure(let error) = result { for window in state.windows { window.add(error, export: export) } }
-      let isForgotten = if let end = state.end, end <= .now() { state.forgetQueue() } else { false }
+      let isForgotten = state.forgetQueueIfOver()
       return (
         state.takeFinishedFlushes(), state.nextStep(limits), state.takeDropped(), state.isAbandoned, isForgotten
       )
@@ -413,6 +428,11 @@ extension BatchProcessor.State {
     queue = []
     stopTimerIfEmpty()
     return isLoss
+  }
+
+  /// Forgets them when the shutdown has ended.
+  fileprivate mutating func forgetQueueIfOver() -> Bool {
+    if let end, end <= .now() { forgetQueue() } else { false }
   }
 
   /// How many items did not fit since the error handler last heard of it.

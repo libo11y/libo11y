@@ -13,7 +13,11 @@ struct HTTPRequest: Sendable {
   /// Asked before the request starts and while it is sent. When it is false the request is cancelled.
   let mayGoOn: @Sendable () -> Bool
 
-  var isAllowed: Bool { mayGoOn() }
+  /// How it ends now when it may not start or go on, or nil when it may.
+  var refusal: HTTPOutcome? {
+    if !mayGoOn() { return .cancelled }
+    return deadline <= .now() ? .timedOut("there was no time left") : nil
+  }
 }
 
 /// How a request ended.

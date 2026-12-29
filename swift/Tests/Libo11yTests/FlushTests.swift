@@ -329,13 +329,14 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
 
   /// A shutdown without time cannot send anything, and says so every time.
   @Test func aShutdownWithoutTimeSaysWhatIsLost() async throws {
-    let server = try TestServer { _, _ in [.hang] }
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
     defer { server.stop() }
     for _ in 0..<100 {
       let telemetry = try make(server, ["OTEL_LOGS_EXPORTER": "none"])
       telemetry.startSpan("a").end()
       #expect(await telemetry.shutdown(timeout: .zero).traces.count == 1)
     }
+    #expect(server.connectionCount == 0)
   }
 
   /// The report is final, also when a processor answers after it.

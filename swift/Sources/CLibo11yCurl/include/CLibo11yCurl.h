@@ -61,7 +61,7 @@ typedef struct {
   /// NULL for none. The variables of the environment are never used.
   const char *proxy;
   long timeout_ms;
-  /// Asked before each part of the body is sent. When it is false the transfer ends.
+  /// Asked before the request, from libcurl 7.80 on, and before each part of its body. When it is false the transfer ends.
   bool (*is_allowed)(void *context);
   void *context;
 } libo11y_curl_request_t;

@@ -379,6 +379,54 @@ let canExport = TransportProblem.start() == nil
 
 #if os(Linux)
   @Suite(.enabled(if: canExport)) struct CurlTests {
+    /// One call to libcurl moves every request on, so a request can wait inside it for another one. The server hears of
+    /// a request as soon as it has the headers.
+    @Test(arguments: [true, false]) func startsNothingThatWaitedTooLong(_ closesGate: Bool) async throws {
+      let isWarm = DispatchSemaphore(value: 0)
+      let server = try TestServer(bodyLimit: 0) { index, _ in
+        (index < 2 ? [.wait(isWarm)] : []) + [.send(TestServer.reply(200))]
+      }
+      defer { server.stop() }
+      let transport = try makeTransport()
+      // Two connections, so both requests can go out at once.
+      async let one = transport.outcome(request(server.url, body: []))
+      async let other = transport.outcome(request(server.url, body: []))
+      try await eventually { server.requests.count == 2 }
+      for _ in 0..<2 { isWarm.signal() }
+      #expect(await [one, other].compactMap(\.reply?.status) == [200, 200])
+
+      let (asked, goesOn, isOpen) = (Lock(0), DispatchSemaphore(value: 0), Lock(true))
+      /// Holds the transport up when it asks for the `number`th time.
+      func block(_ number: Int, _ calls: Lock<Int> = Lock(0)) -> @Sendable () -> Bool {
+        {
+          if calls.withLock({
+            $0 += 1; return $0
+          }) == number {
+            asked.withLock { $0 += 1 }
+            goesOn.wait()
+          }
+          return true
+        }
+      }
+      let first = Lock<[HTTPOutcome]>([])
+      _ = transport.send(request("http://127.0.0.1:1", block(1))) { outcome in first.withLock { $0.append(outcome) } }
+      try await eventually { asked.withLock { $0 } == 1 }
+      let outcomes = Lock<[HTTPOutcome]>([])
+      _ = transport.send(request(server.url, block(2))) { outcome in first.withLock { $0.append(outcome) } }
+      let late = request(server.url, timeout: closesGate ? 600 : 1) { isOpen.withLock { $0 } }
+      _ = transport.send(late) { outcome in outcomes.withLock { $0.append(outcome) } }
+      goesOn.signal()
+      try await eventually { asked.withLock { $0 } == 2 }
+      if closesGate { isOpen.withLock { $0 = false } } else { try await Task.sleep(nanoseconds: 1_100_000_000) }
+      goesOn.signal()
+      try await eventually { outcomes.withLock { $0.count } == 1 && first.withLock { $0.count } == 2 }
+      #expect(outcomes.withLock { $0 } == [closesGate ? .cancelled : .timedOut("there was no time left")])
+      // Then the server has read all that was sent.
+      #expect(await transport.stop())
+      try await eventually { server.openConnectionCount == 0 }
+      #expect(server.requests.count == 3, "only the request that held the others up")
+    }
+
     /// A server that goes away during an upload can make the system send SIGPIPE to the thread, which would end
     /// the process.
     @Test func theThreadTakesNoSignal() async throws {

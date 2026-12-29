@@ -267,7 +267,10 @@ private func message(in reply: HTTPReply) -> String {
       }
     }
     return message
-  } catch { return String(decoding: reply.body, as: UTF8.self) }
+  } catch {
+    // What came of a status before the connection was lost says enough.
+    return reply.isCut && !message.isEmpty ? message : String(decoding: reply.body, as: UTF8.self)
+  }
 }
 
 extension OTLPExporter {

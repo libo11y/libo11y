@@ -137,7 +137,7 @@
 
     private func send(_ transfer: Transfer) {
       // Other work may have held the queue up since the request was made.
-      guard transfer.request.isAllowed else { return transfer.finish(.cancelled) }
+      if let refusal = transfer.request.refusal { return transfer.finish(refusal) }
       guard transfer.request.deadline > .now() else {
         return transfer.finish(.timedOut("there was no time left"))
       }

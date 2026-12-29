@@ -133,7 +133,7 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([1, 2], token)
     #expect(try await subject.result() == nil)
     let request = try #require(subject.transport.sent.first?.request)
-    #expect(subject.bodies == [[1, 2]] && request.url == "http://c/v1/traces" && request.isAllowed)
+    #expect(subject.bodies == [[1, 2]] && request.url == "http://c/v1/traces" && request.mayGoOn())
     #expect(request.certificateAuthority == "ca" && request.proxy == "p")
     #expect(
       request.headers == [
@@ -253,6 +253,9 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     let detailed = Subject(ManualTransport(.reply(.init(status: 400, body: status.bytes + [0x1A, 1, 65]))))
     detailed.export([1], token)
     #expect(try await detailed.result() == .rejected(status: 400, message: want))
+    let cut = Subject(ManualTransport(.reply(.init(status: 400, body: status.bytes + [0x1A, 9, 65], isCut: true))))
+    cut.export([1], token)
+    #expect(try await cut.result() == .rejected(status: 400, message: want))
   }
 
   // MARK: The recording gate
@@ -275,9 +278,9 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     subject.export([.init(item: 1, token: mine), .init(item: 2, token: token)])
     try await eventually { subject.bodies.count == 1 }
     let sent = try #require(subject.transport.sent.first)
-    #expect(sent.request.isAllowed)
+    #expect(sent.request.mayGoOn())
     gate.close()
-    #expect(!sent.request.isAllowed)
+    #expect(!sent.request.mayGoOn())
     // The gate tells the exporter, which cancels the request.
     try await eventually { subject.bodies == [[1, 2], [2]] }
     subject.transport.answer(ok)
@@ -376,9 +379,9 @@ private func openGate() throws -> (RecordingGate, RecordingToken) {
     let request = try #require(subject.transport.sent.first?.request)
     subject.exporter.queue.sync {
       if isAbandoned { subject.exporter.abandon() } else { subject.exporter.end(by: .now() + 0.2) }
-      #expect(isAbandoned || request.isAllowed)
+      #expect(isAbandoned || request.mayGoOn())
       usleep(300_000)
-      #expect(!request.isAllowed)
+      #expect(!request.mayGoOn())
     }
     #expect(try await subject.result() == .timedOut(reason: ""))
   }

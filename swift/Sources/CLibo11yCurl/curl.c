@@ -156,6 +156,20 @@ struct libo11y_curl_transfer {
   char problem[CURL_ERROR_SIZE];
 };
 
+#if LIBCURL_VERSION_NUM >= 0x075000
+// Runs when there is a connection, right before the first byte of the request. Until then other transfers may have
+// held this thread up.
+static int before_request(void *context, char *remote, char *local, int remote_port, int local_port) {
+  (void)remote, (void)local, (void)remote_port, (void)local_port;
+  libo11y_curl_transfer_t *transfer = context;
+  if (!transfer->is_allowed(transfer->context)) {
+    transfer->is_refused = true;
+    return CURL_PREREQFUNC_ABORT;
+  }
+  return CURL_PREREQFUNC_OK;
+}
+#endif
+
 static size_t send_body(char *target, size_t size, size_t count, void *context) {
   libo11y_curl_transfer_t *transfer = context;
   if (!transfer->is_allowed(transfer->context)) {
@@ -310,6 +324,11 @@ static bool configure(libo11y_curl_transfer_t *transfer, const libo11y_curl_requ
   SET(CURLOPT_HTTPHEADER, transfer->headers);
   SET(CURLOPT_POST, 1L);
   SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)transfer->body_length);
+#if LIBCURL_VERSION_NUM >= 0x075000
+  // A library that is older than its headers does not know it. There only the body is stopped.
+  curl_easy_setopt(easy, CURLOPT_PREREQFUNCTION, before_request);
+  curl_easy_setopt(easy, CURLOPT_PREREQDATA, transfer);
+#endif
   SET(CURLOPT_READFUNCTION, send_body);
   SET(CURLOPT_READDATA, transfer);
   SET(CURLOPT_SEEKFUNCTION, seek_body);
