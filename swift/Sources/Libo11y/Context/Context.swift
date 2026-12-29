@@ -16,6 +16,8 @@ struct Context: Sendable {
   var record: Telemetry.Record?
   /// Whether log records pass every level.
   var forcesLogs = false
+  /// Whether the work stays with `token`, also when that has ended. Other work goes on under the next grant.
+  var isBound = false
 
   init(token: RecordingToken) { self.token = token }
 
@@ -63,9 +65,15 @@ package struct ContextStorage: Sendable {
   subscript(handle: HandleID) -> Context? {
     get { contexts.first { $0.handle === handle }?.context.current }
     set {
+      if newValue == nil, isOver(handle) { return }
       contexts.removeAll { $0.handle === handle }
       if let newValue { contexts.append((handle, newValue)) }
     }
+  }
+
+  /// Whether what runs here belongs to a permission of `handle` that has ended, and records nothing any more.
+  func isOver(_ handle: HandleID) -> Bool {
+    contexts.contains { $0.handle === handle && $0.context.isBound && $0.context.token.isRetired }
   }
 
   /// A copy in which `handle` has this context, and every other handle has its own.

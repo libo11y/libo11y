@@ -328,6 +328,7 @@ private let resource = Resource(attributes: ["service.name": "shop", "n": -1])
         bucketCounts: [299, 1, 0], exemplars: [.init(value: .double(0), time: 9)]),
       // A minimum of zero is there, and not missing.
       .init(start: 1, time: 2, count: 1, sum: 0, min: 0, max: 0, bounds: [], bucketCounts: [1]),
+      .init(start: 1, time: 2, count: 1, sum: nil, min: -1, max: -1, bounds: [], bucketCounts: [1]),
     ]
     let found = try decoded(metric(.histogram(.cumulative, points)))
     let want = Opentelemetry_Proto_Metrics_V1_Metric.with { metric in
@@ -344,6 +345,10 @@ private let resource = Resource(attributes: ["service.name": "shop", "n": -1])
         .with {
           ($0.startTimeUnixNano, $0.timeUnixNano, $0.count, $0.bucketCounts) = (1, 2, 1, [1])
           ($0.sum, $0.min, $0.max) = (0, 0, 0)
+        },
+        .with {
+          ($0.startTimeUnixNano, $0.timeUnixNano, $0.count, $0.bucketCounts) = (1, 2, 1, [1])
+          ($0.min, $0.max) = (-1, -1)
         },
       ]
     }

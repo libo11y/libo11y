@@ -20,35 +20,28 @@ final class Instrument: Sendable {
     }
   }
 
-  /// A value that a callback reported.
-  struct Observation: Sendable {
-    let value: Telemetry.MetricValue
-    let attributes: [String: AttributeValue]
-  }
-
-  /// What a callback reported until it returned.
-  struct Report {
-    let callback: ObjectIdentifier
-    let observations: [Observation]
-  }
-
   private enum Problem: Hashable { case notFinite, negative, limit, sources }
 
   private struct State {
     /// The grant that everything here belongs to.
     var token: RecordingToken?
-    /// By reader and then by stream. Those of an observable instrument only have the start of the interval.
+    /// By reader and then by stream. An observable instrument has none, because each collection makes its own.
     var tables: [[SeriesTable]] = []
-    /// By reader and callback, the last value of each series that the callback reported, by the hash of its
-    /// attributes. They can be personal data, which nothing here keeps.
-    var baselines: [[ObjectIdentifier: [Int: Telemetry.MetricValue]]] = []
-    /// By reader, whether something was measured since the last collection.
-    var hasNews: [Bool] = []
+    /// By reader, what an observable instrument remembers.
+    var observed: [Observed] = []
+    /// How many measurements there ever were.
+    var recorded = 0
+    /// By reader, how many of them the exporter has.
+    var delivered: [Int]
+    /// The callbacks that are not cancelled.
+    var callbacks: Set<Int> = []
     var reported: Set<Problem> = []
-    var random = SplitMix(seed: .random(in: .min ... .max))
     var isStopped = false
 
-    mutating func clear() { (token, tables, baselines, hasNews) = (nil, [], [], []) }
+    mutating func clear() {
+      (token, tables, observed) = (nil, [], [])
+      delivered = delivered.map { _ in recorded }
+    }
   }
 
   let definition: Definition
@@ -57,7 +50,7 @@ final class Instrument: Sendable {
   private let policy: SensitivityPolicy
   private let filter: Telemetry.ExemplarFilter
   private let report: @Sendable (any Error) -> Void
-  private let state = Lock(State())
+  private let state: Lock<State>
 
   /// `temporalities` has the one that each reader wants.
   init(
@@ -70,6 +63,7 @@ final class Instrument: Sendable {
     self.policy = policy
     self.filter = filter
     self.report = report
+    state = Lock(State(delivered: temporalities.map { _ in 0 }))
     // Totals count from here.
     if let token { state.withLock { _ = accept(token, &$0) } }
   }
@@ -77,25 +71,19 @@ final class Instrument: Sendable {
   /// What one stream keeps of a measurement.
   private struct Part {
     let attributes: [String: AttributeValue]
-    let exemplar: MetricData.Exemplar?
+    var exemplar: MetricData.Exemplar?
   }
 
   /// Applies the policy and the views, which are code of the application, so no lock is held.
-  private func split(
-    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ span: Telemetry.SpanContext?
-  ) -> [Part] {
+  private func split(_ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil) -> [Part] {
     var attributes = attributes
     policy.applyToMetric(&attributes)
-    var exemplar: MetricData.Exemplar?
-    if filter.allows(span) {
-      exemplar = .init(value: value, time: Clock.now(), traceID: span?.traceID, spanID: span?.spanID)
-    }
     return streams.map { stream in
       guard let keeps = stream.keepsAttribute else { return Part(attributes: attributes, exemplar: exemplar) }
       let kept = attributes.filter { keeps($0.key) }
-      if kept.count < attributes.count { exemplar?.attributes = attributes.filter { kept[$0.key] == nil } }
-      defer { exemplar?.attributes = [:] }
-      return Part(attributes: kept, exemplar: exemplar)
+      var part = Part(attributes: kept, exemplar: exemplar)
+      if kept.count < attributes.count { part.exemplar?.attributes = attributes.filter { kept[$0.key] == nil } }
+      return part
     }
   }
 
@@ -105,10 +93,13 @@ final class Instrument: Sendable {
     let token = token.handleToken
     if state.token !== token {
       let now = Clock.now()
+      state.clear()
       state.token = token
-      state.tables = temporalities.map { _ in streams.map { SeriesTable($0.aggregation, start: now) } }
-      state.baselines = temporalities.map { _ in [:] }
-      state.hasNews = temporalities.map { _ in false }
+      if definition.kind.isObservable {
+        state.observed = temporalities.map { _ in Observed(last: now, starts: streams.map { _ in [:] }) }
+      } else {
+        state.tables = temporalities.map { _ in streams.map { SeriesTable($0.aggregation, start: now) } }
+      }
     }
     return true
   }
@@ -146,14 +137,18 @@ final class Instrument: Sendable {
     guard !streams.isEmpty, !temporalities.isEmpty, isUsable(value) else { return }
     // An exemplar cannot outlive the grant of its span, which another handle may end.
     let span = span.flatMap { $0.provenance.joined(to: token) === token ? $0 : nil }
-    let parts = split(value, attributes, span)
+    var exemplar: MetricData.Exemplar?
+    if filter.allows(span) {
+      exemplar = .init(value: value, time: Clock.now(), traceID: span?.traceID, spanID: span?.spanID)
+    }
+    let parts = split(attributes, exemplar)
     let isAtLimit = state.withLock { state in
       guard accept(token, &state) else { return false }
+      state.recorded += 1
       var isAtLimit = false
       for reader in state.tables.indices {
-        state.hasNews[reader] = true
         for (stream, part) in parts.enumerated() {
-          let result = state.tables[reader][stream].add(value, part.attributes, part.exemplar, &state.random)
+          let result = state.tables[reader][stream].add(value, part.attributes, part.exemplar)
           isAtLimit = isAtLimit || result
         }
       }
@@ -162,9 +157,16 @@ final class Instrument: Sendable {
     if isAtLimit { tell(.limit) }
   }
 
-  /// What `reader` has not collected yet.
+  /// Whether something was measured that the exporter of `reader` does not have.
   func hasNews(for reader: Int) -> Bool {
-    state.withLock { state in state.token?.isRetired == false && state.hasNews[reader] }
+    state.withLock { state in
+      state.token?.isRetired == false && state.recorded > state.delivered[reader]
+    }
+  }
+
+  /// The exporter of `reader` has the first `count` measurements.
+  func deliver(_ count: Int, to reader: Int) {
+    state.withLock { $0.delivered[reader] = max($0.delivered[reader], count) }
   }
 
   /// Forgets everything whose grant has ended.
@@ -178,21 +180,21 @@ final class Instrument: Sendable {
     }
   }
 
-  /// Returns what `reader` has not collected yet, or the totals. `reports` are those of the callbacks of an observable
-  /// instrument that have returned.
-  func collect(_ reports: [Report], for reader: Int, _ token: RecordingToken, at time: UInt64) -> [MetricData] {
+  /// Returns what `reader` has not collected yet, or the totals, and how many measurements that covers.
+  func collect(for reader: Int, _ token: RecordingToken) -> (metrics: [MetricData], count: Int) {
     let temporality = temporalities[reader]
-    if definition.kind.isObservable { return observe(reports, for: reader, token, at: time) }
     return state.withLock { state in
-      guard accept(token, &state) else { return [] }
-      state.hasNews[reader] = false
-      return streams.indices.compactMap { stream in
+      guard accept(token, &state) else { return ([], 0) }
+      // Read under the lock, so nothing in it is later.
+      let time = Clock.now()
+      let metrics = streams.indices.compactMap { stream -> MetricData? in
         if state.tables[reader][stream].isEmpty {
           if temporality == .delta { state.tables[reader][stream].begin(at: time) }
           return nil
         }
         return data(streams[stream], state.tables[reader][stream].collect(temporality, at: time))
       }
+      return (metrics, state.recorded)
     }
   }
 
@@ -203,83 +205,138 @@ final class Instrument: Sendable {
   }
 }
 
+/// Something that an instrument cannot do.
+struct MetricProblem: Error, CustomStringConvertible {
+  let description: String
+}
+
 // MARK: Observable instruments
 
 extension Instrument {
-  /// A series as a callback reported it.
-  private struct Source {
-    let attributes: [String: AttributeValue]
-    var value: Telemetry.MetricValue
+  /// What one reader remembers between two collections of an observable instrument.
+  private struct Observed {
+    /// When the last collection was, or when the instrument was made.
+    var last: UInt64
+    /// By callback, the last value of each series that it reported, by the hash of its attributes. They can be
+    /// personal data, which nothing here keeps.
+    var baselines: [Int: [Int: Telemetry.MetricValue]] = [:]
+    /// By stream, when each series of a total began. One that was away begins again.
+    var starts: [[AttributeValue: UInt64]]
   }
 
-  private func observe(
-    _ reports: [Report], for reader: Int, _ token: RecordingToken, at time: UInt64
+  /// What a callback reported, by its number.
+  typealias Report = (callback: Int, tables: [SeriesTable])
+
+  func add(callback: Int) { state.withLock { _ = $0.callbacks.insert(callback) } }
+
+  func remove(callback: Int) {
+    state.withLock { state in
+      state.callbacks.remove(callback)
+      for reader in state.observed.indices { state.observed[reader].baselines[callback] = nil }
+    }
+  }
+
+  /// Whether `reader` gets changes. They are those of each series that a callback reported, before the policy or a
+  /// view merges some of them.
+  private func reportsChanges(to reader: Int) -> Bool { temporalities[reader] == .delta }
+
+  /// Tables for what a callback reports to `reader`: one for each stream, or a single one for each series as it was
+  /// reported.
+  func makeTables(for reader: Int) -> [SeriesTable] {
+    if reportsChanges(to: reader) { return [SeriesTable(.sum(isMonotonic: definition.kind.isMonotonic), start: 0)] }
+    return streams.map { SeriesTable($0.aggregation, start: 0) }
+  }
+
+  /// Returns what to add to each table that ``makeTables(for:)`` gave, or nil for a value that does not count.
+  func parts(
+    of value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], for reader: Int
+  ) -> [[String: AttributeValue]]? {
+    guard isUsable(value) else { return nil }
+    return reportsChanges(to: reader) ? [attributes] : split(attributes).map(\.attributes)
+  }
+
+  /// Tells that a sum in a report has reached its limit.
+  func reachedLimit() { tell(.limit) }
+
+  /// Returns the totals, the levels or the changes for `reader`. `reports` are those of the callbacks that have
+  /// returned, and `isComplete` says whether all have.
+  func observe(
+    _ reports: [Report], isComplete: Bool, for reader: Int, _ token: RecordingToken
   ) -> [MetricData] {
-    let reported = reports.map { (callback: $0.callback, sources: sources($0.observations)) }
-    let isDelta = temporalities[reader] == .delta
-    let (found, start): ([Source], UInt64) = state.withLock { state in
-      guard accept(token, &state) else { return ([], 0) }
-      let start = state.tables[reader].first?.start ?? time
-      guard isDelta else { return (reported.flatMap(\.sources), start) }
-      for stream in state.tables[reader].indices { state.tables[reader][stream].begin(at: time) }
-      let changes = reported.flatMap { callback, sources in
-        // A series that the callback did not report loses its baseline. A callback that has not returned keeps its own.
-        let baselines = state.baselines[reader].updateValue([:], forKey: callback) ?? [:]
-        return sources.compactMap { source -> Source? in
-          let key = Self.hash(source.attributes)
-          state.baselines[reader][callback]?[key] = source.value
-          guard let baseline = baselines[key] else {
-            // Under a grant nobody knows how much of the first value is from the time before it.
-            return token.canRetire ? nil : source
-          }
-          // A counter that is lower than before has started again.
-          let hasRestarted = definition.kind.isMonotonic && source.value.double < baseline.double
-          return hasRestarted
-            ? source : Source(attributes: source.attributes, value: source.value.subtracting(baseline))
+    let time = Clock.now()
+    let isDelta = reportsChanges(to: reader)
+    let taken = state.withLock {
+      state -> (last: UInt64, changes: [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)])? in
+      guard accept(token, &state) else { return nil }
+      let last = state.observed[reader].last
+      state.observed[reader].last = max(last, time)
+      var changes: [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)] = []
+      if isDelta {
+        for report in reports where state.callbacks.contains(report.callback) {
+          changes += self.changes(report, token, &state.observed[reader].baselines)
         }
       }
-      return (changes, start)
+      return (last, changes)
     }
+    guard let taken else { return [] }
+
     // Nothing else has these tables, so no lock is needed while the code of the application runs.
-    var (tables, random) = (streams.map { SeriesTable($0.aggregation, start: start) }, SplitMix(seed: time))
+    var tables = streams.map { SeriesTable($0.aggregation, start: taken.last) }
     var isAtLimit = false
-    for source in found {
-      for (stream, part) in split(source.value, source.attributes, nil).enumerated() {
-        let result = tables[stream].add(source.value, part.attributes, part.exemplar, &random)
+    for change in taken.changes {
+      for (stream, part) in split(change.attributes).enumerated() {
+        let result = tables[stream].add(change.value, part.attributes)
         isAtLimit = isAtLimit || result
       }
     }
-    if isAtLimit { tell(.limit) }
-    return streams.indices.compactMap { stream in
-      tables[stream].isEmpty
-        ? nil : data(streams[stream], tables[stream].collect(isDelta ? .delta : .cumulative, at: time))
-    }
-  }
-
-  /// The series that a callback reported. Of one that it reported twice, counters add the values, and a gauge has the
-  /// last one.
-  private func sources(_ observations: [Observation]) -> [Source] {
-    var (sources, indices): ([Source], [AttributeValue: Int]) = ([], [:])
-    var (isAtLimit, hasTooMany) = (false, false)
-    for observation in observations where isUsable(observation.value) {
-      if let index = indices[.map(observation.attributes)] {
-        if definition.kind == .observableGauge {
-          sources[index].value = observation.value
-        } else {
-          let result = sources[index].value.adding(observation.value)
-          sources[index].value = result.sum
-          isAtLimit = isAtLimit || result.isAtLimit
+    for report in isDelta ? [] : reports {
+      for (stream, table) in report.tables.enumerated() {
+        for (attributes, value) in table.entries + (table.rest.map { [(SeriesTable.overflow, $0)] } ?? []) {
+          let result = tables[stream].add(value, attributes)
+          isAtLimit = isAtLimit || result
         }
-      } else if sources.count < SeriesTable.limit {
-        indices[.map(observation.attributes)] = sources.count
-        sources.append(Source(attributes: observation.attributes, value: observation.value))
-      } else {
-        hasTooMany = true
       }
     }
     if isAtLimit { tell(.limit) }
-    if hasTooMany { tell(.sources) }
-    return sources
+    if isDelta, reports.contains(where: { $0.tables.contains { $0.rest != nil } }) { tell(.sources) }
+
+    var contents = tables.indices.map { stream in
+      tables[stream].isEmpty ? nil : tables[stream].collect(isDelta ? .delta : .cumulative, at: time)
+    }
+    if !isDelta {
+      state.withLock { state in
+        guard state.token === token.handleToken else { return }
+        for stream in contents.indices {
+          contents[stream]?.begin(
+            at: &state.observed[reader].starts[stream], or: taken.last, forgetsOthers: isComplete)
+          if contents[stream] == nil, isComplete { state.observed[reader].starts[stream] = [:] }
+        }
+      }
+    }
+    return zip(streams, contents).compactMap { stream, content in content.map { data(stream, $0) } }
+  }
+
+  /// The changes since the last report of the same callback, which this one replaces.
+  private func changes(
+    _ report: Report, _ token: RecordingToken, _ baselines: inout [Int: [Int: Telemetry.MetricValue]]
+  ) -> [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)] {
+    let before = baselines[report.callback] ?? [:]
+    var now: [Int: Telemetry.MetricValue] = [:]
+    let changes = report.tables.flatMap(\.entries).compactMap {
+      source -> (attributes: [String: AttributeValue], value: Telemetry.MetricValue)? in
+      let key = Self.hash(source.attributes)
+      now[key] = source.value
+      guard let baseline = before[key] else {
+        // Under a grant nobody knows how much of the first value is from the time before it.
+        return token.canRetire ? nil : source
+      }
+      // A counter that is lower than before has started again.
+      if definition.kind.isMonotonic, source.value < baseline { return source }
+      return (source.attributes, source.value.subtracting(baseline))
+    }
+    // A series that is not in the report has lost its baseline.
+    baselines[report.callback] = now
+    return changes
   }
 
   /// A hash of the bytes of the attributes, whose key only this process knows. That two of 2,000 series have the same
@@ -293,7 +350,21 @@ extension Instrument {
   }
 }
 
-/// Something that an instrument cannot do.
-struct MetricProblem: Error, CustomStringConvertible {
-  let description: String
+extension MetricData.Content {
+  /// Gives the points of a total the starts of their series. A new one begins at `time`, when the collection before it
+  /// was.
+  fileprivate mutating func begin(
+    at starts: inout [AttributeValue: UInt64], or time: UInt64, forgetsOthers: Bool
+  ) {
+    guard case .sum(let isMonotonic, let temporality, var points) = self else { return }
+    let before = starts
+    // With a callback that never returns, nothing else would bound it.
+    if forgetsOthers || before.count > SeriesTable.limit { starts = [:] }
+    for index in points.indices {
+      let key = AttributeValue.map(points[index].attributes)
+      points[index].start = before[key] ?? time
+      starts[key] = points[index].start
+    }
+    self = .sum(isMonotonic: isMonotonic, temporality, points)
+  }
 }

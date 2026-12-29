@@ -670,7 +670,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     telemetry.observableGauge("g") { $0.observe(1) }
     counter.add(2)
     #expect(await telemetry.forceFlush(timeout: .seconds(60)).isComplete)
-    #expect(try received(server) == ["c", "g"], "one request has them all")
+    #expect(try received(server).sorted() == ["c", "g"] && server.requests.count == 1, "one request has them all")
     #expect(telemetry.metrics.newsCount(for: 0) == 0)
     counter.add(3)
     #expect(await telemetry.shutdown(timeout: .seconds(60)).isComplete)

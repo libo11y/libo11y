@@ -48,6 +48,12 @@ extension Telemetry.MetricValue {
 
   var isFinite: Bool { double.isFinite }
 
+  /// A `Double` cannot tell all integers apart.
+  static func < (left: Self, right: Self) -> Bool {
+    if case .int(let left) = left, case .int(let right) = right { return left < right }
+    return left.double < right.double
+  }
+
   /// The sum, which stays at the largest or the smallest number instead of going beyond, and whether it did.
   func adding(_ other: Self) -> (sum: Self, isAtLimit: Bool) {
     if case .int(let left) = self, case .int(let right) = other {
@@ -108,7 +114,8 @@ package struct MetricData: Sendable {
     package var start: UInt64
     package var time: UInt64
     package var count: UInt64
-    package var sum: Double
+    /// nil when the values can fall below zero, as OpenTelemetry asks.
+    package var sum: Double?
     package var min: Double
     package var max: Double
     /// The upper bounds of all buckets but the last. A bound belongs to its bucket.

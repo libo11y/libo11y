@@ -131,7 +131,7 @@ extension Telemetry {
   /// nil while nothing may be recorded.
   var currentPermission: LogPermission? {
     let context = currentContext
-    return (context?.token ?? gate.token).map { LogPermission(context: context, token: $0) }
+    return (context?.token ?? newToken(carrier.storage)).map { LogPermission(context: context, token: $0) }
   }
 
   func log(

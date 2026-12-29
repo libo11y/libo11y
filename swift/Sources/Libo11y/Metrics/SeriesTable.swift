@@ -37,8 +37,7 @@ struct SeriesTable: Sendable {
 
   /// Adds one measurement, and returns whether its sum has reached the limit of its numbers.
   mutating func add(
-    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar?,
-    _ random: inout SplitMix
+    _ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue], _ exemplar: MetricData.Exemplar? = nil
   ) -> Bool {
     let (index, isNew) = index(of: attributes)
     var (isAtLimit, bucket) = (false, 0)
@@ -50,7 +49,7 @@ struct SeriesTable: Sendable {
       } else {
         series[index].value = value
       }
-    case .histogram(let bounds):
+    case .histogram(let bounds, _):
       let number = value.double
       bucket = bounds.partitioningIndex { $0 >= number }
       if isNew { series[index].bucketCounts = Array(repeating: 0, count: bounds.count + 1) }
@@ -63,7 +62,7 @@ struct SeriesTable: Sendable {
     }
     if let exemplar {
       if series[index].exemplars == nil { series[index].exemplars = makeReservoir() }
-      series[index].exemplars?.offer(exemplar, bucket: bucket, &random)
+      series[index].exemplars?.offer(exemplar, bucket: bucket)
     }
     return isAtLimit
   }
@@ -82,7 +81,7 @@ struct SeriesTable: Sendable {
   }
 
   private func makeReservoir() -> ExemplarReservoir {
-    if case .histogram(let bounds) = aggregation, !bounds.isEmpty {
+    if case .histogram(let bounds, _) = aggregation, !bounds.isEmpty {
       return ExemplarReservoir(size: bounds.count + 1, bucketCount: bounds.count + 1)
     }
     return ExemplarReservoir(size: Self.reservoirSize, bucketCount: nil)
@@ -90,6 +89,15 @@ struct SeriesTable: Sendable {
 
   /// As OpenTelemetry suggests, as many as there are processors, but a large machine needs no more than eight.
   private static let reservoirSize = Swift.min(ProcessInfo.processInfo.activeProcessorCount, 8)
+
+  /// The attributes and the value of each series, without the one for all others.
+  var entries: [(attributes: [String: AttributeValue], value: Telemetry.MetricValue)] {
+    let overflow = indices[.map(Self.overflow)]
+    return series.enumerated().filter { $0.offset != overflow }.map { ($0.element.attributes, $0.element.value) }
+  }
+
+  /// What did not fit in a series of its own.
+  var rest: Telemetry.MetricValue? { indices[.map(Self.overflow)].map { series[$0].value } }
 
   /// Begins the next interval, which has nothing before `time`.
   mutating func begin(at time: UInt64) { start = Swift.max(start, time) }
@@ -101,12 +109,13 @@ struct SeriesTable: Sendable {
     var exemplars: [[MetricData.Exemplar]] = []
     for index in series.indices { exemplars.append(series[index].exemplars?.collect() ?? []) }
     let content: MetricData.Content
-    if case .histogram(let bounds) = aggregation {
+    if case .histogram(let bounds, let hasSum) = aggregation {
       content = .histogram(
         temporality,
         zip(series, exemplars).map { series, exemplars in
           .init(
-            attributes: series.attributes, start: start, time: time, count: series.count, sum: series.sum,
+            attributes: series.attributes, start: start, time: time, count: series.count,
+            sum: hasSum && series.min >= 0 ? series.sum : nil,
             min: series.min, max: series.max, bounds: bounds, bucketCounts: series.bucketCounts, exemplars: exemplars)
         })
     } else {
@@ -146,15 +155,17 @@ struct ExemplarReservoir: Sendable {
   /// How many measurements each bucket had, or all together.
   private var offered: [Int]
   private let size: Int
+  private var random: SplitMix
 
   /// With a `bucketCount` it keeps one measurement for each bucket, otherwise `size` in all.
-  init(size: Int, bucketCount: Int?) {
+  init(size: Int, bucketCount: Int?, random: SplitMix = .init(seed: .random(in: .min ... .max))) {
+    self.random = random
     self.size = size
     offered = Array(repeating: 0, count: bucketCount ?? 1)
     if let bucketCount { kept = Array(repeating: nil, count: bucketCount) }
   }
 
-  mutating func offer(_ exemplar: MetricData.Exemplar, bucket: Int, _ random: inout SplitMix) {
+  mutating func offer(_ exemplar: MetricData.Exemplar, bucket: Int) {
     if offered.count > 1 {
       offered[bucket] += 1
       if Int.random(in: 0..<offered[bucket], using: &random) == 0 { kept[bucket] = exemplar }

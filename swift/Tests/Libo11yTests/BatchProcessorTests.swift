@@ -722,6 +722,23 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(limits.queueSize == 100 && limits.batchSize == 100 && limits.delay == .milliseconds(250))
   }
 
+  /// Nobody tells this processor that the gate of another handle has closed.
+  @Test func whatLostItsGrantMakesRoomForMany() async throws {
+    let (exporter, gate) = (ManualExporter(), RecordingGate.closed())
+    let processor = processor(exporter, size: 2, batch: 1)
+    let own = try #require(token)
+    gate.open()
+    let other = try #require(gate.token)
+    processor.add(0, own)
+    try await eventually { exporter.batches == [[0]] }
+    processor.add([.init(item: 1, token: other), .init(item: 2, token: other)])
+    gate.close()
+    processor.add([.init(item: 3, token: own), .init(item: 4, token: own)])
+    #expect(processor.droppedCount == 0)
+    for _ in 0..<3 { try await exporter.complete() }
+    #expect(exporter.batches == [[0], [3], [4]])
+  }
+
   /// Nothing is left to export, so no export says it.
   @Test(arguments: [true, false]) func aFullQueueIsReportedWithoutAnExport(_ shutsDown: Bool) async throws {
     let (exporter, reported) = (ManualExporter(), Lock<[Telemetry.ExportError]>([]))
@@ -772,17 +789,19 @@ func eventually(_ condition: () -> Bool) async throws {
     #expect(exporter.batches.isEmpty && reported.withLock { $0 } == [.timedOut(reason: "")])
   }
 
-  /// Otherwise the exporter would give the first request more time than there is.
-  @Test func theExporterKnowsTheEndBeforeItGetsABatch() async throws {
+  /// Otherwise the exporter would give the first request more time than there is. The export can be due before.
+  @Test(arguments: [1, 512]) func theExporterKnowsTheEndBeforeItGetsABatch(_ size: Int) async throws {
     final class Exporter: TelemetryExporter {
       let calls = Lock<[String]>([])
+      let goesOn = Lock<DispatchSemaphore?>(nil)
       func export(_ batch: [Recorded<Int>], completion: @escaping @Sendable (Result<Void, any Error>) -> Void) {
         calls.withLock { $0.append("export") }
         completion(.success(()))
       }
       func discard() {}
       func stop(by deadline: DispatchTime, latest: DispatchTime) {
-        // A batch that was on its way to the queue would be there by now.
+        // What is due comes to the queue now.
+        goesOn.withLock { $0 }?.signal()
         usleep(20_000)
         calls.withLock { $0.append("stop") }
       }
@@ -790,8 +809,13 @@ func eventually(_ condition: () -> Bool) async throws {
       let problem = ""
     }
     let exporter = Exporter()
-    let processor = BatchProcessor<Int>(exporter, .init()) { _ in }
+    var limits = BatchProcessor<Int>.Limits()
+    limits.batchSize = size
+    let processor = BatchProcessor<Int>(exporter, limits) { _ in }
+    let goesOn = DispatchSemaphore(value: 0)
+    processor.queue.async { goesOn.wait() }
     processor.add(1, try #require(token))
+    exporter.goesOn.withLock { $0 = goesOn }
     let isDone = Lock(false)
     processor.shutdown(by: .now() + 600) { _ in isDone.withLock { $0 = true } }
     try await eventually { isDone.withLock { $0 } }

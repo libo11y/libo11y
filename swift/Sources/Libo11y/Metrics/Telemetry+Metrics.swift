@@ -132,8 +132,8 @@ extension Telemetry {
   private func observe<Value: MetricNumber>(
     _ instrument: Instrument?, _ callback: @escaping @Sendable (Observer<Value>) -> Void
   ) -> ObservableRegistration {
-    ObservableRegistration(
-      pipeline: metrics, callback: instrument.map { metrics.observe($0) { callback(Observer(list: $0)) } })
+    let number = instrument.flatMap { metrics.observe($0) { callback(Observer(list: $0)) } }
+    return ObservableRegistration { [weak metrics] in if let number { metrics?.remove(callback: number) } }
   }
 
   fileprivate func record(
@@ -141,7 +141,7 @@ extension Telemetry {
   ) {
     guard let instrument else { return }
     let context = currentContext
-    guard let token = context?.token ?? gate.token else { return }
+    guard let token = context?.token ?? newToken(carrier.storage) else { return }
     instrument.record(value.metricValue, attributes, context?.spanContext, token)
   }
 
@@ -154,9 +154,7 @@ extension Telemetry {
     _ = metrics.observe(instrument) { [violations] list in
       for (key, count) in violations.totals {
         list.add(
-          .init(
-            value: .int(count),
-            attributes: [Spec.Attr.signal: .string(key.signal.rawValue), Spec.Attr.rule: .string(key.rule)]))
+          .int(count), [Spec.Attr.signal: .string(key.signal.rawValue), Spec.Attr.rule: .string(key.rule)])
       }
     }
   }
@@ -213,17 +211,16 @@ extension Telemetry {
 
     /// Reports a value. A counter adds the values with the same attributes, and a gauge takes the last one.
     public func observe(_ value: Value, attributes: [String: AttributeValue] = [:]) {
-      list.add(.init(value: value.metricValue, attributes: attributes))
+      list.add(value.metricValue, attributes)
     }
   }
 
   /// A callback that reports values. It needs no owner.
   public struct ObservableRegistration: Sendable {
-    fileprivate let pipeline: MetricPipeline
-    fileprivate let callback: ObservableCallback?
+    fileprivate let end: @Sendable () -> Void
 
-    /// Ends the callback. A call that has begun goes on.
-    public func cancel() { callback.map(pipeline.remove) }
+    /// Ends the callback and lets go of what it holds. A call that has begun goes on, and what it reports is lost.
+    public func cancel() { end() }
   }
 }
 

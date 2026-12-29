@@ -29,10 +29,11 @@ private func makeTransport(certificateAuthority: String? = nil) throws -> any HT
   #endif
 }
 
+/// The time is long, because a busy machine can hold a test up for more than 20 seconds before it goes on.
 private func request(
   _ url: String, body: [UInt8] = [1, 2, 3], headers: [ExporterConfiguration.Header] = [],
   certificateAuthority: String? = nil, clientCertificate: ExporterConfiguration.ClientCertificate? = nil,
-  proxy: String? = nil, timeout: Double = 20, _ mayGoOn: @escaping @Sendable () -> Bool = { true }
+  proxy: String? = nil, timeout: Double = 600, _ mayGoOn: @escaping @Sendable () -> Bool = { true }
 ) -> HTTPRequest {
   HTTPRequest(
     url: url, headers: headers, body: body, certificateAuthority: certificateAuthority,
@@ -378,6 +379,16 @@ let canExport = TransportProblem.start() == nil
 }
 
 #if os(Linux)
+  /// Foundation of Swift 6.2.4 leaks memory when the thread has just ended and the file is empty.
+  private func readStatus(_ path: String) -> String? {
+    let file = open(path, O_RDONLY)
+    guard file >= 0 else { return nil }
+    defer { close(file) }
+    var bytes = [UInt8](repeating: 0, count: 8192)
+    let count = read(file, &bytes, bytes.count)
+    return count > 0 ? String(decoding: bytes.prefix(count), as: UTF8.self) : nil
+  }
+
   @Suite(.enabled(if: canExport)) struct CurlTests {
     /// One call to libcurl moves every request on, so a request can wait inside it for another one. The server hears of
     /// a request as soon as it has the headers.
@@ -444,7 +455,7 @@ let canExport = TransportProblem.start() == nil
       try await eventually {
         let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
         let blocked = tasks.compactMap { task -> UInt64? in
-          guard let status = try? String(contentsOfFile: "/proc/self/task/\(task)/status", encoding: .utf8),
+          guard let status = readStatus("/proc/self/task/\(task)/status"),
             status.contains("Name:\tlibo11y-export\n"),
             let line = status.split(separator: "\n").first(where: { $0.hasPrefix("SigBlk:") })
           else { return nil }

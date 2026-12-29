@@ -56,8 +56,7 @@ final class PeriodicMetricReader: MetricReader {
     }
   }
 
-  /// Hands everything to the exporter. `window` hears of what is missing, and of what fails from then on. It runs on
-  /// the queue of the pipeline.
+  /// Hands everything to the exporter. `window` hears of what is missing. It runs on the queue of the pipeline.
   private func collect(by deadline: DispatchTime, _ window: FailureWindow?) {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return }
     let now = DispatchTime.now()
@@ -66,12 +65,15 @@ final class PeriodicMetricReader: MetricReader {
       uptimeNanoseconds: now.uptimeNanoseconds + (max(deadline, now).uptimeNanoseconds - now.uptimeNanoseconds) / 2)
     let collection = pipeline.collect(for: number, until: min(now + Self.patience, half))
     for problem in collection.problems { window?.add(problem) }
-    batch.add(collection.metrics, window)
+    batch.add(collection.metrics)
+    pipeline.deliver(collection, to: number)
   }
 
   /// Collects, and calls `next` when that is done or at `deadline`. `window` hears of what is missing.
   private func collect(by deadline: DispatchTime, _ window: FailureWindow, then next: @escaping @Sendable () -> Void) {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return next() }
+    // An export can fail before the collection is done.
+    batch.watch(window)
     let finish = callingOnce { [report] (isInTime: Bool) in
       if !isInTime, pipeline.hasNews(for: number) {
         let error = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
@@ -84,7 +86,8 @@ final class PeriodicMetricReader: MetricReader {
     if deadline <= .now() { return finish(false) }
     let endTimer = DispatchQueue.timers.async(atDeadline: deadline) { finish(false) }
     pipeline.queue.async { [self] in
-      collect(by: deadline, window)
+      // Another collection can have taken all the time, and nobody waits for this one any more.
+      if deadline > .now() { collect(by: deadline, window) }
       endTimer()
       finish(true)
     }
@@ -100,6 +103,9 @@ final class PeriodicMetricReader: MetricReader {
     by deadline: DispatchTime, latest: DispatchTime, _ window: FailureWindow, completion: @escaping @Sendable () -> Void
   ) {
     isClosed.withLock { $0 = true }
+    // An export that waits for its next try does not wait for the callbacks too.
+    batch.watch(window)
+    batch.stopExporter(by: deadline, latest: latest)
     collect(by: deadline, window) { [batch] in
       batch.shutdown(by: deadline, latest: latest, window, completion: completion)
     }
@@ -112,10 +118,9 @@ final class PeriodicMetricReader: MetricReader {
       defer { isClosed = true }
       return isClosed
     }
-    batch.abandon()
     // After a shutdown the report has said it.
-    guard !isLate, let (pipeline, number) = source.withLock({ $0 }) else { return }
-    let count = pipeline.newsCount(for: number)
+    let count = isLate ? 0 : source.withLock { $0 }.map { $0.pipeline.newsCount(for: $0.number) } ?? 0
+    batch.abandon()
     if count > 0 { report(Telemetry.ExportError.abandoned(count: count)) }
   }
 }
@@ -137,6 +142,7 @@ package final class MemoryMetricReader: MetricReader {
   package func collect() -> [MetricData] {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return [] }
     let collection = pipeline.queue.sync { pipeline.collect(for: number, until: .now() + patience) }
+    pipeline.deliver(collection, to: number)
     return collection.metrics.filter { !$0.token.isRetired }.map(\.item)
   }
 

@@ -98,7 +98,7 @@ struct MetricStream: Sendable {
   enum Aggregation: Sendable, Equatable {
     case sum(isMonotonic: Bool)
     case lastValue
-    case histogram(bounds: [Double])
+    case histogram(bounds: [Double], hasSum: Bool)
   }
 
   var name: String
@@ -129,7 +129,7 @@ struct MetricStream: Sendable {
       case .counter, .observableCounter: .sum(isMonotonic: true)
       case .upDownCounter, .observableUpDownCounter: .sum(isMonotonic: false)
       case .gauge, .observableGauge: .lastValue
-      case .histogram: .histogram(bounds: buckets.flatMap { areValid($0) ? $0 : nil } ?? defaultBounds)
+      case .histogram: .histogram(bounds: buckets.flatMap { areValid($0) ? $0 : nil } ?? defaultBounds, hasSum: true)
       }
 
     let views = views.filter { ($0.kind == nil || $0.kind == kind) && $0.matches(name) }
@@ -149,10 +149,11 @@ struct MetricStream: Sendable {
         }
       }
       switch view.aggregation {
-      case .sum where kind == .histogram: stream.aggregation = .sum(isMonotonic: true)
+      // Nothing keeps the values of a histogram above zero.
+      case .sum where kind == .histogram: stream.aggregation = .sum(isMonotonic: false)
       case .sum where usual != .lastValue: break
       case .histogram(let buckets) where !kind.isObservable && areValid(buckets):
-        stream.aggregation = .histogram(bounds: buckets)
+        stream.aggregation = .histogram(bounds: buckets, hasSum: kind == .histogram || kind.isMonotonic)
       case nil: break
       default: report("a view has an aggregation that does not fit \(name), which keeps its own")
       }

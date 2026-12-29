@@ -75,7 +75,12 @@ public final class Telemetry: Sendable {
     metricReaders = parts.isDisabled ? [] : parts.metricReaders
     var settings = parts.metrics
     settings.temporalities = metricReaders.map(\.temporality)
-    metrics = MetricPipeline(settings, policy, gate, report: exportErrors?.report ?? report)
+    let bind: ObservableCallback.Binder = { [id, carrier] token, body in
+      var context = Context(token: token)
+      context.isBound = true
+      carrier.withStorage(ContextStorage().with(context, for: id), body)
+    }
+    metrics = MetricPipeline(settings, policy, gate, bind: bind, report: exportErrors?.report ?? report)
     processorQueues = (0..<(spanProcessors.count + logs.processors.count + metricReaders.count)).map { _ in
       DispatchQueue(label: "ing.o11y.libo11y.processor", qos: .userInitiated)
     }

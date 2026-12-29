@@ -196,7 +196,7 @@ extension ProtobufWriter {
     fixed64(2, point.start)
     fixed64(3, point.time)
     fixed64(4, point.count)
-    fixed64(5, point.sum.bitPattern, alwaysWrites: true)
+    if let sum = point.sum { fixed64(5, sum.bitPattern, alwaysWrites: true) }
     packed(6, point.bucketCounts)
     packed(7, point.bounds.map(\.bitPattern))
     for exemplar in point.exemplars { message(8) { $0.exemplar(exemplar) } }
