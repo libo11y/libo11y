@@ -858,11 +858,13 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     let isDone = Lock(false)
     let reader = try #require(telemetry.metricReaders.first)
     let deadline = DispatchTime.now() + 0.1
-    reader.flush(by: deadline, window) { isDone.withLock { $0 = true } }
     DispatchQueue.timers.async { timers.wait() }
     defer { timers.signal() }
-    usleep(200_000)
-    goesOn.signal()
+    reader.flush(by: deadline, window) { isDone.withLock { $0 = true } }
+    // Once the queued collection has seen its deadline, other tests need their timers back,
+    // even if this task has not resumed yet.
+    telemetry.metrics.queue.async { timers.signal() }
+    DispatchQueue.global().asyncAfter(deadline: deadline) { goesOn.signal() }
     try await eventually { isDone.withLock { $0 } }
     #expect(window.failures.errors.count == 1)
   }

@@ -775,8 +775,15 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
   @Test func aShutdownDoesNotWaitForACollection() async throws {
     let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
     defer { server.stop() }
-    let errors = Lock<[String]>([])
-    let telemetry = try make(server, Self.onlyMetrics) { error in errors.withLock { $0.append("\(error)") } }
+    // The error handler runs on its own queue and can finish after the shutdown deadline.
+    let expected = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
+    let (allowDelivery, delivered) = (DispatchSemaphore(value: 0), Lock(false))
+    defer { allowDelivery.signal() }
+    let telemetry = try make(server, Self.onlyMetrics) { error in
+      guard error as? Telemetry.ExportError == expected else { return }
+      _ = allowDelivery.wait(timeout: .now() + 30)
+      delivered.withLock { $0 = true }
+    }
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
     // The timeout keeps a regression from hanging the suite. Only the caller should release this queue.
@@ -792,8 +799,9 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
         continuation.resume(returning: report)
       }
     }
-    #expect(!report.metrics.isEmpty)
-    #expect(errors.withLock { $0.contains("timed out: the metrics were not collected in time") })
+    #expect(report.metrics as? [Telemetry.ExportError] == [expected])
+    allowDelivery.signal()
+    try await eventually { delivered.withLock { $0 } }
     telemetry.metrics.queue.sync {}
     #expect(!expired.withLock { $0 }, "shutdown returned before the collection queue was released")
     #expect(server.connectionCount == 0, "what was collected late does not go out")
