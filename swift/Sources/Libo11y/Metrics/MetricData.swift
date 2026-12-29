@@ -75,6 +75,49 @@ extension Telemetry.MetricValue {
   }
 }
 
+/// A sum of nonnegative counter readings from different callbacks. Either total can exceed the
+/// largest reading even when their difference fits. Keep whole multiples of that maximum apart
+/// from the remainder, which is in (0, maximum] for every positive total.
+struct CounterTotal {
+  private var multiples = 0
+  private var remainder: Telemetry.MetricValue
+
+  init(_ value: Telemetry.MetricValue) { remainder = value }
+
+  private var maximum: Telemetry.MetricValue {
+    switch remainder {
+    case .int: .int(.max)
+    case .double: .double(.greatestFiniteMagnitude)
+    }
+  }
+
+  mutating func add(_ other: Self) {
+    multiples += other.multiples
+    let (larger, smaller) = remainder < other.remainder ? (other.remainder, remainder) : (remainder, other.remainder)
+    let room = maximum.subtracting(larger)
+    if room < smaller {
+      multiples += 1
+      remainder = smaller.subtracting(room)
+    } else {
+      remainder = larger.adding(smaller).sum
+    }
+  }
+
+  func change(since old: Self, isAtLimit: inout Bool) -> Telemetry.MetricValue {
+    let difference = multiples - old.multiples
+    if difference < 0 || (difference == 0 && remainder < old.remainder) {
+      // A lower total starts again from zero.
+      if multiples == 0 { return remainder }
+    } else if difference == 0 {
+      return remainder.subtracting(old.remainder)
+    } else if difference == 1, !(old.remainder < remainder) {
+      return maximum.subtracting(old.remainder).adding(remainder).sum
+    }
+    isAtLimit = true
+    return maximum
+  }
+}
+
 /// Whether a point has everything since a fixed start, or what is new since the point before.
 package enum Temporality: Sendable, Hashable { case cumulative, delta }
 

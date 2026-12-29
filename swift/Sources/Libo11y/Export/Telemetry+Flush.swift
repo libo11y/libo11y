@@ -260,6 +260,7 @@ extension Telemetry {
     let step: Step = lifecycle.withLock { state in
       switch state {
       case .running:
+        metrics.stopRecording(by: deadline)
         state = .stopping(waiting: [])
         return .start
       case .stopping(let waiting):
@@ -276,8 +277,6 @@ extension Telemetry {
     // The timer comes last, so it finds what the exports have said, also when there is no time at all.
     let end = DispatchQueue.timers.async(atDeadline: deadline) { [weak self, signals] in
       // A handle that is gone by then has reported.
-      // A shorter timeout of a second caller must not end the first caller's collection.
-      if case .start = step { self?.metrics.stopRecording() }
       let progress = self?.shutdownProgress.withLock { $0 }
       once(progress?.partialReport ?? ExportReport(unfinished: signals))
     }

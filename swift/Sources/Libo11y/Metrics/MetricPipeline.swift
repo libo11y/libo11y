@@ -1,6 +1,17 @@
 import Dispatch
 import Libo11yPolicy
 
+/// Instruments share the first shutdown caller's deadline, even if the timer queue is delayed.
+struct MetricRecording: Sendable {
+  private let end = Lock<DispatchTime?>(nil)
+
+  var hasEnded: Bool { end.withLock { $0.map { $0 <= .now() } ?? false } }
+
+  func stop(by deadline: DispatchTime) {
+    end.withLock { $0 = min($0 ?? .distantFuture, deadline) }
+  }
+}
+
 /// The instruments of a handle, and what collects from them.
 package final class MetricPipeline: Sendable {
   struct Settings {
@@ -22,6 +33,8 @@ package final class MetricPipeline: Sendable {
     var ownCallbackCount = 0
     /// By reader, the grant of an application report taken but not handed to the exporter yet.
     var pendingObservations: [Int: RecordingToken] = [:]
+    /// The readers that still have a final collection to make.
+    var exporters: Set<Int> = []
     /// The number of the last callback.
     var lastCallback = 0
   }
@@ -32,8 +45,7 @@ package final class MetricPipeline: Sendable {
   private let bind: ObservableCallback.Binder
   let report: @Sendable (any Error) -> Void
   private let state = Lock(State())
-  /// A deadline can end recording before the shutdown queue gets to release the callbacks.
-  private let stopped = Lock(false)
+  private let recording = MetricRecording()
   /// Collections run here, one after another. While one waits for a callback it holds up a thread, but no caller.
   let queue = DispatchQueue(label: "ing.o11y.libo11y.metrics", qos: .utility)
 
@@ -77,7 +89,7 @@ package final class MetricPipeline: Sendable {
       }
       let instrument = Instrument(
         definition, streams, settings.temporalities.map { $0.temporality(of: definition.kind) }, policy,
-        settings.filter, gate.token, stopped: stopped, report: report)
+        settings.filter, gate.token, recording: recording, report: report)
       state.indices[key] = state.instruments.count
       state.buckets[state.instruments.count] = buckets
       state.instruments.append(instrument)
@@ -120,7 +132,7 @@ package final class MetricPipeline: Sendable {
 
   /// Calls the callbacks, waits for them until `limit`, and returns what `reader` has not collected yet, or the
   /// totals. Call it on `queue`, and ``deliver(_:to:)`` once somebody else is responsible for the metrics.
-  func collect(for reader: Int, until limit: DispatchTime) -> Collection {
+  func collect(for reader: Int, until limit: DispatchTime, isFinal: Bool = false) -> Collection {
     var collection = Collection()
     guard !isStopped, let token = gate.token else { return collection }
     let group = DispatchGroup()
@@ -133,7 +145,7 @@ package final class MetricPipeline: Sendable {
     let counts = Dictionary(callbacks.map { (ObjectIdentifier($0.instrument), 1) }, uniquingKeysWith: +)
     let runs = callbacks.map { callback in
       let shared = (counts[ObjectIdentifier(callback.instrument)] ?? 0) > 1
-      return (callback: callback, list: callback.start(for: reader, token, shared: shared, group))
+      return (callback: callback, list: callback.start(for: reader, token, shared: shared, until: limit, group))
     }
     _ = group.wait(timeout: limit)
     var reports: [ObjectIdentifier: [Instrument.Report]] = [:]
@@ -166,8 +178,11 @@ package final class MetricPipeline: Sendable {
         collection.metrics += metrics.map { Recorded(item: $0, token: token) }
       }
     }
-    // What the callbacks measured with others counts too.
-    for instrument in instruments where !instrument.definition.kind.isObservable {
+    // The last callbacks and their views can measure, even with a new instrument. Close recording
+    // before taking the last snapshot, so nothing can arrive while the exporter is still busy.
+    if isFinal { finishRecording(for: reader) }
+    let synchronous = state.withLock { $0.instruments }
+    for instrument in synchronous where !instrument.definition.kind.isObservable {
       let (metrics, count) = instrument.collect(for: reader, token)
       collection.metrics += metrics.map { Recorded(item: $0, token: token) }
       collection.counts.append((instrument, count))
@@ -207,9 +222,18 @@ package final class MetricPipeline: Sendable {
     for instrument in instruments { instrument.discard() }
   }
 
-  var isStopped: Bool { stopped.withLock { $0 } }
+  var isStopped: Bool { recording.hasEnded }
 
-  func stopRecording() { stopped.withLock { $0 = true } }
+  func stopRecording(by deadline: DispatchTime = .now()) { recording.stop(by: deadline) }
+
+  func addExporter(_ reader: Int) { state.withLock { _ = $0.exporters.insert(reader) } }
+
+  func finishRecording(for reader: Int) {
+    state.withLock { state in
+      state.exporters.remove(reader)
+      if state.exporters.isEmpty { stopRecording() }
+    }
+  }
 
   /// Nobody collects any more. This frees what was measured and the callbacks, which can hold parts of the application.
   func stop() {
@@ -246,18 +270,23 @@ final class ObservationList: Sendable {
   private let instrument: Instrument
   private let reader: Int
   private let token: RecordingToken
+  private let deadline: DispatchTime
   private let state: Lock<State>
 
-  fileprivate init(_ instrument: Instrument, _ reader: Int, _ token: RecordingToken, shared: Bool) {
+  fileprivate init(
+    _ instrument: Instrument, _ reader: Int, _ token: RecordingToken, shared: Bool, until deadline: DispatchTime
+  ) {
     self.instrument = instrument
     self.reader = reader
     self.token = token
+    self.deadline = deadline
     state = Lock(State(tables: instrument.makeTables(for: reader, shared: shared)))
   }
 
   func add(_ value: Telemetry.MetricValue, _ attributes: [String: AttributeValue]) {
     if token.isRetired { return close() }
-    guard state.withLock({ $0.phase == .open }), let parts = instrument.parts(of: value, attributes, for: reader, token)
+    guard deadline > .now(), state.withLock({ $0.phase == .open }),
+      let parts = instrument.parts(of: value, attributes, for: reader, token)
     else {
       return
     }
@@ -276,9 +305,12 @@ final class ObservationList: Sendable {
   var isFinished: Bool { state.withLock { $0.phase == .finished } }
   var isEmpty: Bool { state.withLock { $0.tables.allSatisfy(\.isEmpty) } }
 
-  /// The callback has returned.
+  /// Decide here, since the collector can examine this report long after its deadline.
   fileprivate func finish() {
-    state.withLock { if $0.phase == .open { $0.phase = .finished } }
+    state.withLock { state in
+      guard state.phase == .open else { return }
+      if deadline > .now() { state.phase = .finished } else { state.close() }
+    }
   }
 
   /// Returns everything when the callback has returned. Otherwise nobody waits for it any more.
@@ -330,9 +362,10 @@ final class ObservableCallback: Sendable {
 
   /// Calls the code, unless it is cancelled or has not returned from an earlier call.
   fileprivate func start(
-    for reader: Int, _ token: RecordingToken, shared: Bool, _ group: DispatchGroup
+    for reader: Int, _ token: RecordingToken, shared: Bool, until deadline: DispatchTime, _ group: DispatchGroup
   ) -> ObservationList? {
-    let list = ObservationList(instrument, reader, token, shared: shared)
+    guard deadline > .now() else { return nil }
+    let list = ObservationList(instrument, reader, token, shared: shared, until: deadline)
     let body = state.withLock { state -> (@Sendable (ObservationList) -> Void)? in
       guard !state.isRunning, let body = state.body else { return nil }
       (state.list, state.isRunning) = (list, true)
@@ -341,7 +374,7 @@ final class ObservableCallback: Sendable {
     guard let body else { return nil }
     group.enter()
     queue.async { [self] in
-      if !token.isRetired, !instrument.isStopped, !isCancelled { bind(token) { body(list) } }
+      if !token.isRetired, !instrument.isStopped, !isCancelled, deadline > .now() { bind(token) { body(list) } }
       list.finish()
       state.withLock { $0.isRunning = false }
       group.leave()

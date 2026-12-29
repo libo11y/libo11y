@@ -635,6 +635,20 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     try await eventually { isDone.withLock { $0 } }
   }
 
+  @Test func anExpiredCollectionTakesNoReports() throws {
+    let reader = MemoryMetricReader(.delta, patience: .nanoseconds(0))
+    let telemetry = try make(reader)
+    let calls = Lock(0)
+    for n in 0..<16 {
+      telemetry.observableCounter("late") { observer in
+        calls.withLock { $0 += 1 }
+        observer.observe(1, attributes: ["n": .int(n)])
+      }
+    }
+    #expect(reader.collect().numbers("late").isEmpty)
+    #expect(calls.withLock { $0 } == 0)
+  }
+
   @Test func aCallbackThatDoesNotReturnHoldsNothingUp() async throws {
     let (reader, errors) = (MemoryMetricReader(.delta, patience: .milliseconds(200)), Lock<[String]>([]))
     let telemetry = try make(reader, errors: errors)
@@ -792,6 +806,22 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(errors.withLock { $0.contains("timed out: the metrics were not collected in time") })
   }
 
+  /// The final callbacks can measure. By the time the export starts there is no collection left for a later add.
+  @Test func recordingEndsWithTheFinalCollection() async throws {
+    let exporter = Waiting()
+    let telemetry = exporting(to: exporter)
+    let counter = telemetry.counter("c")
+    telemetry.observableGauge("g") { _ in counter.add(1) }
+    async let end = telemetry.shutdown(timeout: .seconds(60))
+    try await eventually { !exporter.names.withLock { $0.isEmpty } }
+    telemetry.metrics.queue.sync {}
+    counter.add(2)
+    #expect(telemetry.metrics.newsCount(for: 0) == 0)
+    try await exporter.complete()
+    #expect(await end.isComplete)
+    #expect(exporter.names.withLock { $0 } == ["c"])
+  }
+
   /// An export that waits for its next try does not wait for the callbacks too.
   @Test func aShutdownStopsTheExporterAtOnce() async throws {
     final class Stopping: TelemetryExporter {
@@ -942,6 +972,23 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     for value in [2001, 1002] { telemetry.observableCounter("c") { $0.observe(value) } }
     #expect(reader.collect().values("c") == ["": .int(3)])
     #expect(reader.collect().values("c") == ["": .int(0)])
+  }
+
+  @Test func replacementTotalsAreComparedBeforeLimitingTheChange() throws {
+    let (reader, errors) = (MemoryMetricReader(.delta), Lock<[String]>([]))
+    let telemetry = try make(reader, errors: errors)
+    func replace(_ values: [Int]) -> Telemetry.MetricValue? {
+      let registrations = values.map { value in telemetry.observableCounter("c") { $0.observe(value) } }
+      defer { for registration in registrations { registration.cancel() } }
+      return reader.collect().values("c")[""]
+    }
+    #expect(replace([.max - 1]) == .int(.max - 1))
+    #expect(replace([.max, 1]) == .int(2))
+    #expect(replace([.max]) == .int(.max), "the counter restarted")
+    #expect(telemetry.reported(errors).isEmpty)
+    #expect(replace([.max, .max, 1]) == .int(.max))
+    #expect(replace([.max, .max]) == .int(.max))
+    #expect(telemetry.reported(errors).count == 1)
   }
 
   @Test func replacementTotalsWaitForAllCallbacks() throws {
@@ -1148,12 +1195,40 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(reader.collect().values("c") == ["n=0": .int(0), "n=5999": .int(0)])
   }
 
+  @Test func aPartialBaselineCannotBecomeAWholeOneWhenSpaceOpens() throws {
+    let reader = MemoryMetricReader(.delta)
+    let telemetry = try make(reader)
+    let fill = [0, 2000].map { start in
+      telemetry.observableCounter("c") { observer in
+        for n in start..<(start + 2000) { observer.observe(5, attributes: ["n": .int(n)]) }
+      }
+    }
+    let first = telemetry.observableCounter("c") { $0.observe(1000) }
+    let second = telemetry.observableCounter("c") { $0.observe(2000) }
+    _ = reader.collect()
+    for callback in fill { callback.cancel() }
+    second.cancel()
+    // The truncated collection consumes some known baselines without ending the missing series.
+    let rotating = telemetry.observableCounter("c") { observer in
+      for n in 0...2000 { observer.observe(6, attributes: ["n": .int(n)]) }
+    }
+    #expect(reader.collect().values("c")["n=0"] == .int(1))
+    first.cancel()
+    rotating.cancel()
+    telemetry.observableCounter("c") { $0.observe(3002) }
+    #expect(reader.collect().values("c").isEmpty)
+    #expect(reader.collect().values("c") == ["": .int(0)])
+  }
+
   /// The collection has already chosen its callbacks when the first one is cancelled.
   @Test func aCallbackCanBeReplacedDuringACollection() async throws {
     let reader = MemoryMetricReader(.delta)
     let telemetry = try make(reader)
     let first = telemetry.observableCounter("c") { $0.observe(1000) }
-    let earlier = telemetry.observableCounter("c") { $0.observe(1000, attributes: ["n": 1]) }
+    let earlier = telemetry.observableCounter("c") {
+      $0.observe(2000)
+      $0.observe(1000, attributes: ["n": 1])
+    }
     let (replaces, hasReplaced) = (Lock(false), Lock(false))
     telemetry.observableGauge("slow") { _ in
       guard replaces.withLock({ $0 }) else { return }
@@ -1161,7 +1236,7 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
       telemetry.observableCounter("c") { $0.observe(1002) }
       hasReplaced.withLock { $0 = true }
     }
-    #expect(reader.collect().values("c") == ["": .int(1000), "n=1": .int(1000)])
+    #expect(reader.collect().values("c") == ["": .int(3000), "n=1": .int(1000)])
     earlier.cancel()
     replaces.withLock { $0 = true }
     #expect(reader.collect()["c"] == nil && hasReplaced.withLock { $0 })
@@ -1404,10 +1479,8 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
       for number in 0...2000 { observer.observe(1, attributes: ["n": .int(number)]) }
     }
     let values = reader.collect().values("c")
-    // Which one is there first is chance.
-    let isAdmitted = values["n=2000"] == .int(6) && values["otel.metric.overflow=true"] == .int(1)
-    let isRest = values["n=2000"] == nil && values["otel.metric.overflow=true"] == .int(6)
-    #expect(isAdmitted || isRest)
+    // The encoded attributes for 2000 sort before those for 255.
+    #expect(values["n=2000"] == .int(6) && values["otel.metric.overflow=true"] == .int(1))
     #expect(values.count == 2001)
   }
 

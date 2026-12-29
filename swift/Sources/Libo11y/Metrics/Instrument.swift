@@ -50,14 +50,14 @@ final class Instrument: Sendable {
   private let filter: Telemetry.ExemplarFilter
   private let report: @Sendable (any Error) -> Void
   private let state: Lock<State>
-  private let stopped: Lock<Bool>
+  private let recording: MetricRecording
 
-  var isStopped: Bool { stopped.withLock { $0 } }
+  var isStopped: Bool { recording.hasEnded }
 
   /// `temporalities` has the one that each reader wants.
   init(
     _ definition: Definition, _ streams: [MetricStream], _ temporalities: [Temporality], _ policy: SensitivityPolicy,
-    _ filter: Telemetry.ExemplarFilter, _ token: RecordingToken?, stopped: Lock<Bool>,
+    _ filter: Telemetry.ExemplarFilter, _ token: RecordingToken?, recording: MetricRecording,
     report: @escaping @Sendable (any Error) -> Void
   ) {
     self.definition = definition
@@ -65,7 +65,7 @@ final class Instrument: Sendable {
     self.temporalities = temporalities
     self.policy = policy
     self.filter = filter
-    self.stopped = stopped
+    self.recording = recording
     self.report = report
     state = Lock(State(delivered: temporalities.map { _ in 0 }))
     // Totals count from here.
@@ -194,7 +194,8 @@ final class Instrument: Sendable {
   func collect(for reader: Int, _ token: RecordingToken) -> (metrics: [MetricData], count: Int) {
     let temporality = temporalities[reader]
     return state.withLock { state in
-      guard accept(token, &state) else { return ([], 0) }
+      // The last collection closes recording before reading the synchronous tables.
+      guard !token.isRetired, state.token === token.handleToken || accept(token, &state) else { return ([], 0) }
       // Read under the lock, so nothing in it is later.
       let time = Clock.now()
       let metrics = streams.indices.compactMap { stream -> MetricData? in
@@ -231,31 +232,21 @@ extension Instrument {
     var baselines: [Int: Baselines] = [:]
     /// Those of cancelled callbacks. A new one that reports such a series goes on with it, until a collection has gone
     /// by without it.
-    var left = Baselines()
-    /// A collection can end a series cancelled before it, but says nothing about later cancellations.
-    var isCollecting = false
-    var late: Set<Int> = []
-    var lateWasCut = false
+    var left = Cancelled()
+    /// The current collection cannot replace a callback cancelled after it chose its callbacks.
+    var late: Cancelled?
     /// By stream, when each series of a total began. One that was away begins again.
     var starts: [[AttributeValue: UInt64]]
 
     mutating func cancel(_ baselines: Baselines) {
-      left.merge(baselines) { $0.adding($1).sum }
-      guard isCollecting else { return }
-      // Mark the retained keys in the same bounded history, including totals shared by several callbacks.
-      for key in baselines.values.keys {
-        if left.values[key] != nil { late.insert(key) } else { lateWasCut = true }
-      }
-      if baselines.isCut { lateWasCut = true }
+      let totals = Cancelled(
+        values: baselines.values.mapValues(CounterTotal.init), isCut: baselines.isCut, lost: baselines.lost)
+      if late != nil { late?.add(totals, sharing: left.values) } else { left.add(totals) }
     }
 
     mutating func endCollection(complete: Bool) {
-      if complete {
-        left.values = left.values.filter { late.contains($0.key) }
-        left.isCut = lateWasCut
-      }
-      late = []
-      (isCollecting, lateWasCut) = (false, false)
+      if complete { left = late ?? Cancelled() } else if let late { left.add(late) }
+      late = nil
     }
   }
 
@@ -265,21 +256,45 @@ extension Instrument {
     var values: [Int: Telemetry.MetricValue] = [:]
     /// Whether it reported more series than there was room for.
     var isCut = false
+    /// Whether the reader actually forgot a previously known value.
+    var lost = false
 
-    /// Keep at most one extra collection of history. Never mistake a forgotten total for a new series.
-    mutating func merge(
-      _ other: Baselines, combining: (Telemetry.MetricValue, Telemetry.MetricValue) -> Telemetry.MetricValue
-    ) {
-      for (key, value) in other.values {
-        if let current = values[key] {
-          values[key] = combining(current, value)
-        } else if values.count < 2 * SeriesTable.limit {
-          values[key] = value
+    mutating func keepMissing(from before: Baselines) {
+      lost = before.lost
+      for (key, value) in before.values where values[key] == nil {
+        guard values.count < 2 * SeriesTable.limit else {
+          lost = true
+          break
+        }
+        values[key] = value
+      }
+    }
+  }
+
+  /// Complete totals from cancelled callbacks. After losing a key we can still add to known totals,
+  /// but a newly admitted key could be missing part of its total even when space opens up again.
+  private struct Cancelled {
+    var values: [Int: CounterTotal] = [:]
+    var isCut = false
+    var lost = false
+
+    mutating func add(_ other: Self, sharing earlier: [Int: CounterTotal] = [:]) {
+      if other.lost { values = values.filter { other.values[$0.key] != nil } }
+      // Cancellations before and during a collection share one budget of distinct keys.
+      var room = 2 * SeriesTable.limit - values.count - earlier.keys.count { values[$0] == nil }
+      let canAdmit = !lost
+      for (key, total) in other.values {
+        if values[key] != nil {
+          values[key]?.add(total)
+        } else if canAdmit, earlier[key] != nil || room > 0 {
+          if earlier[key] == nil { room -= 1 }
+          values[key] = total
         } else {
-          isCut = true
+          lost = true
         }
       }
-      isCut = isCut || other.isCut
+      lost = lost || other.lost
+      isCut = isCut || other.isCut || lost
     }
   }
 
@@ -304,7 +319,7 @@ extension Instrument {
   /// `reader` begins to collect. ``observe(_:isComplete:for:_:)`` ends that.
   func beginCollection(for reader: Int) {
     guard reportsChanges(to: reader) else { return }
-    state.withLock { if !$0.observed.isEmpty { $0.observed[reader].isCollecting = true } }
+    state.withLock { if !$0.observed.isEmpty { $0.observed[reader].late = Cancelled() } }
   }
 
   /// Whether `reader` gets changes. They are those of each series that a callback reported, before the policy or a
@@ -338,19 +353,19 @@ extension Instrument {
   ) -> [MetricData] {
     let time = Clock.now()
     let isDelta = reportsChanges(to: reader)
+    var isAtLimit = false
     let taken = state.withLock { state -> (last: UInt64, reports: [Report], changes: [Measurement])? in
       guard accept(token, &state) else { return nil }
       let active = reports.filter { state.callbacks.contains($0.callback) }
       let last = state.observed[reader].last
       state.observed[reader].last = max(last, time)
-      let changes = isDelta ? self.changes(active, isComplete, token, &state.observed[reader]) : []
+      let changes = isDelta ? self.changes(active, isComplete, token, &state.observed[reader], &isAtLimit) : []
       return (last, active, changes)
     }
     guard let taken else { return [] }
 
     // Nothing else has these tables, so no lock is needed while the code of the application runs.
     var tables = streams.map { SeriesTable($0.aggregation, start: taken.last) }
-    var isAtLimit = false
     for change in taken.changes {
       guard !token.isRetired, !isStopped, let parts = split(change.attributes, token) else { return [] }
       for (stream, part) in parts.enumerated() {
@@ -393,47 +408,51 @@ extension Instrument {
   }
 
   private func changes(
-    _ reports: [Report], _ isComplete: Bool, _ token: RecordingToken, _ observed: inout Observed
+    _ reports: [Report], _ isComplete: Bool, _ token: RecordingToken, _ observed: inout Observed,
+    _ isAtLimit: inout Bool
   ) -> [Measurement] {
     // A missing report can contain any part of a replacement total. A truncated report can only
     // contribute to a known total if we have that series in its retained prefix.
     let truncated = reports.filter { $0.tables[0].isCut }
-    var comparable = isComplete ? Set(observed.left.values.keys).subtracting(observed.late) : []
+    var comparable = isComplete ? Set(observed.left.values.keys) : []
     for report in truncated where !comparable.isEmpty {
       comparable.formIntersection(report.tables[0].entries.map { Self.hash($0.attributes) })
     }
     var changes: [Measurement] = []
     // When several callbacks replace others for the same series, only their combined totals are comparable.
-    var replacements: [Int: Int] = [:]
+    var replacements: [Int: (index: Int, total: CounterTotal)] = [:]
     for report in reports {
       let before = observed.baselines[report.callback] ?? Baselines()
       let table = report.tables[0]
       var now = Baselines(isCut: table.isCut)
       for source in table.entries {
         let key = Self.hash(source.attributes)
-        if before.values[key] == nil, observed.left.values[key] != nil, !comparable.contains(key) {
+        if before.values[key] == nil, !before.lost, observed.left.values[key] != nil, !comparable.contains(key) {
           // Do not advance a callback's baseline before we can compare the combined totals.
           continue
         }
         now.values[key] = source.value
         if let baseline = before.values[key] {
           changes.append((source.attributes, change(source.value, since: baseline)))
-        } else if let index = replacements[key] {
-          changes[index].value = changes[index].value.adding(source.value).sum
+        } else if before.lost {
+          // This can be the return of a forgotten source of this very callback. Only set its baseline.
+          continue
+        } else if replacements[key] != nil {
+          replacements[key]?.total.add(CounterTotal(source.value))
         } else if observed.left.values[key] != nil {
-          replacements[key] = changes.count
+          replacements[key] = (changes.count, CounterTotal(source.value))
           changes.append((source.attributes, source.value))
         } else if !token.canRetire && !before.isCut && !observed.left.isCut {
           // Only count a first value if it cannot predate a grant or belong to a series we had no room for.
           changes.append((source.attributes, source.value))
         }
       }
-      if now.isCut { now.merge(before) { new, _ in new } }
+      if now.isCut { now.keepMissing(from: before) }
       observed.baselines[report.callback] = now
     }
-    for (key, index) in replacements {
+    for (key, replacement) in replacements {
       if let baseline = observed.left.values.removeValue(forKey: key) {
-        changes[index].value = change(changes[index].value, since: baseline)
+        changes[replacement.index].value = replacement.total.change(since: baseline, isAtLimit: &isAtLimit)
       }
     }
     observed.endCollection(complete: isComplete && truncated.isEmpty)

@@ -44,6 +44,7 @@ final class PeriodicMetricReader: MetricReader {
   }
 
   func attach(to pipeline: MetricPipeline, number: Int) {
+    pipeline.addExporter(number)
     source.withLock { $0 = (pipeline, number) }
     waitForNextExport(on: pipeline.queue)
   }
@@ -58,13 +59,13 @@ final class PeriodicMetricReader: MetricReader {
   }
 
   /// Hands everything to the exporter. `window` hears of what is missing. It runs on the queue of the pipeline.
-  private func collect(by deadline: DispatchTime, _ window: FailureWindow?) {
+  private func collect(by deadline: DispatchTime, _ window: FailureWindow?, isFinal: Bool = false) {
     guard let (pipeline, number) = source.withLock({ $0 }) else { return }
     let now = DispatchTime.now()
     // A callback that hangs must leave time for the export of the others.
     let half = DispatchTime(
       uptimeNanoseconds: now.uptimeNanoseconds + (max(deadline, now).uptimeNanoseconds - now.uptimeNanoseconds) / 2)
-    let collection = pipeline.collect(for: number, until: min(now + patience, half))
+    let collection = pipeline.collect(for: number, until: min(now + patience, half), isFinal: isFinal)
     for problem in collection.problems { window?.add(problem) }
     batch.add(collection.metrics)
     pipeline.deliver(collection, to: number)
@@ -78,6 +79,7 @@ final class PeriodicMetricReader: MetricReader {
     // An export can fail before the collection is done.
     batch.watch(window)
     let finish = callingOnce { [batch, report] (isInTime: Bool) in
+      if isFinal, !isInTime { pipeline.finishRecording(for: number) }
       if !isInTime, pipeline.hasNews(for: number) {
         let error = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
         window.add(error)
@@ -92,7 +94,7 @@ final class PeriodicMetricReader: MetricReader {
     pipeline.queue.async { [self] in
       // Another collection can have taken all the time, and nobody waits for this one any more.
       let isInTime = deadline > .now()
-      if isInTime { collect(by: deadline, window) }
+      if isInTime { collect(by: deadline, window, isFinal: isFinal) }
       endTimer()
       finish(isInTime)
     }
