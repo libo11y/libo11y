@@ -639,11 +639,9 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     let reader = MemoryMetricReader(.delta, patience: .nanoseconds(0))
     let telemetry = try make(reader)
     let calls = Lock(0)
-    for n in 0..<16 {
-      telemetry.observableCounter("late") { observer in
-        calls.withLock { $0 += 1 }
-        observer.observe(1, attributes: ["n": .int(n)])
-      }
+    telemetry.observableCounter("late") { observer in
+      calls.withLock { $0 += 1 }
+      observer.observe(1)
     }
     #expect(reader.collect().numbers("late").isEmpty)
     #expect(calls.withLock { $0 } == 0)
@@ -822,6 +820,89 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(exporter.names.withLock { $0 } == ["c"])
   }
 
+  /// Simulate the recording deadline passing before the timer runs, on either side of collection start.
+  @Test(arguments: [false, true]) func aDelayedTimerCannotHideALostCollection(_ inView: Bool) async throws {
+    let (entered, release) = (Lock(false), DispatchSemaphore(value: 0))
+    let exporter = Waiting()
+    let telemetry = exporting(
+      to: exporter,
+      views: [
+        .init(instrument: "c") { _ in
+          entered.withLock { $0 = true }
+          _ = release.wait(timeout: .now() + 10)
+          return true
+        }
+      ])
+    defer { release.signal() }
+    let flushed = Lock<Telemetry.ExportReport?>(nil)
+    func flush() {
+      telemetry.flush(by: .now() + 30) { result in flushed.withLock { $0 = result } }
+    }
+    if !inView {
+      telemetry.counter("n").add(1)
+      telemetry.metrics.stopRecording()
+      flush()
+    }
+    let registration = telemetry.observableCounter("c") { $0.observe(1, attributes: ["k": 1]) }
+    async let end = telemetry.shutdown(timeout: .seconds(30))
+    if inView {
+      try await eventually { entered.withLock { $0 } }
+      registration.cancel()
+      flush()
+      telemetry.metrics.stopRecording()
+      release.signal()
+    }
+    #expect(await !end.isComplete)
+    try await eventually { flushed.withLock { $0 != nil } }
+    #expect(flushed.withLock { $0?.isComplete } == false)
+    #expect(exporter.names.withLock { $0.isEmpty })
+  }
+
+  @Test func eachReaderStopsAtItsOwnFinalSnapshot() async throws {
+    let (first, second) = (Waiting(), Waiting())
+    var parts = Telemetry.Parts(policy: .standard)
+    parts.metricReaders = [first, second].map { PeriodicMetricReader($0, .delta, .seconds(600)) { _ in } }
+    let telemetry = Telemetry(parts)
+    let counter = telemetry.counter("c")
+    telemetry.observableGauge("g") { _ in counter.add(1) }
+    async let end = telemetry.shutdown(timeout: .seconds(30))
+    try await eventually { !second.names.withLock { $0.isEmpty } }
+    telemetry.metrics.queue.sync {}
+    #expect(telemetry.metrics.newsCount(for: 0) == 0)
+    try await first.complete()
+    try await second.complete()
+    #expect(await end.isComplete)
+  }
+
+  @Test func theFinalSnapshotUsesTheCurrentGrant() async throws {
+    let (gate, exporter) = (RecordingGate.closed(), Waiting())
+    gate.open()
+    var parts = Telemetry.Parts(policy: .standard)
+    parts.gate = gate
+    parts.metricReaders = [PeriodicMetricReader(exporter, .delta, .seconds(600)) { _ in }]
+    let telemetry = Telemetry(parts)
+    let (entered, release) = (Lock(false), DispatchSemaphore(value: 0))
+    defer { release.signal() }
+    telemetry.observableGauge("old") { observer in
+      entered.withLock { $0 = true }
+      _ = release.wait(timeout: .now() + 10)
+      observer.observe(1)
+      telemetry.counter("retired").add(3)
+    }
+    let end = Lock<Telemetry.ExportReport?>(nil)
+    telemetry.shutdown(by: .now() + 30) { result in end.withLock { $0 = result } }
+    try await eventually { entered.withLock { $0 } }
+    telemetry.stopRecording()
+    gate.open()
+    telemetry.counter("fresh").add(41)
+    release.signal()
+    try await eventually { end.withLock { $0 != nil } || !exporter.completions.withLock { $0.isEmpty } }
+    if end.withLock({ $0 == nil }) { try await exporter.complete() }
+    try await eventually { end.withLock { $0 != nil } }
+    #expect(end.withLock { $0?.isComplete } == true)
+    #expect(exporter.names.withLock { $0 } == ["fresh"])
+  }
+
   /// An export that waits for its next try does not wait for the callbacks too.
   @Test func aShutdownStopsTheExporterAtOnce() async throws {
     final class Stopping: TelemetryExporter {
@@ -974,11 +1055,14 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(reader.collect().values("c") == ["": .int(0)])
   }
 
-  @Test func replacementTotalsAreComparedBeforeLimitingTheChange() throws {
+  @Test(arguments: [false, true]) func replacementTotalsAreComparedBeforeLimitingTheChange(_ together: Bool) throws {
     let (reader, errors) = (MemoryMetricReader(.delta), Lock<[String]>([]))
     let telemetry = try make(reader, errors: errors)
     func replace(_ values: [Int]) -> Telemetry.MetricValue? {
-      let registrations = values.map { value in telemetry.observableCounter("c") { $0.observe(value) } }
+      let groups = together ? [values] : values.map { [$0] }
+      let registrations = groups.map { group in
+        telemetry.observableCounter("c") { observer in for value in group { observer.observe(value) } }
+      }
       defer { for registration in registrations { registration.cancel() } }
       return reader.collect().values("c")[""]
     }
@@ -989,6 +1073,46 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(replace([.max, .max, 1]) == .int(.max))
     #expect(replace([.max, .max]) == .int(.max))
     #expect(telemetry.reported(errors).count == 1)
+  }
+
+  @Test func aChangeDoesNotDependOnTheOrderOfReadings() throws {
+    let reader = MemoryMetricReader(.delta)
+    let telemetry = try make(reader)
+    func replace(_ values: [Double]) -> Telemetry.MetricValue? {
+      let registrations = values.map { value in telemetry.observableCounter("c", of: Double.self) { $0.observe(value) }
+      }
+      defer { for registration in registrations { registration.cancel() } }
+      return reader.collect().values("c")[""]
+    }
+    _ = replace([0.1, 0.2, 0.3])
+    #expect(replace([0.3, 0.2, 0.1]) == .double(0))
+    _ = replace([0x1p53])
+    #expect(replace([0x1p53, 1]) == .double(1))
+    #expect(replace([0x1p53]) == .double(0x1p53), "a genuine decrease restarts the counter")
+    let max = Double.greatestFiniteMagnitude
+    _ = replace([max, 1])
+    #expect(replace([1, max.nextDown, max.ulp]) == .double(0))
+  }
+
+  /// A skipped source might have contributed to a replacement total even if another callback knew the key.
+  @Test(arguments: [false, true]) func aSkippedSourceCannotLeaveAPartialTotal(_ cancel: Bool) throws {
+    let reader = MemoryMetricReader(.delta)
+    let telemetry = try make(reader)
+    let first = telemetry.observableCounter("c") { $0.observe(1000) }
+    let initial = Lock(true)
+    let other = telemetry.observableCounter("c") { observer in
+      if initial.withLock({ $0 }) {
+        for n in 0..<2000 { observer.observe(5, attributes: ["n": .int(n)]) }
+      }
+      observer.observe(2000)
+    }
+    _ = reader.collect()
+    initial.withLock { $0 = false }
+    if cancel { other.cancel() }
+    first.cancel()
+    telemetry.observableCounter("c") { $0.observe(cancel ? 3001 : 1001) }
+    #expect(reader.collect().values("c")[""] == nil)
+    #expect(reader.collect().values("c")[""] == .int(0))
   }
 
   @Test func replacementTotalsWaitForAllCallbacks() throws {

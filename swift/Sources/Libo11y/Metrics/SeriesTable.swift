@@ -139,6 +139,8 @@ struct ObservationTable: Sendable {
     let attributes: [String: AttributeValue]
     var value: Telemetry.MetricValue
     var order: Int
+    var combined: CounterTotal?
+    var total: CounterTotal { combined ?? CounterTotal(value) }
 
     var bytes: [UInt8] {
       var writer = ProtobufWriter()
@@ -154,6 +156,10 @@ struct ObservationTable: Sendable {
   private var indices: [AttributeValue: Int] = [:]
   private(set) var entries: [Entry] = []
   private(set) var isCut = false
+  /// A skipped source can also occur in another callback. Remember only its hash and
+  /// bound these markers just like the readings. Beyond that every absent key is uncertain.
+  private(set) var skipped: Set<Int> = []
+  private(set) var lost = false
   private var rest: Entry?
   private var order = 0
   private var ranked: [(bytes: [UInt8], index: Int)] = []
@@ -173,6 +179,12 @@ struct ObservationTable: Sendable {
   private mutating func insert(_ entry: Entry) -> Bool {
     let key = AttributeValue.map(entry.attributes)
     if let index = indices[key] {
+      if limit == .skip {
+        var total = entries[index].total
+        total.add(entry.total)
+        entries[index].combined = total
+        return false
+      }
       if isGauge {
         entries[index] = entry
         return false
@@ -188,6 +200,7 @@ struct ObservationTable: Sendable {
     }
     if limit == .skip {
       isCut = true
+      if skipped.count < SeriesTable.limit { skipped.insert(Instrument.hash(entry.attributes)) } else { lost = true }
       return false
     }
     guard limit == .shared, let index = place(for: entry.bytes) else { return overflow(entry) }

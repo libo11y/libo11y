@@ -75,46 +75,101 @@ extension Telemetry.MetricValue {
   }
 }
 
-/// A sum of nonnegative counter readings from different callbacks. Either total can exceed the
-/// largest reading even when their difference fits. Keep whole multiples of that maximum apart
-/// from the remainder, which is in (0, maximum] for every positive total.
-struct CounterTotal {
-  private var multiples = 0
-  private var remainder: Telemetry.MetricValue
+/// A nonnegative delta counter total. Keep a single reading inline. When several readings
+/// contribute, their sum must survive reordering, overflow and subtraction of a much larger
+/// baseline. Even rounding by one bit before comparison can turn a zero change into a restart.
+struct CounterTotal: Sendable {
+  private var reading: Telemetry.MetricValue
+  private var sum: [UInt64]?
 
-  init(_ value: Telemetry.MetricValue) { remainder = value }
+  init(_ value: Telemetry.MetricValue) { reading = value }
 
-  private var maximum: Telemetry.MetricValue {
-    switch remainder {
-    case .int: .int(.max)
-    case .double: .double(.greatestFiniteMagnitude)
+  /// Little-endian words in units of the smallest positive Double (2^-1074). A finite
+  /// reading needs at most 2,098 bits, with one more word enough for Int.max readings.
+  private var words: [UInt64] {
+    if let sum { return sum }
+    let bits: UInt64
+    let shift: Int
+    switch reading {
+    case .int(let value):
+      bits = UInt64(value)
+      shift = 1074
+    case .double(let value):
+      let exponent = Int(value.exponentBitPattern)
+      bits = value.significandBitPattern | (exponent == 0 ? 0 : 1 << 52)
+      shift = max(0, exponent - 1)
     }
+    let offset = shift % 64
+    var result = [UInt64](repeating: 0, count: shift / 64)
+    result.append(bits << offset)
+    let high = bits >> (64 - offset)
+    if high != 0 { result.append(high) }
+    return result
   }
 
   mutating func add(_ other: Self) {
-    multiples += other.multiples
-    let (larger, smaller) = remainder < other.remainder ? (other.remainder, remainder) : (remainder, other.remainder)
-    let room = maximum.subtracting(larger)
-    if room < smaller {
-      multiples += 1
-      remainder = smaller.subtracting(room)
-    } else {
-      remainder = larger.adding(smaller).sum
+    if sum == nil, other.sum == nil, case .int(let a) = reading, case .int(let b) = other.reading,
+      a <= Int.max - b
+    {
+      reading = .int(a + b)
+      return
     }
+    var total = words
+    let right = other.words
+    var carry: UInt64 = 0
+    for i in 0..<max(total.count, right.count) {
+      if i == total.count { total.append(0) }
+      let (part, first) = total[i].addingReportingOverflow(i < right.count ? right[i] : 0)
+      let (word, second) = part.addingReportingOverflow(carry)
+      total[i] = word
+      carry = first || second ? 1 : 0
+    }
+    if carry != 0 { total.append(carry) }
+    sum = total
+    if case .double = other.reading { reading = .double(0) }
   }
 
-  func change(since old: Self, isAtLimit: inout Bool) -> Telemetry.MetricValue {
-    let difference = multiples - old.multiples
-    if difference < 0 || (difference == 0 && remainder < old.remainder) {
-      // A lower total starts again from zero.
-      if multiples == 0 { return remainder }
-    } else if difference == 0 {
-      return remainder.subtracting(old.remainder)
-    } else if difference == 1, !(old.remainder < remainder) {
-      return maximum.subtracting(old.remainder).adding(remainder).sum
+  func change(since old: Self? = nil, isAtLimit: inout Bool) -> Telemetry.MetricValue {
+    if sum == nil, old?.sum == nil {
+      guard let old, !(reading < old.reading) else { return reading }
+      return reading.subtracting(old.reading)
     }
-    isAtLimit = true
-    return maximum
+    var difference = words
+    if let old {
+      let baseline = old.words
+      var borrow: UInt64 = 0
+      for i in 0..<max(difference.count, baseline.count) {
+        if i == difference.count { difference.append(0) }
+        let (part, first) = difference[i].subtractingReportingOverflow(i < baseline.count ? baseline[i] : 0)
+        let (word, second) = part.subtractingReportingOverflow(borrow)
+        difference[i] = word
+        borrow = first || second ? 1 : 0
+      }
+      if borrow != 0 { difference = words }  // The counter restarted.
+    }
+    while difference.last == 0 { difference.removeLast() }
+    guard let high = difference.popLast() else {
+      if case .int = reading { return .int(0) }
+      return .double(0)
+    }
+
+    // Normalize to 64 leading bits. Keep a sticky low bit so conversion to Double rounds
+    // ties only once, even if the last nonzero bit is thousands of places below the first.
+    let shift = high.leadingZeroBitCount
+    let exponent = difference.count * 64 - shift - 1074
+    let next = difference.popLast() ?? 0
+    var leading = (high << shift) | (next >> (64 - shift))
+    if case .int = reading {
+      if exponent + 64 <= Int.bitWidth - 1 { return .int(Int(leading >> -exponent)) }
+      isAtLimit = true
+      return .int(.max)
+    }
+    if next << shift != 0 || difference.contains(where: { $0 != 0 }) { leading |= 1 }
+    if exponent + 63 > 1023 || (exponent + 63 == 1023 && leading > UInt64.max << 11) {
+      isAtLimit = true
+      return .double(.greatestFiniteMagnitude)
+    }
+    return .double(Double(sign: .plus, exponent: exponent, significand: Double(leading)))
   }
 }
 
