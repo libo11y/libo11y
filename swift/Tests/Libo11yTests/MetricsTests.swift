@@ -881,21 +881,20 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     parts.gate = gate
     parts.metricReaders = [PeriodicMetricReader(exporter, .delta, .seconds(600)) { _ in }]
     let telemetry = Telemetry(parts)
-    let (entered, release) = (Lock(false), DispatchSemaphore(value: 0))
-    defer { release.signal() }
+    let caller = telemetry.carrier.storage
     telemetry.observableGauge("old") { observer in
-      entered.withLock { $0 = true }
-      _ = release.wait(timeout: .now() + 10)
+      // Switch grants while the callback is active. Run the independent measurement
+      // in the caller's context without making the callback wait for the test task.
+      telemetry.carrier.withStorage(caller) {
+        telemetry.stopRecording()
+        gate.open()
+        telemetry.counter("fresh").add(41)
+      }
       observer.observe(1)
       telemetry.counter("retired").add(3)
     }
     let end = Lock<Telemetry.ExportReport?>(nil)
     telemetry.shutdown(by: .now() + 30) { result in end.withLock { $0 = result } }
-    try await eventually { entered.withLock { $0 } }
-    telemetry.stopRecording()
-    gate.open()
-    telemetry.counter("fresh").add(41)
-    release.signal()
     try await eventually { end.withLock { $0 != nil } || !exporter.completions.withLock { $0.isEmpty } }
     if end.withLock({ $0 == nil }) { try await exporter.complete() }
     try await eventually { end.withLock { $0 != nil } }
