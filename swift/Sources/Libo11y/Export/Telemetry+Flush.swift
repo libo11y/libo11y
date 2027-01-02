@@ -90,7 +90,7 @@ extension Telemetry {
 
   /// The signals that have a processor.
   private var signals: [Signal] {
-    (spanProcessors.isEmpty ? [] : [.traces]) + (logs.processors.isEmpty ? [] : [.logs])
+    Signal.allCases.filter { signal in processors.contains { $0.signal == signal } }
   }
 
   private func wait(
@@ -121,10 +121,8 @@ extension Telemetry {
     until end: DispatchTime, _ completion: @escaping @Sendable (ExportReport) -> Void,
     _ start: @escaping @Sendable (any FlushableProcessor, FailureWindow, @escaping @Sendable () -> Void) -> Void
   ) -> Gathering {
-    let processors =
-      spanProcessors.map { (Signal.traces, $0 as any FlushableProcessor) }
-      + logs.processors.map { (Signal.logs, $0 as any FlushableProcessor) }
-    let gathering = Gathering(processors.map(\.0), completion)
+    let processors = processors
+    let gathering = Gathering(processors.map(\.signal), completion)
     for (index, (_, processor)) in processors.enumerated() {
       let window = gathering.windows[index]
       if processor.isQuick {
@@ -262,6 +260,7 @@ extension Telemetry {
     let step: Step = lifecycle.withLock { state in
       switch state {
       case .running:
+        metrics.stopRecording(by: deadline)
         state = .stopping(waiting: [])
         return .start
       case .stopping(let waiting):
@@ -298,6 +297,9 @@ extension Telemetry {
     let progress = gather(
       until: deadline.reserved(0.5),
       { report in
+        // Publish the cutoff before any caller sees the final report. Releasing a callback can itself
+        // call shutdown, so it must wait until finishShutdown has published the report.
+        self.metrics.stopRecording()
         queue.async {
           self.finishShutdown(report, by: deadline, waitsForHandler: waitsForHandler)
           completion(report)
@@ -317,6 +319,7 @@ extension Telemetry {
     // They have what they wait for, and need no log sink.
     for completion in others { completion(report) }
 
+    metrics.stop()
     let ending = DispatchGroup()
     for transport in transports {
       ending.enter()

@@ -30,16 +30,17 @@ private func make(
   // Only a flush or a shutdown exports, however slow the machine is.
   let defaults = [
     "OTEL_EXPORTER_OTLP_ENDPOINT": server.url, "OTEL_BSP_SCHEDULE_DELAY": "600000",
-    "OTEL_BLRP_SCHEDULE_DELAY": "600000",
+    "OTEL_BLRP_SCHEDULE_DELAY": "600000", "OTEL_METRIC_EXPORT_INTERVAL": "600000",
   ]
   options.environment = .values(defaults.merging(variables) { $1 })
   options.writesLogsToConsole = false
+  options.collectsProcessMetrics = false
   options.logSinks = sinks
   options.errorHandler = errors
   return try Libo11y.make(options, gate: gate)
 }
 
-/// The names of the spans and the messages of the records that `server` got.
+/// The names of the spans and of the metrics, and the messages of the records, that `server` got.
 private func received(_ server: TestServer) throws -> [String] {
   try server.requests.flatMap { request -> [String] in
     let isCompressed = request.header("Content-Encoding") == "gzip"
@@ -47,10 +48,16 @@ private func received(_ server: TestServer) throws -> [String] {
     if request.head.hasPrefix("POST /v1/traces ") {
       return try TraceRequest(serializedBytes: body).resourceSpans.flatMap(\.scopeSpans).flatMap(\.spans).map(\.name)
     }
+    if request.head.hasPrefix("POST /v1/metrics ") { return try metrics(of: request).map(\.name) }
     try #require(request.head.hasPrefix("POST /v1/logs "))
     return try LogsRequest(serializedBytes: body).resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
       .map(\.body.stringValue)
   }
+}
+
+private func metrics(of request: TestServer.Request) throws -> [Opentelemetry_Proto_Metrics_V1_Metric] {
+  let body = request.header("Content-Encoding") == "gzip" ? try gunzip(request.body, capacity: 1 << 20) : request.body
+  return try MetricsRequest(serializedBytes: body).resourceMetrics.flatMap(\.scopeMetrics).flatMap(\.metrics)
 }
 
 /// How much longer a request may take. The simulator of a CI machine needs seconds for its first one.
@@ -265,7 +272,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     defer { server.stop() }
     let (exported, sink) = (MemoryProcessor<Telemetry.LogRecord>(), Sink())
     var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
-    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url])
+    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url, "OTEL_METRICS_EXPORTER": "none"])
     options.writesLogsToConsole = false
     options.logSinks = [sink]
     options.errorHandler = { _ in }
@@ -528,7 +535,7 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     defer { server.stop() }
     let blocked = Blocked()
     var options = Libo11y.Options(serviceName: "shop", serviceVersion: "1", deploymentEnvironment: .test)
-    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url])
+    options.environment = .values(["OTEL_EXPORTER_OTLP_ENDPOINT": server.url, "OTEL_METRICS_EXPORTER": "none"])
     options.writesLogsToConsole = false
     options.spanProcessors = [blocked]
     let telemetry = try Libo11y.make(options)
@@ -643,6 +650,211 @@ private func seconds(since start: UInt64) -> Double { Double(Clock.monotonic() -
     let now = DispatchTime.now().uptimeNanoseconds
     let got = Double(DispatchTime(after: duration).uptimeNanoseconds - now) / 1e9
     #expect((want..<want + 1).contains(got))
+  }
+
+  // MARK: Metrics
+
+  /// Only metrics go out.
+  private static let onlyMetrics = ["OTEL_TRACES_EXPORTER": "none", "OTEL_LOGS_EXPORTER": "none"]
+
+  private func sums(_ server: TestServer, _ name: String) throws -> [Int64] {
+    try server.requests.flatMap(metrics).filter { $0.name == name }.map { $0.sum.dataPoints.map(\.asInt).reduce(0, +) }
+  }
+
+  @Test func aFlushSendsMetrics() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let variables = ["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": " Delta "]
+    let telemetry = try make(server, variables.merging(Self.onlyMetrics) { $1 })
+    let counter = telemetry.counter("c")
+    telemetry.observableGauge("g") { $0.observe(1) }
+    counter.add(2)
+    #expect(await telemetry.forceFlush(timeout: .seconds(60)).isComplete)
+    #expect(try received(server).sorted() == ["c", "g"] && server.requests.count == 1, "one request has them all")
+    #expect(telemetry.metrics.newsCount(for: 0) == 0)
+    counter.add(3)
+    #expect(await telemetry.shutdown(timeout: .seconds(60)).isComplete)
+    #expect(try sums(server, "c") == [2, 3])
+    #expect(server.requests.allSatisfy { $0.head.hasPrefix("POST /v1/metrics ") })
+    counter.add(4)
+    #expect(telemetry.metrics.newsCount(for: 0) == 0, "nothing is kept that nobody collects")
+    #expect(await telemetry.forceFlush(timeout: .seconds(60)).isComplete)
+    #expect(server.requests.count == 2)
+  }
+
+  @Test func withoutTimeAMeasurementIsLost() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    for isObserved in [true, false] {
+      let telemetry = try make(server, Self.onlyMetrics)
+      if isObserved { telemetry.observableGauge("g") { $0.observe(1) } } else { telemetry.gauge("g").record(1) }
+      #expect(await telemetry.shutdown(timeout: .zero).metrics.count == 1)
+    }
+    #expect(server.connectionCount == 0)
+  }
+
+  @Test func metricsGoOutAtTheInterval() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server, ["OTEL_METRIC_EXPORT_INTERVAL": "50"].merging(Self.onlyMetrics) { $1 })
+    telemetry.counter("c").add(1)
+    try await eventually { server.requests.count >= 3 }
+    #expect(try sums(server, "c").allSatisfy { $0 == 1 })
+    _ = await telemetry.shutdown(timeout: .seconds(60))
+  }
+
+  /// While a collector does not answer, the changes go on adding up and none is lost.
+  @Test func nothingPilesUpBehindASlowCollector() async throws {
+    let answer = DispatchSemaphore(value: 0)
+    let server = try TestServer { index, _ in (index == 0 ? [.wait(answer)] : []) + [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let variables = [
+      "OTEL_METRIC_EXPORT_INTERVAL": "20", "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+      "OTEL_EXPORTER_OTLP_TIMEOUT": "600000",
+    ]
+    let telemetry = try make(server, variables.merging(Self.onlyMetrics) { $1 })
+    let counter = telemetry.counter("c")
+    counter.add(1)
+    try await eventually { server.requests.count == 1 }
+    for _ in 0..<10 {
+      counter.add(1)
+      try await Task.sleep(nanoseconds: 30_000_000)
+    }
+    answer.signal()
+    try await eventually { server.requests.count >= 2 }
+    #expect(await telemetry.shutdown(timeout: .seconds(60)).isComplete)
+    #expect(try sums(server, "c") == [1, 10])
+  }
+
+  @Test func reportsWhatHappensToMetrics() async throws {
+    var rejected = ProtobufWriter()
+    rejected.message(1) {
+      $0.varint(1, 7)
+      $0.string(2, "too old")
+    }
+    let body = rejected.bytes
+    let server = try TestServer { index, _ in
+      index > 0
+        ? [.send(TestServer.reply(400, "no"))]
+        : [.send(Array("HTTP/1.1 200 X\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body)]
+    }
+    defer { server.stop() }
+    let sink = Sink()
+    let telemetry = try make(server, Self.onlyMetrics, sinks: [sink])
+    telemetry.counter("c").add(1)
+    let first = await telemetry.forceFlush(timeout: .seconds(60))
+    #expect(first.metrics as? [Telemetry.ExportError] == [.partiallyRejected(count: 7, message: "too old")])
+    let last = await telemetry.shutdown(timeout: .seconds(60))
+    #expect(last.metrics as? [Telemetry.ExportError] == [.rejected(status: 400, message: "no")])
+    #expect(last.traces.isEmpty && last.logs.isEmpty)
+    #expect(sink.dropped.map { $0.attributes["o11y.signal"] } == ["metrics"])
+  }
+
+  /// The others still go out, and the caller waits no longer than it said.
+  @Test func aStuckCallbackIsReported() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let telemetry = try make(server, Self.onlyMetrics)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    telemetry.observableGauge("stuck") { _ in
+      release.wait()
+      release.signal()
+    }
+    telemetry.counter("c").add(1)
+    let want = Telemetry.ExportError.timedOut(reason: "the callback of the instrument stuck has not returned")
+    for _ in 0..<2 {
+      let report = await telemetry.forceFlush(timeout: .seconds(30))
+      #expect(report.metrics as? [Telemetry.ExportError] == [want])
+    }
+    #expect(await telemetry.shutdown(timeout: .seconds(30)).metrics as? [Telemetry.ExportError] == [want])
+    #expect(try received(server) == ["c", "c", "c"])
+  }
+
+  /// A blocked collection queue cannot hold up shutdown.
+  @Test func aShutdownDoesNotWaitForACollection() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    // The error handler runs on its own queue and can finish after the shutdown deadline.
+    let expected = Telemetry.ExportError.timedOut(reason: "the metrics were not collected in time")
+    let (allowDelivery, delivered) = (DispatchSemaphore(value: 0), Lock(false))
+    defer { allowDelivery.signal() }
+    let telemetry = try make(server, Self.onlyMetrics) { error in
+      guard error as? Telemetry.ExportError == expected else { return }
+      _ = allowDelivery.wait(timeout: .now() + 30)
+      delivered.withLock { $0 = true }
+    }
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    // The timeout keeps a regression from hanging the suite. Only the caller should release this queue.
+    let expired = Lock(false)
+    telemetry.metrics.queue.async {
+      if release.wait(timeout: .now() + .seconds(5 * slowness)) == .timedOut { expired.withLock { $0 = true } }
+    }
+    telemetry.counter("c").add(1)
+    // Check the completion itself. On a busy cooperative pool the test task can resume much later.
+    let report: Telemetry.ExportReport = await withCheckedContinuation { continuation in
+      telemetry.shutdown(by: .now() + .milliseconds(300)) { report in
+        release.signal()
+        continuation.resume(returning: report)
+      }
+    }
+    #expect(report.metrics as? [Telemetry.ExportError] == [expected])
+    allowDelivery.signal()
+    try await eventually { delivered.withLock { $0 } }
+    telemetry.metrics.queue.sync {}
+    #expect(!expired.withLock { $0 }, "shutdown returned before the collection queue was released")
+    #expect(server.connectionCount == 0, "what was collected late does not go out")
+  }
+
+  @Test func aReleasedHandleSaysWhichMetricsAreLost() async throws {
+    let server = try TestServer { _, _ in [.send(TestServer.reply(200))] }
+    defer { server.stop() }
+    let (errors, calls) = (Lock<[String]>([]), Lock(0))
+    let (isHeld, release) = (Lock(false), DispatchSemaphore(value: 0))
+    defer { release.signal() }
+    do {
+      let telemetry = try make(
+        server, ["OTEL_METRIC_EXPORT_INTERVAL": "50"].merging(Self.onlyMetrics) { $1 }
+      ) { error in errors.withLock { $0.append("\(error)") } }
+      telemetry.counter("a").add(1)
+      try await eventually { server.requests.count > 0 }
+      // No collection comes between what follows and the end of the handle.
+      telemetry.metrics.queue.async {
+        isHeld.withLock { $0 = true }
+        release.wait()
+      }
+      try await eventually { isHeld.withLock { $0 } }
+      telemetry.counter("a").add(1)
+      telemetry.gauge("b").record(1)
+      telemetry.observableGauge("g") { _ in calls.withLock { $0 += 1 } }
+    }
+    let want = "the handle was released without a shutdown, and 2 items are lost"
+    try await eventually { errors.withLock { $0.contains(want) } }
+    release.signal()
+    try await Task.sleep(nanoseconds: 300_000_000)
+    #expect(calls.withLock { $0 } == 0, "nothing is collected any more")
+  }
+
+  @Test func theEndOfAGrantTakesItsMetrics() async throws {
+    let server = try TestServer { index, _ in
+      index == 0 ? [.send(TestServer.reply(503, headers: "Retry-After: 500\r\n"))] : [.send(TestServer.reply(200))]
+    }
+    defer { server.stop() }
+    let gate = RecordingGate.closed()
+    gate.open()
+    let telemetry = try make(
+      server, ["OTEL_EXPORTER_OTLP_TIMEOUT": "600000"].merging(Self.onlyMetrics) { $1 }, gate: gate)
+    let counter = telemetry.counter("c")
+    counter.add(1)
+    async let old = telemetry.forceFlush(timeout: .seconds(600))
+    try await eventually { server.requests.count == 1 }
+    telemetry.stopRecording()
+    #expect(await old.isComplete)
+    gate.open()
+    counter.add(10)
+    #expect(await telemetry.forceFlush(timeout: .seconds(60)).isComplete)
+    #expect(try sums(server, "c") == [1, 10])
   }
 }
 

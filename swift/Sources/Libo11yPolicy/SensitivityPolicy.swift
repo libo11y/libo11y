@@ -89,6 +89,19 @@ package struct SensitivityPolicy: Sendable {
     }
   }
 
+  /// Removes the attributes that a metric may not carry, and those that nest too deep. It counts no violation.
+  package func applyToMetric(_ attributes: inout [String: AttributeValue]) {
+    for (key, value) in attributes {
+      guard allowsOnMetric(key) else {
+        attributes[key] = nil
+        continue
+      }
+      guard value.isComposite else { continue }
+      var walk = Walk(judgesMembers: false, violations: Violations())
+      Self.store(checkMembers(key, value, depth: 0, &walk), at: key, in: &attributes)
+    }
+  }
+
   /// Applies the policy to the attributes of a span, an event, a link or a resource. An array or a map
   /// is judged by its own key.
   ///

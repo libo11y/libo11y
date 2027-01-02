@@ -50,7 +50,7 @@ extension Telemetry {
   public func wrap<each Argument, Output>(
     _ body: @escaping @Sendable (repeat each Argument) -> Output
   ) -> @Sendable (repeat each Argument) -> Output {
-    let (carrier, id, context) = (carrier, id, carrier.storage[id])
+    let (carrier, id, context) = (carrier, id, carrier.storage.captured(for: id))
     return { (argument: repeat each Argument) in
       carrier.withStorage(carrier.storage.with(context, for: id)) { body(repeat each argument) }
     }
@@ -61,7 +61,7 @@ extension Telemetry {
   public func wrap<each Argument, Output>(
     _ body: @escaping @Sendable (repeat each Argument) throws -> Output
   ) -> @Sendable (repeat each Argument) throws -> Output {
-    let (carrier, id, context) = (carrier, id, carrier.storage[id])
+    let (carrier, id, context) = (carrier, id, carrier.storage.captured(for: id))
     return { (argument: repeat each Argument) in
       try carrier.withStorage(carrier.storage.with(context, for: id)) { try body(repeat each argument) }
     }
@@ -71,7 +71,7 @@ extension Telemetry {
   /// While nothing may be recorded there is none.
   public func inject(_ set: (_ field: String, _ value: String) -> Void) {
     let context = currentContext
-    guard let token = context?.token ?? gate.token else { return }
+    guard let token = context?.token ?? newToken(carrier.storage) else { return }
     let propagation = propagators.filter(
       .init(spanContext: context?.spanContext, baggage: context?.baggage ?? Baggage()))
     var headers: [(String, String)] = []
@@ -89,10 +89,13 @@ extension Telemetry {
 
   var currentContext: Context? { carrier.storage[id] }
 
+  /// The permission for work that begins in `storage`, which has no context of this handle, or nil when it has none.
+  func newToken(_ storage: ContextStorage) -> RecordingToken? { storage.isOver(id) ? nil : gate.token }
+
   /// The current contexts with a change to this handle's. While the gate is closed, this handle has none.
   func storage(_ change: (inout Context) -> Void) -> ContextStorage {
     var storage = carrier.storage
-    guard var context = storage[id] ?? gate.token.map({ Context(token: $0) }) else {
+    guard var context = storage[id] ?? newToken(storage).map({ Context(token: $0) }) else {
       storage[id] = nil
       return storage
     }

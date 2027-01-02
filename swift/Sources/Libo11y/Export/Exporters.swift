@@ -16,8 +16,6 @@ enum Exporters {
       configurations.append((signal, configuration))
     }
     for problem in problems { report(problem) }
-    // Metrics follow with their pipeline. Until then only their variables are checked.
-    configurations.removeAll { $0.signal == .metrics }
 
     let transports = try transports(for: configurations.map(\.configuration))
     parts.transports = transports
@@ -38,9 +36,30 @@ enum Exporters {
         }
         parts.logs.processors.append(
           BatchProcessor(exporter, .init(variables, prefix: "BLRP"), report: reporter.report))
-      case .metrics: break
+      case .metrics:
+        let exporter = OTLPExporter<MetricData>(configuration, transport, report: reporter.report) {
+          OTLPRequest.metrics($0, resource)
+        }
+        parts.metricReaders.append(
+          PeriodicMetricReader(
+            exporter, temporality(variables, report: report), PeriodicMetricReader.interval(variables),
+            report: reporter.report))
       }
     }
+  }
+
+  /// What the collector wants to get as changes.
+  private static func temporality(_ variables: [String: String], report: (String) -> Void) -> TemporalityPreference {
+    let prefix = "OTEL_EXPORTER_OTLP_METRICS_"
+    let aggregation = trimmed(variables[prefix + "DEFAULT_HISTOGRAM_AGGREGATION"] ?? "").lowercased()
+    if !["", "explicit_bucket_histogram"].contains(aggregation) {
+      report("\(prefix)DEFAULT_HISTOGRAM_AGGREGATION is not explicit_bucket_histogram, which is all that libo11y has")
+    }
+    let name = trimmed(variables[prefix + "TEMPORALITY_PREFERENCE"] ?? "").lowercased()
+    if name.isEmpty { return .cumulative }
+    if let preference = TemporalityPreference(rawValue: name) { return preference }
+    report("\(prefix)TEMPORALITY_PREFERENCE is not cumulative, delta or lowmemory. Metrics are cumulative")
+    return .cumulative
   }
 
   /// One transport for all of `configurations`, or one for each.

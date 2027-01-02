@@ -22,6 +22,7 @@ func runExport(_ mode: String) async throws {
   }
   let attributes: [String: AttributeValue] = mode == "big" ? ["text": .string(text(500_000))] : [:]
   for _ in 0..<10 { telemetry.startSpan("s", attributes: attributes).end() }
+  telemetry.counter("c").add(1)
   switch mode {
   case "console":
     // More than a pipe holds, and less than libo11y keeps for a slow reader.

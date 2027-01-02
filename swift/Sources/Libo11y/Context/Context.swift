@@ -16,6 +16,8 @@ struct Context: Sendable {
   var record: Telemetry.Record?
   /// Whether log records pass every level.
   var forcesLogs = false
+  /// Whether the work stays with `token`, also when that has ended. Other work goes on under the next grant.
+  var isBound = false
 
   init(token: RecordingToken) { self.token = token }
 
@@ -63,14 +65,41 @@ package struct ContextStorage: Sendable {
   subscript(handle: HandleID) -> Context? {
     get { contexts.first { $0.handle === handle }?.context.current }
     set {
+      if newValue == nil, isOver(handle) { return }
       contexts.removeAll { $0.handle === handle }
       if let newValue { contexts.append((handle, newValue)) }
     }
   }
 
+  private func bound(to handle: HandleID) -> Context? {
+    contexts.first { $0.handle === handle && $0.context.isBound }?.context
+  }
+
+  /// Work that runs later must still respect a callback's grant, even after it has ended.
+  func captured(for handle: HandleID) -> Context? {
+    self[handle] ?? bound(to: handle)
+  }
+
+  /// Whether what runs here belongs to a permission of `handle` that has ended, and records nothing any more.
+  func isOver(_ handle: HandleID) -> Bool {
+    bound(to: handle)?.token.isRetired == true
+  }
+
   /// A copy in which `handle` has this context, and every other handle has its own.
   func with(_ context: Context?, for handle: HandleID) -> Self {
     var copy = self
+    // A closure wrapped outside a callback may replace its span and baggage, but cannot
+    // release it from its grant. This also applies when the closure captured no context.
+    if let bound = bound(to: handle) {
+      if bound.token.isRetired { return self }
+      if context?.isBound != true {
+        var value = Context(token: bound.token)
+        if let context, context.token === bound.token { value = context }
+        value.isBound = true
+        copy[handle] = value
+        return copy
+      }
+    }
     copy[handle] = context
     return copy
   }

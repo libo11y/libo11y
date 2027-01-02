@@ -41,6 +41,14 @@ struct ProtobufWriter {
     bytes(field, value.utf8, alwaysWrites: alwaysWrites)
   }
 
+  /// Many numbers of 64 bits in one field.
+  mutating func packed(_ field: Int, _ values: [UInt64]) {
+    guard !values.isEmpty else { return }
+    tag(field, 2)
+    append(UInt64(values.count * 8))
+    for value in values { withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) } }
+  }
+
   /// A message inside this one, which is written also when it is empty.
   mutating func message(_ field: Int, _ body: (inout ProtobufWriter) -> Void) {
     var inner = ProtobufWriter()

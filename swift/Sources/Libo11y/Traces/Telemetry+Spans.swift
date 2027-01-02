@@ -56,7 +56,7 @@ extension Telemetry {
   ) -> Span {
     let context = currentContext
     // The token comes first. A parent that ends after this check ends its child too.
-    let token = context?.token ?? gate.token
+    let token = context?.token ?? newToken(carrier.storage)
     return startSpan(
       name, kind, parentContext(parent, context), attributes, links, token, clock(parent, context), at: time)
   }
@@ -83,7 +83,7 @@ extension Telemetry {
   ) -> (Span, ContextStorage) {
     // One reading gives the parent and the token, also when the gate closes and opens meanwhile.
     var storage = carrier.storage
-    var context = storage[id] ?? gate.token.map { Context(token: $0) }
+    var context = storage[id] ?? newToken(storage).map { Context(token: $0) }
     let span = startSpan(
       name, kind, parentContext(parent, context), attributes, links, context?.token, clock(parent, context))
     context?.activate(span)
