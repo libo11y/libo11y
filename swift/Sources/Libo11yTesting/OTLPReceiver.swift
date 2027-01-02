@@ -5,6 +5,7 @@ import Foundation
 /// A loopback OTLP/HTTP endpoint for integration tests. Give the exporter its endpoint
 /// and flush before inspecting the requests. Each request must have a Content-Length.
 /// Limits the header to 64 KiB and the body to 16 MiB both before and after decompression.
+/// Requests are read one at a time with a five-second timeout on each read.
 public final class OTLPReceiver: Sendable {
   public struct Request: Sendable {
     public let signal: Spec.Signal
@@ -23,8 +24,9 @@ public final class OTLPReceiver: Sendable {
     var client: Int32?
   }
   private let state = Lock(State())
-  // Dispatch sources support cancellation from any thread.
-  private nonisolated(unsafe) let source: any DispatchSourceRead
+  // Dispatch sources support cancellation from any thread. Linux lacks the Sendable annotation.
+  private struct Listener: @unchecked Sendable { let source: any DispatchSourceRead }
+  private let listener: Listener
 
   public init() throws {
     let (socket, port) = try listen(backlog: 16)
@@ -34,7 +36,8 @@ public final class OTLPReceiver: Sendable {
       throw error
     }
     endpoint = "http://127.0.0.1:\(port)"
-    source = DispatchSource.makeReadSource(fileDescriptor: socket, queue: DispatchQueue(label: "ing.o11y.receiver"))
+    let source = DispatchSource.makeReadSource(fileDescriptor: socket, queue: DispatchQueue(label: "ing.o11y.receiver"))
+    listener = Listener(source: source)
     source.setCancelHandler { close(socket) }
     source.setEventHandler { [state] in
       let client = accept(socket, nil, nil)
@@ -75,7 +78,7 @@ public final class OTLPReceiver: Sendable {
       state.stopped = true
       if let client = state.client { shutdown(client, Int32(SHUT_RDWR)) }
     }
-    source.cancel()
+    listener.source.cancel()
   }
 
   private static let limit = 16 << 20
@@ -84,7 +87,8 @@ public final class OTLPReceiver: Sendable {
     var buffer: [UInt8] = []
     var part = [UInt8](repeating: 0, count: 16_384)
     func more() -> Bool {
-      let count = read(client, &part, part.count)
+      var count: Int
+      repeat { count = read(client, &part, part.count) } while count < 0 && errno == EINTR
       guard count > 0 else { return false }
       buffer += part.prefix(count)
       return true
@@ -101,9 +105,14 @@ public final class OTLPReceiver: Sendable {
       guard buffer.count < 65_536, more() else { return nil }
     }
     let lines = String(decoding: buffer[..<(start - 4)], as: UTF8.self).components(separatedBy: "\r\n")
-    guard let line = lines.first?.split(separator: " "), line.count == 3, line[0] == "POST",
-      let signal = Spec.Signal.allCases.first(where: { line[1] == "/v1/" + $0.rawValue })
-    else { return nil }
+    guard let line = lines.first?.split(separator: " "), line.count == 3, line[0] == "POST" else { return nil }
+    let signal: Spec.Signal
+    switch line[1].prefix(while: { $0 != "?" }) {
+    case "/v1/traces": signal = .traces
+    case "/v1/metrics": signal = .metrics
+    case "/v1/logs": signal = .logs
+    default: return nil
+    }
     var headers: [String: String] = [:]
     for line in lines.dropFirst() {
       guard let colon = line.firstIndex(of: ":") else { return nil }

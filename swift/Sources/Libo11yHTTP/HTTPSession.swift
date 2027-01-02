@@ -95,17 +95,19 @@
       guard let url = request.url else { throw URLError(.badURL) }
       let scope = client.begin(
         method: request.httpMethod ?? "GET", url: url, headers: request.allHTTPHeaderFields ?? [:])
+      let headers = scope.prepareHeaders()
       let active = Lock<URLSessionTask?>(nil)
+      let cancelled = Lock(false)
       return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
           let started = session.withLock { session in
             guard let session else { return false }
             var prepared = request
-            prepared.allHTTPHeaderFields = scope.headers
+            prepared.allHTTPHeaderFields = headers()
             let task = make(session, prepared)
-            delegate.register(task, Transfer(request, scope, continuation))
+            delegate.register(task, Transfer(request, scope, cancelled, continuation))
             active.withLock { $0 = task }
-            if Task.isCancelled { task.cancel() } else { task.resume() }
+            if cancelled.withLock({ $0 }) { task.cancel() } else { task.resume() }
             return true
           }
           if !started {
@@ -114,6 +116,7 @@
           }
         }
       } onCancel: {
+        cancelled.withLock { $0 = true }
         active.withLock { $0 }?.cancel()
       }
     }
@@ -129,20 +132,28 @@
   private final class Transfer: @unchecked Sendable {
     let request: URLRequest
     let scope: HTTPClient.Scope
+    let cancelled: Lock<Bool>
     let completion: CheckedContinuation<Reply, any Error>
     var data = Data()
     var file: URL?
     var fileError: (any Error)?
 
-    init(_ request: URLRequest, _ scope: HTTPClient.Scope, _ completion: CheckedContinuation<Reply, any Error>) {
+    init(
+      _ request: URLRequest, _ scope: HTTPClient.Scope, _ cancelled: Lock<Bool>,
+      _ completion: CheckedContinuation<Reply, any Error>
+    ) {
       self.request = request
       self.scope = scope
+      self.cancelled = cancelled
       self.completion = completion
     }
 
     func finish(_ response: URLResponse?, _ error: (any Error)?) {
       let failure = error ?? fileError ?? (response == nil ? URLError(.badServerResponse) : nil)
-      scope.end(status: (response as? HTTPURLResponse)?.statusCode, error: failure)
+      // Invalidation and authentication can also cancel a task. Only caller cancellation
+      // changes the classification. The caller still gets the original URL loading error.
+      let intentional = cancelled.withLock { $0 } && (failure as? URLError)?.code == .cancelled
+      scope.end(status: (response as? HTTPURLResponse)?.statusCode, error: intentional ? CancellationError() : failure)
       if let response, failure == nil {
         completion.resume(returning: Reply(data: data, file: file, response: response))
       } else {
@@ -170,7 +181,8 @@
       _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
       completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-      let choice = callbacks?.challenge(challenge) ?? (.performDefaultHandling, nil)
+      guard let transfer = transfer(task) else { return completionHandler(.performDefaultHandling, nil) }
+      let choice = transfer.scope.withContext { callbacks?.challenge(challenge) ?? (.performDefaultHandling, nil) }
       completionHandler(choice.0, choice.1)
     }
 
@@ -179,7 +191,7 @@
       newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
       guard let transfer = transfer(task) else { return completionHandler(nil) }
-      let proposed = callbacks.map { $0.redirect(request, after: response) } ?? request
+      let proposed = transfer.scope.withContext { callbacks.map { $0.redirect(request, after: response) } ?? request }
       guard var next = proposed, let url = next.url else { return completionHandler(nil) }
       next.allHTTPHeaderFields = transfer.scope.redirect(to: url, headers: next.allHTTPHeaderFields ?? [:])
       completionHandler(next)
@@ -190,15 +202,19 @@
       totalBytesSent: Int64, totalBytesExpectedToSend: Int64
     ) {
       if let transfer = transfer(task) {
-        callbacks?.didSend(totalBytesSent, of: totalBytesExpectedToSend, for: transfer.request)
+        transfer.scope.withContext {
+          callbacks?.didSend(totalBytesSent, of: totalBytesExpectedToSend, for: transfer.request)
+        }
       }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
       guard let transfer = transfer(dataTask) else { return }
       transfer.data.append(data)
-      callbacks?.didReceive(
-        Int64(transfer.data.count), of: dataTask.countOfBytesExpectedToReceive, for: transfer.request)
+      transfer.scope.withContext {
+        callbacks?.didReceive(
+          Int64(transfer.data.count), of: dataTask.countOfBytesExpectedToReceive, for: transfer.request)
+      }
     }
 
     func urlSession(
@@ -206,7 +222,9 @@
       totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
     ) {
       if let transfer = transfer(downloadTask) {
-        callbacks?.didReceive(totalBytesWritten, of: totalBytesExpectedToWrite, for: transfer.request)
+        transfer.scope.withContext {
+          callbacks?.didReceive(totalBytesWritten, of: totalBytesExpectedToWrite, for: transfer.request)
+        }
       }
     }
 
@@ -220,7 +238,9 @@
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-      if let transfer = transfer(task) { callbacks?.didCollect(metrics, for: transfer.request) }
+      if let transfer = transfer(task) {
+        transfer.scope.withContext { callbacks?.didCollect(metrics, for: transfer.request) }
+      }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

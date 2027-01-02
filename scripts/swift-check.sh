@@ -275,13 +275,15 @@ app() {
 		  let configuration = hermetic.effectiveConfiguration
 		  let shown = ["propagators", "sampler"].compactMap { configuration["o11y.config." + $0] }
 		  print("hermetic:", isSampled ? "sampled" : "not sampled", shown.joined(separator: " "))
-		  let recorder = try Recorder()
+		  let recorder = try Recorder(temporality: Libo11y.Temporality.cumulative)
 		  let server = HTTPServer(recorder.telemetry, canonicalLine: true)
 		  let request = server.begin(method: "GET", path: "/items/123", route: "/items/{id}")
 		  request.end(status: 200)
 		  try recorder.assertConforms()
-		  try recorder.assertTriangle(in: recorder.collect(), metric: "http.server.request.duration")
-		  print("recorder:", recorder.spans.first?.name ?? "missing")
+		  let metrics: [Libo11y.MetricData] = recorder.collect()
+		  try recorder.assertTriangle(in: metrics, metric: "http.server.request.duration")
+		  let span: Libo11y.SpanData? = recorder.spans.first
+		  print("recorder:", span?.name ?? "missing")
 		}
 	SWIFT
 	cat >"$1/app/Sources/app/Registry.swift" <<-'SWIFT'

@@ -34,17 +34,24 @@ extension Telemetry {
     /// Reads a `baggage` header. A malformed member is left out. Members past the 64th, or past 8192
     /// bytes, are left out too, and a header longer than that gives no members.
     public init(header: String) {
-      guard header.utf8.count <= Self.maximumByteCount else { return }
+      _ = parse(header)
+    }
+
+    /// Returns true only when the entire original header is safe to keep verbatim.
+    private mutating func parse(_ header: String) -> Bool {
+      guard header.utf8.count <= Self.maximumByteCount else { return false }
       var size = 0
-      for item in header.utf8.split(separator: UInt8(ascii: ",")) {
-        guard members.count < Self.maximumCount else { return }
-        guard let member = Member(item) else { continue }
+      var clean = true
+      for item in header.utf8.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false) {
+        guard members.count < Self.maximumCount else { return false }
+        guard let member = Member(item) else { clean = false; continue }
         let index = members.firstIndex { $0.key == member.key }
         let length = member.encoded.utf8.count
         size += length - (index.map { members[$0].encoded.utf8.count } ?? 0)
-        guard size + members.count - (index == nil ? 0 : 1) <= Self.maximumByteCount else { return }
+        guard size + members.count - (index == nil ? 0 : 1) <= Self.maximumByteCount else { return false }
         if let index { members[index] = member } else { members.append(member) }
       }
+      return clean
     }
 
     /// Joins the baggage of several headers. A later value replaces an earlier one with its key.
@@ -189,18 +196,17 @@ extension Telemetry.Baggage {
   /// A clean header travels verbatim, including duplicate keys and whitespace. After a
   /// parse error keep the first raw spelling of each winning member, in wire order.
   static func validHeader(_ header: String) -> String {
-    guard header.utf8.count <= maximumByteCount else { return "" }
-    let segments = header.utf8.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false)
-    let parsed = Self(header: header)
+    var parsed = Self()
+    if parsed.parse(header) { return header }
+    guard !parsed.isEmpty else { return "" }
     let winners = Dictionary(uniqueKeysWithValues: parsed.members.map { ($0.key, $0) })
     var kept: [String] = []
     var seen = Set<String>()
-    var clean = true
-    for raw in segments {
-      guard let member = Member(raw), let winner = winners[member.key] else { clean = false; continue }
+    for raw in header.utf8.split(separator: UInt8(ascii: ",")) {
+      guard let member = Member(raw), let winner = winners[member.key] else { continue }
       if member == winner, seen.insert(member.key).inserted { kept.append(String(decoding: raw, as: UTF8.self)) }
     }
-    return clean ? header : kept.joined(separator: ",")
+    return kept.joined(separator: ",")
   }
 
   mutating func merge(_ other: Self) {

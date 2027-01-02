@@ -6,9 +6,11 @@
 
   private struct Redirect: HTTPClientDelegate {
     let destination: URL
+    let telemetry: Telemetry
     let metrics: Lock<[Int]>
 
     func redirect(_ request: URLRequest, after response: HTTPURLResponse) -> URLRequest? {
+      telemetry.event("redirect")
       var result = request
       result.url = destination
       result.setValue("changed", forHTTPHeaderField: "bAggage")
@@ -18,6 +20,7 @@
     }
 
     func didCollect(_ result: URLSessionTaskMetrics, for request: URLRequest) {
+      telemetry.event("metrics")
       metrics.withLock { $0.append(result.redirectCount) }
     }
   }
@@ -33,10 +36,10 @@
       defer { first.stop() }
       let destination = try #require(URL(string: second.url))
       let start = try #require(URL(string: first.url))
-      let delegate = Redirect(destination: destination, metrics: Lock([]))
+      let r = try Recorder()
+      let delegate = Redirect(destination: destination, telemetry: r.telemetry, metrics: Lock([]))
       let configuration = URLSessionConfiguration.ephemeral
       configuration.httpAdditionalHeaders = ["TRACEPARENT": "configured", "Tracestate": "old=x", "x-config": "kept"]
-      let r = try Recorder()
       let client = try r.telemetry.httpClient(
         configuration: configuration, delegate: delegate,
         propagate: { $0.port == start.port })
@@ -55,12 +58,30 @@
       #expect(b.header("x-delegate") == "kept" && b.header("x-config") == "kept")
       #expect(configuration.httpAdditionalHeaders?["TRACEPARENT"] as? String == "configured")
       #expect(delegate.metrics.withLock { $0 } == [1])
+      #expect(r.logs.compactMap(\.spanContext) == [span.context, span.context])
       #expect(await r.telemetry.shutdown().isComplete)
       let (after, _) = try await client.data(for: request)
       #expect(after == Data("still here".utf8))
       #expect(first.requests.last?.header("traceparent") == nil && r.spans.count == 1)
       client.invalidate()
       await #expect(throws: HTTPSession.Failure.invalidated) { _ = try await client.data(for: request) }
+    }
+
+    @Test func callerCancellationEndsARegisteredTaskWithoutAnHTTPFailure() async throws {
+      let server = try TestServer { _, _ in [.hang] }
+      defer { server.stop() }
+      let r = try Recorder()
+      let client = try r.telemetry.httpClient()
+      defer { client.invalidate() }
+      let url = try #require(URL(string: server.url))
+      let task = Task { try await client.data(for: URLRequest(url: url)) }
+      try await eventually { !server.requests.isEmpty }
+      task.cancel()
+      await #expect(throws: URLError.self) { _ = try await task.value }
+      let span = try #require(r.spans.first)
+      #expect(span.status == .unset && span.attributes["error.type"] == nil)
+      let duration = try #require(r.collect().first { $0.name == "http.client.request.duration" })
+      if case .histogram(_, let points) = duration.content { #expect(points.first?.attributes["error.type"] == nil) }
     }
 
     @Test func uploadDownloadAndCancellation() async throws {

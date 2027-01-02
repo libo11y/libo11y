@@ -34,6 +34,16 @@ final class Operation: Sendable {
   private let canonical: Bool
   private let ended = Lock(false)
 
+  /// An excluded request has no span, but its callbacks still belong to the original grant.
+  init(_ telemetry: Telemetry, ignoring context: Telemetry.RequestContext) {
+    self.telemetry = telemetry
+    self.context = context
+    span = nil
+    labels = [:]
+    server = false
+    canonical = false
+  }
+
   init(
     _ telemetry: Telemetry, _ captured: Telemetry.RequestContext, _ method: Method,
     attributes: [String: AttributeValue], route: String? = nil, incoming: Telemetry.Propagation? = nil,
@@ -61,15 +71,14 @@ final class Operation: Sendable {
         defer { value = true }; return value
       }), let span
     else { return }
-    defer { span.end() }
-    guard context.isActive else { return }
-    let seconds = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+    guard context.isActive else { span.end(); return }
     var fields = labels
     if let status {
       fields["http.response.status_code"] = .int(status)
       span.setAttribute("http.response.status_code", .int(status))
     }
-    let failed = error != nil || (status ?? 0) >= (server ? 500 : 400)
+    let cancelled = !server && error is CancellationError
+    let failed = !cancelled && (error != nil || (status ?? 0) >= (server ? 500 : 400))
     if failed {
       // URL loading errors can contain the complete, unsanitized request URL.
       let type = error.map(typeName) ?? String(status ?? 0)
@@ -78,6 +87,8 @@ final class Operation: Sendable {
       span.setStatus(.error())
       if error != nil { span.addEvent("exception", attributes: ["exception.type": .string(type)]) }
     }
+    let elapsed = span.endAndMeasure() ?? (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds)
+    let seconds = Double(elapsed) / 1e9
     context.withContext {
       if canonical {
         var summary = fields

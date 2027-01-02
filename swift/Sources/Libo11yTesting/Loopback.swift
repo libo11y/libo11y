@@ -9,6 +9,7 @@ package func sendAll(_ bytes: [UInt8], _ connection: Int32) -> Bool {
   var rest = bytes[...]
   while !rest.isEmpty {
     let count = rest.withUnsafeBytes { send(connection, $0.baseAddress, $0.count, flags) }
+    if count < 0 && errno == EINTR { continue }
     guard count > 0 else { return false }
     rest = rest.dropFirst(count)
   }

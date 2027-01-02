@@ -163,9 +163,15 @@ extension Telemetry {
 
     /// Ends the span. Later calls do nothing.
     public func end(at time: Date? = nil) {
-      guard var ended = recording.withLock({ $0.take() }) else { return }
+      _ = endAndMeasure(at: time)
+    }
+
+    /// Allows instrumentation to report exactly the elapsed nanoseconds of the span.
+    package func endAndMeasure(at time: Date? = nil) -> UInt64? {
+      guard var ended = recording.withLock({ $0.take() }) else { return nil }
       ended.data.endTime = max(time.map(nanoseconds) ?? ended.now, ended.data.startTime)
       ended.telemetry.finish(&ended.data, ended.token)
+      return ended.data.endTime - ended.data.startTime
     }
   }
 }

@@ -1,5 +1,6 @@
 import Libo11y
 import Libo11yTesting
+import Logging
 import Testing
 
 @Suite struct RecorderTests {
@@ -40,6 +41,24 @@ extension RecorderTests {
   @Test func registeredEventsRequireTheirFields() throws {
     let recorder = try Recorder()
     recorder.telemetry.event(Spec.Event.requestSummary)
+    #expect(throws: Recorder.Failure.self) { try recorder.assertConforms() }
+  }
+
+  @Test func registeredFieldsIncludeNestedLogGroups() throws {
+    let recorder = try Recorder()
+    recorder.telemetry.event(
+      Spec.Event.requestSummary,
+      attributes: [
+        "http": .map(["request": .map(["method": "GET"]), "response.status_code": 200]),
+        "o11y": .map(["duration": 0.1, "outcome": "success"]),
+      ])
+    recorder.telemetry.event(Spec.Event.telemetryConfigured, attributes: ["o11y.config": .map(["sampler": "on"])])
+    try recorder.assertConforms()
+  }
+
+  @Test func registeredEventsFromLoggerMetadataAreChecked() throws {
+    let recorder = try Recorder()
+    recorder.telemetry.logger(label: "shop").info("summary", metadata: ["event.name": "o11y.request.summary"])
     #expect(throws: Recorder.Failure.self) { try recorder.assertConforms() }
   }
 }

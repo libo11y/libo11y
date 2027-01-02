@@ -49,7 +49,7 @@ public final class Recorder: Sendable {
     init(_ description: String) { self.description = description }
   }
 
-  /// Checks required resource identity and secret attributes, including those already redacted.
+  /// Checks resource identity, registered event fields and secret attributes, including redacted ones.
   public func assertConforms() throws(Failure) {
     for key in SpecTables.requiredTier0 where resource[key] == nil {
       throw Failure("Missing resource attribute \(key)")
@@ -58,13 +58,30 @@ public final class Recorder: Sendable {
       throw Failure("\(item.count) violations of \(item.rule) on \(item.signal.rawValue)")
     }
     for log in logs {
-      guard let name = log.eventName, let event = SpecTables.events.first(where: { $0.name == name }) else { continue }
-      for key in event.required where log.attributes[key] == nil {
+      let name: String
+      if let event = log.eventName {
+        name = event
+      } else if case .string(let event) = log.attributes[Spec.eventNameKey] {
+        name = event
+      } else {
+        continue
+      }
+      guard let event = SpecTables.events.first(where: { $0.name == name }) else { continue }
+      // The log policy has already bounded the depth and size of these groups.
+      var keys = Set<String>()
+      func visit(_ fields: [String: AttributeValue], prefix: String) {
+        for (key, value) in fields {
+          let path = prefix + key
+          if case .map(let group) = value { visit(group, prefix: path + ".") } else { keys.insert(path) }
+        }
+      }
+      visit(log.attributes, prefix: "")
+      for key in event.required where !keys.contains(key) {
         throw Failure("Event \(name) is missing \(key)")
       }
       for key in event.requiredTemplates {
         let prefix = key + "."
-        guard log.attributes.keys.contains(where: { $0.hasPrefix(prefix) && $0 != prefix }) else {
+        guard keys.contains(where: { $0.hasPrefix(prefix) && $0 != prefix }) else {
           throw Failure("Event \(name) needs an attribute under \(prefix)")
         }
       }
@@ -99,6 +116,7 @@ extension MetricData {
     switch content {
     case .sum(_, _, let points), .gauge(let points): points.flatMap(\.exemplars)
     case .histogram(_, let points): points.flatMap(\.exemplars)
+    @unknown default: []
     }
   }
 }

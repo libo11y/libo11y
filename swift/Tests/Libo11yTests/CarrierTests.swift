@@ -123,4 +123,13 @@ extension CarrierTests {
     let carrier = t.withPropagation(incoming) { t.capture() }
     #expect(carrier.baggage.isEmpty && carrier.tracestate.isEmpty && !carrier.isEmpty)
   }
+
+  @Test func truncationNeverRestoresALateDuplicate() throws {
+    let prefix = "traceparent=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01&baggage="
+    let kept = (0..<64).map { "k\($0)=v" }.joined(separator: ",")
+    #expect(try Carrier(prefix + kept + ",k0=late").baggage == kept)
+    // Each invalid byte expands to nine escaped bytes when the parsed member is encoded.
+    let huge = String(repeating: "%25FF", count: 911)
+    #expect(try Carrier(prefix + "x=1,x=" + huge).baggage == "x=1")
+  }
 }

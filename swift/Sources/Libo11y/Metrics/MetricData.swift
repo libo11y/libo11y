@@ -191,6 +191,7 @@ struct CounterTotal: Sendable {
 }
 
 /// Whether a point has everything since a fixed start, or what is new since the point before.
+@nonexhaustive
 public enum Temporality: Sendable, Hashable { case cumulative, delta }
 
 /// The temporality that a collector wants, as `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` names it.
@@ -209,6 +210,7 @@ package enum TemporalityPreference: String, Sendable {
 
 /// A metric as one reader collected it, after the sensitivity policy.
 public struct MetricData: Sendable {
+  @nonexhaustive
   public enum Content: Sendable {
     case sum(isMonotonic: Bool, Temporality, [NumberPoint])
     case gauge([NumberPoint])

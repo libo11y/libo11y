@@ -50,9 +50,13 @@ private struct Extra: Telemetry.Propagator {
     #expect(log.eventName == Spec.Event.requestSummary && log.spanContext == context)
     #expect(log.attributes["http.response.status_code"] == 404)
     #expect(log.attributes["o11y.outcome"] == "success" && log.attributes["items"] == 4)
-    #expect(log.attributes["http.route"] == "/items/{id}" && log.attributes["o11y.duration"] != nil)
+    let elapsed = Double(span.endTime - span.startTime) / 1e9
+    #expect(log.attributes["http.route"] == "/items/{id}" && log.attributes["o11y.duration"] == .double(elapsed))
     try recorder.assertConforms()
-    try recorder.assertTriangle(in: recorder.collect(), metric: "http.server.request.duration")
+    let metrics = recorder.collect()
+    try recorder.assertTriangle(in: metrics, metric: "http.server.request.duration")
+    let duration = try #require(metrics.first { $0.name == "http.server.request.duration" })
+    if case .histogram(_, let points) = duration.content { #expect(points.first?.sum == elapsed) }
   }
 
   @Test func publicEndpointAndExclusions() throws {
@@ -113,6 +117,31 @@ private struct Extra: Telemetry.Propagator {
     try r.assertTriangle(in: r.collect(), metric: "http.client.request.duration")
   }
 
+  @Test func signaturesAreRedactedWithoutRewritingOtherParameters() throws {
+    let r = try Recorder()
+    let query = "AWSAccessKeyId=a&Signature=b%2Fc&sig=c&X-Goog-Signature=d&s%69g=e&X-Amz-Signature=f&q=a%20b&flag"
+    let url = try #require(URL(string: "https://shop.test/?\(query)"))
+    HTTPClient(r.telemetry).begin(method: "GET", url: url).end(status: 200)
+    let expected =
+      "AWSAccessKeyId=REDACTED&Signature=REDACTED&sig=REDACTED&X-Goog-Signature=REDACTED"
+      + "&s%69g=REDACTED&X-Amz-Signature=REDACTED&q=a%20b&flag"
+    #expect(r.spans.first?.attributes["url.full"] == .string("https://shop.test/?" + expected))
+  }
+
+  @Test func redirectPredicatesSeeTheOriginalBaggage() throws {
+    let t = try Recorder().telemetry
+    let url = try #require(URL(string: "https://shop.test/"))
+    let next = try #require(URL(string: "https://shop.test/next"))
+    for client in [
+      HTTPClient(t, propagate: { _ in t.baggage["private"] == nil }),
+      HTTPClient(t, ignore: { $0.path == "/next" && t.baggage["private"] != nil }),
+    ] {
+      let scope = t.withBaggage(.init(header: "private=yes")) { client.begin(method: "GET", url: url) }
+      #expect(scope.redirect(to: next, headers: headers).isEmpty)
+      scope.end(status: 200)
+    }
+  }
+
   @Test func disabledForwardsOnlyInboundAndShutdownRemovesIt() async throws {
     var options = Libo11y.Options(serviceName: "shop", deploymentEnvironment: .test)
     options.environment = .values(["OTEL_SDK_DISABLED": "true"])
@@ -152,9 +181,15 @@ private struct Extra: Telemetry.Propagator {
     pending.end(status: 200)
     let old = client.begin(method: "GET", url: url)
     #expect(old.headers["traceparent"] != nil)
+    let ignored = HTTPClient(t, ignore: { _ in true }).begin(method: "GET", url: url)
+    let excluded = HTTPServer(t, ignorePaths: ["/health"]).begin(method: "GET", path: "/health")
     t.stopRecording()
     gate.open()
     #expect(old.redirect(to: url, headers: headers).isEmpty && old.headers.isEmpty)
+    ignored.withContext { t.startSpan("late delegate").end() }
+    excluded.withContext { t.startSpan("late handler").end() }
+    ignored.end(status: 200)
+    excluded.end(status: 200)
     old.end(status: 200)
     #expect(spans.items.isEmpty && reader.collect().allSatisfy { $0.name != "http.client.request.duration" })
     let fresh = client.begin(method: "GET", url: url)
@@ -181,8 +216,9 @@ extension HTTPTests {
       HTTPClient(service).begin(method: "GET", url: url, headers: ["id": "a"])
     }
     #expect(scope.headers["baggage"] == "user=old")
+    let parent = try #require(scope.headers["traceparent"])
     app.stopRecording()
-    #expect(scope.headers["baggage"] == nil && scope.headers["id"] == "a")
+    #expect(scope.headers == ["id": "a", "traceparent": parent])
     #expect(scope.redirect(to: url, headers: headers)["baggage"] == nil)
     scope.end(status: 200)
   }
