@@ -33,9 +33,21 @@ extension Telemetry {
 
   /// Returns a frame with this handle's propagation in place of any old fields.
   public func injectingFrame(_ fields: [String: String] = [:]) -> [String: String] {
-    var frame = removingPropagation(fields)
-    if isRunning { inject { frame[$0] = $1 } }
-    return frame
+    let clean = removingPropagation(fields)
+    let request = RequestContext(self)
+    guard request.isActive else { return clean }
+    return request.withContext {
+      let retired = request.hasRetiredBaggage
+      var frame = clean
+      inject { frame[$0] = $1 }
+      // A foreign grant can end during the filter or a custom propagator.
+      // Rebuild from scratch so only the independent trace survives.
+      if !retired && request.hasRetiredBaggage && request.isActive {
+        frame = clean
+        inject { frame[$0] = $1 }
+      }
+      return request.isActive ? frame : clean
+    }
   }
 
   public func extractFrame(_ fields: [String: String]) -> Propagation {

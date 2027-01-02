@@ -70,7 +70,7 @@
       await #expect(throws: HTTPSession.Failure.invalidated) { _ = try await client.data(for: request) }
     }
 
-    @Test func callerCancellationEndsARegisteredTaskWithoutAnHTTPFailure() async throws {
+    @Test(arguments: [false, true]) func onlyCallerCancellationSuppressesHTTPFailure(_ invalidate: Bool) async throws {
       let server = try TestServer { _, _ in [.hang] }
       defer { server.stop() }
       let r = try Recorder()
@@ -79,14 +79,20 @@
       let url = try #require(URL(string: server.url))
       let task = Task { try await client.data(for: URLRequest(url: url)) }
       try await eventually { !server.requests.isEmpty }
-      task.cancel()
-      await #expect(throws: URLError.self) { _ = try await task.value }
+      if invalidate { client.invalidate() } else { task.cancel() }
+      do {
+        _ = try await task.value
+        Issue.record("Expected the in-flight request to be cancelled")
+      } catch let error as URLError {
+        #expect(error.code == .cancelled)
+      }
       let span = try #require(r.spans.first)
-      #expect(span.status == .unset && span.attributes["error.type"] == nil)
+      #expect(span.status == (invalidate ? .error() : .unset))
+      #expect((span.attributes["error.type"] != nil) == invalidate)
       let duration = try #require(r.collect().first { $0.name == "http.client.request.duration" })
       guard case .histogram(_, let points) = duration.content else { Issue.record("Expected a histogram"); return }
       let point = try #require(points.first)
-      #expect(point.attributes["error.type"] == nil)
+      #expect(point.attributes["error.type"] == span.attributes["error.type"])
     }
 
     @Test func uploadDownloadAndCancellation() async throws {

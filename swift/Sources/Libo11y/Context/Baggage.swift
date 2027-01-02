@@ -75,7 +75,7 @@ extension Telemetry {
       }
     }
 
-    @discardableResult private mutating func insert(_ member: Member) -> Bool {
+    private mutating func insert(_ member: Member) {
       var changed = self
       if let index = members.firstIndex(where: { $0.key == member.key }) {
         changed.members[index] = member
@@ -84,9 +84,8 @@ extension Telemetry {
       }
       guard changed.members.count <= Self.maximumCount,
         changed.description.utf8.count <= Self.maximumByteCount
-      else { return false }
+      else { return }
       self = changed
-      return true
     }
 
     /// The baggage with only the members whose key `isIncluded` accepts.
@@ -212,10 +211,12 @@ extension Telemetry.Baggage {
 
   mutating func merge(_ other: Self) {
     guard !other.isEmpty, !other.provenance.isRetired else { return }
-    // A carrier supersedes a matching ambient value even when the replacement cannot fit.
-    for member in other.members {
-      if !insert(member) { self[member.key] = nil }
-    }
-    provenance.add(other.provenance)
+    // Measure replacements against the members that will stay. One replacement
+    // can free the space needed by another, regardless of their wire order.
+    let replaced = Set(other.members.map(\.key))
+    members.removeAll { replaced.contains($0.key) }
+    let retained = members.count
+    for member in other.members { insert(member) }
+    if members.count > retained { provenance.add(other.provenance) }
   }
 }

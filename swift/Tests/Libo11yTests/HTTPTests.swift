@@ -205,6 +205,36 @@ private struct Extra: Telemetry.Propagator {
 }
 
 extension HTTPTests {
+  @Test(arguments: [false, true]) func bothPredicatesMustApproveTheSameBaggage(_ redirect: Bool) throws {
+    let gate = RecordingGate.closed()
+    gate.open()
+    var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
+    options.environment = .hermetic
+    let app = try Libo11y.make(options, gate: gate)
+    let baggage = app.withBaggage(.init(header: "permit=1")) { app.baggage }
+    var config = Libo11y.Options()
+    config.propagators = [Telemetry.TraceContextPropagator(), Telemetry.BaggagePropagator(), Extra()]
+    let recorder = try Recorder(config)
+    let service = recorder.telemetry
+    let start = try #require(URL(string: "https://shop.test/"))
+    let target = try #require(URL(string: "https://shop.test/target"))
+    let client = HTTPClient(
+      service, propagate: { _ in service.baggage["permit"] == nil },
+      ignore: { url in
+        guard url == target else { return false }
+        let allowed = service.baggage["permit"] != nil
+        app.stopRecording()
+        return !allowed
+      })
+    let scope = service.withBaggage(baggage) {
+      client.begin(method: "GET", url: redirect ? start : target, headers: stale)
+    }
+    let fields = redirect ? scope.redirect(to: target, headers: stale) : scope.headers
+    #expect(fields == ["id": "1"])
+    scope.end(status: 200)
+    if !redirect { #expect(recorder.spans.isEmpty) }
+  }
+
   @Test(arguments: [false, true]) func revokedBaggageKeepsIndependentTrace(_ duringInjection: Bool) throws {
     let gate = RecordingGate.closed()
     gate.open()

@@ -117,6 +117,39 @@ import Testing
     #expect(carrier.description == "traceparent=" + trace && carrier.baggage.isEmpty)
     #expect(r.spans.last?.links.map(\.context) == [parent])
   }
+
+  @Test func frameKeepsItsTraceWhenTheBaggageFilterWithdrawsConsent() throws {
+    var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
+    options.environment = .hermetic
+    let gate = RecordingGate.closed()
+    gate.open()
+    let app = try Libo11y.make(options, gate: gate)
+    let bag = app.withBaggage(.init(header: "user=old")) { app.baggage }
+    var config = Libo11y.Options()
+    config.allowsBaggage = { _ in
+      app.stopRecording()
+      return true
+    }
+    let service = try Recorder(config).telemetry
+    try service.withBaggage(bag) {
+      try service.withSpan("producer") { span in
+        let frame = service.injectingFrame(["id": "4", "Baggage": "stale"])
+        let trace = try #require(service.extractFrame(frame).spanContext)
+        #expect(frame["id"] == "4" && frame.count == 2)
+        #expect(trace.spanID == span.context?.spanID)
+      }
+    }
+  }
+
+  @Test func carrierReplacementsShareTheAvailableSpace() {
+    let padding = String(repeating: "x", count: Telemetry.Baggage.maximumByteCount - "a=1,b=".utf8.count)
+    for header in ["a=longer,b=2", "b=2,a=longer"] {
+      var bag = Telemetry.Baggage(header: "a=1,b=" + padding)
+      #expect(bag.description.utf8.count == Telemetry.Baggage.maximumByteCount)
+      bag.merge(.init(header: header))
+      #expect(bag["a"] == "longer" && bag["b"] == "2")
+    }
+  }
 }
 
 extension CarrierTests {

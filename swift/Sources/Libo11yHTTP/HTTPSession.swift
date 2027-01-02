@@ -46,9 +46,12 @@
       case invalidated
     }
 
-    private let client: HTTPClient
-    private let delegate: Delegate
-    private let session: Lock<URLSession?>
+    private struct State: Sendable {
+      let client: HTTPClient
+      let delegate: Delegate
+      let session: URLSession
+    }
+    private let state: Lock<State?>
 
     fileprivate init(
       _ client: HTTPClient, _ configuration: URLSessionConfiguration, _ callbacks: (any HTTPClientDelegate)?
@@ -61,16 +64,18 @@
       copy.httpAdditionalHeaders = copy.httpAdditionalHeaders?.filter {
         !fields.contains(String(describing: $0.key).lowercased())
       }
-      self.client = client
-      delegate = Delegate(callbacks)
-      session = Lock(URLSession(configuration: copy, delegate: delegate, delegateQueue: nil))
+      let delegate = Delegate(callbacks)
+      let session = URLSession(configuration: copy, delegate: delegate, delegateQueue: nil)
+      state = Lock(State(client: client, delegate: delegate, session: session))
     }
 
     deinit { invalidate() }
 
     public func invalidate() {
-      let previous = session.withLock { $0.take() }
-      previous?.invalidateAndCancel()
+      // Callbacks may own this wrapper. Release our references outside the lock.
+      // URLSession retains the delegate until outstanding tasks have completed.
+      let previous = state.withLock { $0.take() }
+      previous?.session.invalidateAndCancel()
     }
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -92,7 +97,7 @@
 
     private func run(_ request: URLRequest, make: (URLSession, URLRequest) -> URLSessionTask) async throws -> Reply {
       try Task.checkCancellation()
-      guard session.withLock({ $0 != nil }) else { throw Failure.invalidated }
+      guard let client = state.withLock({ $0?.client }) else { throw Failure.invalidated }
       guard let url = request.url else { throw URLError(.badURL) }
       let scope = client.begin(
         method: request.httpMethod ?? "GET", url: url, headers: request.allHTTPHeaderFields ?? [:])
@@ -101,12 +106,12 @@
       let cancelled = Lock(false)
       return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
-          let started = session.withLock { session in
-            guard let session else { return false }
+          let started = state.withLock { state in
+            guard let state else { return false }
             var prepared = request
             prepared.replaceHeaders(with: headers())
-            let task = make(session, prepared)
-            delegate.register(task, Transfer(request, scope, cancelled, continuation))
+            let task = make(state.session, prepared)
+            state.delegate.register(task, Transfer(request, scope, cancelled, continuation))
             active.withLock { $0 = task }
             if cancelled.withLock({ $0 }) { task.cancel() } else { task.resume() }
             return true
@@ -164,7 +169,9 @@
       let failure = error ?? fileError ?? (response == nil ? URLError(.badServerResponse) : nil)
       // Invalidation and authentication can also cancel a task. Only caller cancellation
       // changes the classification. The caller still gets the original URL loading error.
-      let intentional = cancelled.withLock { $0 } && (failure as? URLError)?.code == .cancelled
+      let taskError = error as NSError?
+      let intentional =
+        cancelled.withLock { $0 } && taskError?.domain == NSURLErrorDomain && taskError?.code == NSURLErrorCancelled
       scope.end(status: (response as? HTTPURLResponse)?.statusCode, error: intentional ? CancellationError() : failure)
       if let response, failure == nil {
         completion.resume(returning: Reply(data: data, file: file, response: response))

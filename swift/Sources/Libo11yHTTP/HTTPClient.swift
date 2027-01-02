@@ -25,8 +25,9 @@ public struct HTTPClient: Sendable {
   public func begin(method: String, url: URL, headers: [String: String] = [:]) -> Scope {
     let captured = Telemetry.RequestContext(telemetry)
     let clean = telemetry.removingPropagation(headers)
+    let hop = allowedHop(url, in: captured)
     let operation: Operation
-    if !captured.isActive || captured.withContext({ ignore(url) }) {
+    if hop == nil {
       operation = Operation(telemetry, ignoring: captured)
     } else {
       var attributes: [String: AttributeValue] = [:]
@@ -48,7 +49,8 @@ public struct HTTPClient: Sendable {
       operation = Operation(telemetry, captured, Method(method), attributes: attributes)
     }
     return Scope(
-      client: self, operation: operation, clean: clean, initial: inject(operation, url, clean), destination: url)
+      client: self, operation: operation, clean: clean, initial: hop.flatMap { inject(operation, $0, clean) },
+      destination: url)
   }
 
   /// Match decoded parameter names, keeping the original spelling and order of everything else.
@@ -65,20 +67,40 @@ public struct HTTPClient: Sendable {
     parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
   }
 
+  private struct Hop {
+    let url: URL
+    let retiredBaggage: Bool
+  }
+
+  /// Check the exclusion before starting a span. Its decision and the propagation
+  /// decision must apply to the same baggage, even if a callback withdraws it.
+  private func allowedHop(_ url: URL, in context: Telemetry.RequestContext) -> Hop? {
+    guard context.isActive else { return nil }
+    return context.withContext {
+      var retired = context.hasRetiredBaggage
+      guard !ignore(url), context.isActive else { return nil }
+      if !retired && context.hasRetiredBaggage {
+        guard !ignore(url), context.isActive else { return nil }
+        retired = true
+      }
+      return Hop(url: url, retiredBaggage: retired)
+    }
+  }
+
   fileprivate typealias Injection = (headers: [String: String], retiredBaggage: Bool)
 
-  private func inject(_ operation: Operation, _ url: URL, _ clean: [String: String]) -> Injection? {
+  private func inject(_ operation: Operation, _ hop: Hop, _ clean: [String: String]) -> Injection? {
     guard operation.isActive else { return nil }
     return operation.context.withContext {
-      var retired = operation.context.hasRetiredBaggage
+      var retired = hop.retiredBaggage
       while true {
-        guard propagate?(url) ?? !operation.context.requiresConsent, operation.isActive else { return nil }
+        guard propagate?(hop.url) ?? !operation.context.requiresConsent, operation.isActive else { return nil }
         var headers = clean
         telemetry.inject { headers[$0] = $1 }
         guard operation.isActive else { return nil }
         if retired || !operation.context.hasRetiredBaggage { return (headers, retired) }
         // A callback withdrew foreign baggage. Retry once without it, including both policy checks.
-        guard !ignore(url), operation.isActive else { return nil }
+        guard !ignore(hop.url), operation.isActive else { return nil }
         retired = true
       }
     }
@@ -105,10 +127,8 @@ public struct HTTPClient: Sendable {
     /// Call after the application's redirect callback has chosen the final destination.
     public func redirect(to url: URL, headers: [String: String]) -> [String: String] {
       let clean = client.telemetry.removingPropagation(headers)
-      guard operation.isActive, !operation.context.withContext({ client.ignore(url) }) else {
-        return clean
-      }
-      return client.inject(operation, url, clean)?.headers ?? clean
+      guard operation.isActive, let hop = client.allowedHop(url, in: operation.context) else { return clean }
+      return client.inject(operation, hop, clean)?.headers ?? clean
     }
 
     public func withContext<Result>(_ body: () throws -> Result) rethrows -> Result {
