@@ -9,18 +9,23 @@ extension Telemetry {
 
     private let origin: SpanContext?
     private let header: String
+    fileprivate let baggageProvenance: Provenance
+    private let trace: String
     private let text: String
 
     public var spanContext: SpanContext? { origin?.provenance.isRetired == false ? origin : nil }
     public var isEmpty: Bool { spanContext == nil }
-    public var description: String { isEmpty ? "" : text }
+    public var description: String {
+      guard !isEmpty else { return "" }
+      return baggageProvenance.isRetired ? trace : text
+    }
     public var traceparent: String { spanContext.map(TraceContextPropagator.traceparent) ?? "" }
     public var tracestate: String { spanContext?.traceState.description ?? "" }
-    public var baggage: String { isEmpty ? "" : header }
+    public var baggage: String { isEmpty || baggageProvenance.isRetired ? "" : header }
 
-    public init() { (origin, header, text) = (nil, "", "") }
+    public init() { (origin, header, baggageProvenance, trace, text) = (nil, "", Provenance(), "", "") }
 
-    init(_ context: SpanContext, state: String, baggage: String) {
+    init(_ context: SpanContext, state: String, baggage: String, baggageProvenance: Provenance = Provenance()) {
       let parent = "traceparent=" + TraceContextPropagator.traceparent(of: context)
       let oversized = baggage.utf8.count > Self.maximumByteCount
       var bag = oversized ? "" : baggage
@@ -28,8 +33,10 @@ extension Telemetry {
       var suffix = state.isEmpty || state.utf8.count > Self.maximumByteCount ? "" : "&tracestate=" + Self.escape(state)
       if oversized || prefix.utf8.count + parent.utf8.count + suffix.utf8.count > Self.maximumByteCount { suffix = "" }
       if prefix.utf8.count + parent.utf8.count > Self.maximumByteCount { (prefix, bag) = ("", "") }
-      text = prefix + parent + suffix
+      trace = parent + suffix
+      text = prefix + trace
       header = bag
+      self.baggageProvenance = bag.isEmpty ? Provenance() : baggageProvenance
       origin = SpanContext(
         traceID: context.traceID, spanID: context.spanID, flags: context.flags,
         traceState: suffix.isEmpty ? TraceState() : TraceState(header: state) ?? TraceState(),
@@ -84,9 +91,10 @@ extension Telemetry {
     propagators.inject(outbound) { field, value in
       if field.lowercased() == "baggage" { baggage = value }
     }
-    if !baggage.isEmpty { origin.provenance.add(outbound.baggage.provenance) }
+    // A foreign baggage grant can end without invalidating the producer's trace or its links.
     origin.provenance.add(context.token)
-    return Carrier(origin, state: origin.traceState.description, baggage: baggage)
+    return Carrier(
+      origin, state: origin.traceState.description, baggage: baggage, baggageProvenance: outbound.baggage.provenance)
   }
 
   /// Starts a new trace with one link per producer. Later baggage replaces earlier values.
@@ -120,6 +128,7 @@ extension Telemetry {
       if seen.insert(ID(trace: origin.traceID, span: origin.spanID)).inserted { links.append(.init(to: origin)) }
       var restored = Baggage(header: source.baggage)
       restored.provenance = origin.provenance
+      restored.provenance.add(source.baggageProvenance)
       merged.merge(restored)
     }
     return (merged, links)

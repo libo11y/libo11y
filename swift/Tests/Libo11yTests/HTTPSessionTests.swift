@@ -62,7 +62,10 @@
       #expect(await r.telemetry.shutdown().isComplete)
       let (after, _) = try await client.data(for: request)
       #expect(after == Data("still here".utf8))
-      #expect(first.requests.last?.header("traceparent") == nil && r.spans.count == 1)
+      let last = try #require(first.requests.last)
+      #expect(last.header("traceparent") == nil && last.header("baggage") == nil && last.header("tracestate") == nil)
+      #expect(last.header("x-config") == "kept" && r.spans.count == 1)
+      #expect(request.value(forHTTPHeaderField: "traceparent") == "stale")
       client.invalidate()
       await #expect(throws: HTTPSession.Failure.invalidated) { _ = try await client.data(for: request) }
     }
@@ -81,7 +84,9 @@
       let span = try #require(r.spans.first)
       #expect(span.status == .unset && span.attributes["error.type"] == nil)
       let duration = try #require(r.collect().first { $0.name == "http.client.request.duration" })
-      if case .histogram(_, let points) = duration.content { #expect(points.first?.attributes["error.type"] == nil) }
+      guard case .histogram(_, let points) = duration.content else { Issue.record("Expected a histogram"); return }
+      let point = try #require(points.first)
+      #expect(point.attributes["error.type"] == nil)
     }
 
     @Test func uploadDownloadAndCancellation() async throws {

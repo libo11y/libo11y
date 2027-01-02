@@ -96,6 +96,27 @@ import Testing
     r.telemetry.withLinkedSpan("consumer", from: [carrier]) { _ in }
     #expect(r.spans.first?.links.isEmpty == true)
   }
+
+  @Test func withdrawingForeignBaggageKeepsTheProducerLink() throws {
+    var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
+    options.environment = .hermetic
+    let gate = RecordingGate.closed()
+    gate.open()
+    let app = try Libo11y.make(options, gate: gate)
+    let bag = app.withBaggage(.init(header: "user=old")) { app.baggage }
+    let r = try Recorder()
+    let service = r.telemetry
+    let carrier = service.withBaggage(bag) { service.withSpan("producer") { _ in service.capture() } }
+    let parent = try #require(carrier.spanContext)
+    let trace = carrier.traceparent
+    service.withLinkedSpan("consumer", from: [carrier]) { _ in
+      #expect(service.baggage["user"] == "old")
+      app.stopRecording()
+      #expect(service.baggage.isEmpty)
+    }
+    #expect(carrier.description == "traceparent=" + trace && carrier.baggage.isEmpty)
+    #expect(r.spans.last?.links.map(\.context) == [parent])
+  }
 }
 
 extension CarrierTests {

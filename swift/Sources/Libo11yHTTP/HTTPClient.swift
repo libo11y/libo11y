@@ -36,7 +36,10 @@ public struct HTTPClient: Sendable {
         parts.fragment = nil
         Self.cleanQuery(&parts, allowing: allowedQueryParameters ?? (captured.requiresConsent ? [] : nil))
         if let value = parts.string { attributes["url.full"] = .string(value) }
-        if let host = parts.host { attributes["server.address"] = .string(host) }
+        if let host = parts.host {
+          let address = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+          attributes["server.address"] = .string(address)
+        }
         let scheme = parts.scheme?.lowercased()
         if let scheme { attributes["url.scheme"] = .string(scheme) }
         let standard = scheme == "https" ? 443 : (scheme == "http" ? 80 : nil)
@@ -44,9 +47,8 @@ public struct HTTPClient: Sendable {
       }
       operation = Operation(telemetry, captured, Method(method), attributes: attributes)
     }
-    let initial = inject(operation, url, clean)
     return Scope(
-      client: self, operation: operation, clean: clean, initial: initial, destination: initial == clean ? nil : url)
+      client: self, operation: operation, clean: clean, initial: inject(operation, url, clean), destination: url)
   }
 
   /// Match decoded parameter names, keeping the original spelling and order of everything else.
@@ -63,13 +65,22 @@ public struct HTTPClient: Sendable {
     parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
   }
 
-  private func inject(_ operation: Operation, _ url: URL, _ clean: [String: String]) -> [String: String] {
-    guard operation.isActive else { return clean }
+  fileprivate typealias Injection = (headers: [String: String], retiredBaggage: Bool)
+
+  private func inject(_ operation: Operation, _ url: URL, _ clean: [String: String]) -> Injection? {
+    guard operation.isActive else { return nil }
     return operation.context.withContext {
-      guard propagate?(url) ?? !operation.context.requiresConsent, operation.isActive else { return clean }
-      var headers = clean
-      telemetry.inject { headers[$0] = $1 }
-      return operation.isActive ? headers : clean
+      var retired = operation.context.hasRetiredBaggage
+      while true {
+        guard propagate?(url) ?? !operation.context.requiresConsent, operation.isActive else { return nil }
+        var headers = clean
+        telemetry.inject { headers[$0] = $1 }
+        guard operation.isActive else { return nil }
+        if retired || !operation.context.hasRetiredBaggage { return (headers, retired) }
+        // A callback withdrew foreign baggage. Retry once without it, including both policy checks.
+        guard !ignore(url), operation.isActive else { return nil }
+        retired = true
+      }
     }
   }
 
@@ -77,17 +88,17 @@ public struct HTTPClient: Sendable {
     fileprivate let client: HTTPClient
     fileprivate let operation: Operation
     fileprivate let clean: [String: String]
-    fileprivate let initial: [String: String]
-    fileprivate let destination: URL?
+    fileprivate let initial: Injection?
+    fileprivate let destination: URL
 
     public var headers: [String: String] { prepareHeaders()() }
 
     /// A foreign grant may have ended independently of the trace. Recompute the fields
     /// before taking the session lock, then check permission under it without calling user code.
     func prepareHeaders() -> () -> [String: String] {
-      guard let destination, operation.isActive else { return { clean } }
+      guard let initial, operation.isActive else { return { clean } }
       let retired = operation.context.hasRetiredBaggage
-      let fields = retired ? redirect(to: destination, headers: clean) : initial
+      let fields = retired == initial.retiredBaggage ? initial.headers : redirect(to: destination, headers: clean)
       return { operation.isActive && operation.context.hasRetiredBaggage == retired ? fields : clean }
     }
 
@@ -97,7 +108,7 @@ public struct HTTPClient: Sendable {
       guard operation.isActive, !operation.context.withContext({ client.ignore(url) }) else {
         return clean
       }
-      return client.inject(operation, url, clean)
+      return client.inject(operation, url, clean)?.headers ?? clean
     }
 
     public func withContext<Result>(_ body: () throws -> Result) rethrows -> Result {

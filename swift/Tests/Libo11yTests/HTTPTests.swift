@@ -56,7 +56,9 @@ private struct Extra: Telemetry.Propagator {
     let metrics = recorder.collect()
     try recorder.assertTriangle(in: metrics, metric: "http.server.request.duration")
     let duration = try #require(metrics.first { $0.name == "http.server.request.duration" })
-    if case .histogram(_, let points) = duration.content { #expect(points.first?.sum == elapsed) }
+    guard case .histogram(_, let points) = duration.content else { Issue.record("Expected a histogram"); return }
+    let point = try #require(points.first)
+    #expect(point.sum == elapsed)
   }
 
   @Test func publicEndpointAndExclusions() throws {
@@ -203,23 +205,28 @@ private struct Extra: Telemetry.Propagator {
 }
 
 extension HTTPTests {
-  @Test func revokedBaggageIsNotCachedInTheFirstHop() throws {
+  @Test(arguments: [false, true]) func revokedBaggageKeepsIndependentTrace(_ duringInjection: Bool) throws {
     let gate = RecordingGate.closed()
     gate.open()
     var options = Libo11y.Options(serviceName: "app", deploymentEnvironment: .test)
     options.environment = .hermetic
     let app = try Libo11y.make(options, gate: gate)
     let baggage = app.withBaggage(.init(header: "user=old")) { app.baggage }
-    let service = try Recorder().telemetry
+    var config = Libo11y.Options()
+    config.allowsBaggage = { _ in
+      if duringInjection { app.stopRecording() }
+      return true
+    }
+    let service = try Recorder(config).telemetry
     let url = try #require(URL(string: "https://shop.test/"))
     let scope = service.withBaggage(baggage) {
       HTTPClient(service).begin(method: "GET", url: url, headers: ["id": "a"])
     }
-    #expect(scope.headers["baggage"] == "user=old")
+    if !duringInjection { #expect(scope.headers["baggage"] == "user=old") }
     let parent = try #require(scope.headers["traceparent"])
-    app.stopRecording()
+    if !duringInjection { app.stopRecording() }
     #expect(scope.headers == ["id": "a", "traceparent": parent])
-    #expect(scope.redirect(to: url, headers: headers)["baggage"] == nil)
+    #expect(scope.redirect(to: url, headers: headers) == ["traceparent": parent])
     scope.end(status: 200)
   }
 

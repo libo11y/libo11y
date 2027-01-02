@@ -39,6 +39,7 @@
   }
 
   public final class HTTPSession: Sendable {
+    @nonexhaustive
     public enum Failure: Error, Equatable {
       case backgroundConfiguration
       case invalidConfiguration
@@ -103,7 +104,7 @@
           let started = session.withLock { session in
             guard let session else { return false }
             var prepared = request
-            prepared.allHTTPHeaderFields = headers()
+            prepared.replaceHeaders(with: headers())
             let task = make(session, prepared)
             delegate.register(task, Transfer(request, scope, cancelled, continuation))
             active.withLock { $0 = task }
@@ -119,6 +120,17 @@
         cancelled.withLock { $0 = true }
         active.withLock { $0 }?.cancel()
       }
+    }
+  }
+
+  private extension URLRequest {
+    /// On Darwin assigning allHTTPHeaderFields merges the dictionary into the request.
+    /// Explicitly clear fields the current hop must no longer carry.
+    mutating func replaceHeaders(with headers: [String: String]) {
+      for name in (allHTTPHeaderFields ?? [:]).keys where headers[name] == nil {
+        setValue(nil, forHTTPHeaderField: name)
+      }
+      allHTTPHeaderFields = headers
     }
   }
 
@@ -193,7 +205,8 @@
       guard let transfer = transfer(task) else { return completionHandler(nil) }
       let proposed = transfer.scope.withContext { callbacks.map { $0.redirect(request, after: response) } ?? request }
       guard var next = proposed, let url = next.url else { return completionHandler(nil) }
-      next.allHTTPHeaderFields = transfer.scope.redirect(to: url, headers: next.allHTTPHeaderFields ?? [:])
+      let headers = transfer.scope.redirect(to: url, headers: next.allHTTPHeaderFields ?? [:])
+      next.replaceHeaders(with: headers)
       completionHandler(next)
     }
 

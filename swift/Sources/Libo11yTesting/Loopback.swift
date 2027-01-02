@@ -63,8 +63,9 @@ package func connect(to port: UInt16) throws -> Int32 {
   let descriptor = socket(AF_INET, streamType, 0)
   guard descriptor >= 0 else { throw SocketFailure() }
   guard withLoopback(port, { connect(descriptor, $0, $1) }) == 0 else {
+    let error = SocketFailure()
     close(descriptor)
-    throw SocketFailure()
+    throw error
   }
   return descriptor
 }
