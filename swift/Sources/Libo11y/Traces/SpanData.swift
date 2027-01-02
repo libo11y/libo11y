@@ -1,34 +1,34 @@
 import Libo11yPolicy
 
 /// A span that has ended, after the sensitivity policy.
-package struct SpanData: Sendable {
-  package struct Event: Sendable {
-    package let name: String
-    package let time: UInt64
-    package var attributes: [String: AttributeValue]
-    package internal(set) var droppedAttributeCount: Int
+public struct SpanData: Sendable {
+  public struct Event: Sendable {
+    public let name: String
+    public let time: UInt64
+    public internal(set) var attributes: [String: AttributeValue]
+    public internal(set) var droppedAttributeCount: Int
   }
 
-  package struct Link: Sendable {
-    package let context: Telemetry.SpanContext
-    package var attributes: [String: AttributeValue]
-    package internal(set) var droppedAttributeCount: Int
+  public struct Link: Sendable {
+    public let context: Telemetry.SpanContext
+    public internal(set) var attributes: [String: AttributeValue]
+    public internal(set) var droppedAttributeCount: Int
   }
 
-  package let context: Telemetry.SpanContext
-  package let parent: Telemetry.SpanContext?
-  package let kind: Telemetry.Span.Kind
+  public let context: Telemetry.SpanContext
+  public let parent: Telemetry.SpanContext?
+  public let kind: Telemetry.Span.Kind
   /// Nanoseconds since 1970, as every time here.
-  package let startTime: UInt64
-  package internal(set) var endTime: UInt64 = 0
-  package internal(set) var name: String
-  package internal(set) var attributes: [String: AttributeValue] = [:]
-  package internal(set) var droppedAttributeCount = 0
-  package internal(set) var events: [Event] = []
-  package internal(set) var droppedEventCount = 0
-  package internal(set) var links: [Link] = []
-  package internal(set) var droppedLinkCount = 0
-  package internal(set) var status = Telemetry.Span.Status.unset
+  public let startTime: UInt64
+  public internal(set) var endTime: UInt64 = 0
+  public internal(set) var name: String
+  public internal(set) var attributes: [String: AttributeValue] = [:]
+  public internal(set) var droppedAttributeCount = 0
+  public internal(set) var events: [Event] = []
+  public internal(set) var droppedEventCount = 0
+  public internal(set) var links: [Link] = []
+  public internal(set) var droppedLinkCount = 0
+  public internal(set) var status = Telemetry.Span.Status.unset
 }
 
 /// How much one span may hold. The defaults and the variables are OpenTelemetry's.

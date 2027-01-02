@@ -111,3 +111,12 @@ public final class Telemetry: Sendable {
     for (_, processor) in processors { processor.discard() }
   }
 }
+
+extension Telemetry {
+  package var resourceAttributes: [String: AttributeValue] { resource.attributes }
+  package var violationCounts: [(signal: Spec.Signal, rule: String, count: Int)] {
+    violations.totals.map { ($0.key.signal, $0.key.rule, $0.value) }
+  }
+
+  package var isRunning: Bool { lifecycle.withLock { if case .running = $0 { true } else { false } } }
+}

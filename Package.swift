@@ -78,7 +78,7 @@ let package = Package(
       name: "Libo11yRegistry", dependencies: ["Libo11ySpec", "Libo11yPolicy"], path: "swift/Sources/Libo11yRegistry",
       swiftSettings: settings),
     .target(
-      name: "Libo11yTesting", dependencies: ["Libo11y"], path: "swift/Sources/Libo11yTesting",
+      name: "Libo11yTesting", dependencies: ["Libo11y", "CLibo11yZlib"], path: "swift/Sources/Libo11yTesting",
       swiftSettings: settings),
     // RUM without UIKit, so its tests run on Linux.
     .target(

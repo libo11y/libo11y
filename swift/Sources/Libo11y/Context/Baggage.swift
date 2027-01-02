@@ -152,13 +152,13 @@ private func percentEncode(_ text: String) -> String {
   return String(decoding: out, as: UTF8.self)
 }
 
-/// Decodes a value, or returns nil when it holds a byte that needed an escape, or a bad escape. Each byte
-/// that is not part of a character becomes U+FFFD, as in Go.
-private func percentDecode(_ text: [UInt8]) -> String? {
+/// Both formats reject bad escapes and replace malformed UTF-8. A query also
+/// allows literal separators inside a field and encodes spaces as plus signs.
+func percentDecode(_ text: [UInt8], query: Bool = false) -> String? {
   var bytes: [UInt8] = []
   var index = 0
   while index < text.count {
-    guard isValueByte(text[index]) else { return nil }
+    guard query || isValueByte(text[index]) else { return nil }
     if text[index] == UInt8(ascii: "%") {
       let digits = text[(index + 1)...].prefix(2)
       guard digits.count == 2, digits.allSatisfy({ isHexDigit($0) }),
@@ -167,7 +167,7 @@ private func percentDecode(_ text: [UInt8]) -> String? {
       bytes.append(byte)
       index += 3
     } else {
-      bytes.append(text[index])
+      bytes.append(query && text[index] == 43 ? 32 : text[index])
       index += 1
     }
   }
@@ -184,3 +184,28 @@ private func percentDecode(_ text: [UInt8]) -> String? {
 }
 
 private func isHexDigit(_ byte: UInt8) -> Bool { Unicode.Scalar(byte).properties.isASCIIHexDigit }
+
+extension Telemetry.Baggage {
+  /// A clean header travels verbatim, including duplicate keys and whitespace. After a
+  /// parse error keep the first raw spelling of each winning member, in wire order.
+  static func validHeader(_ header: String) -> String {
+    guard header.utf8.count <= maximumByteCount else { return "" }
+    let segments = header.utf8.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false)
+    let parsed = Self(header: header)
+    let winners = Dictionary(uniqueKeysWithValues: parsed.members.map { ($0.key, $0) })
+    var kept: [String] = []
+    var seen = Set<String>()
+    var clean = true
+    for raw in segments {
+      guard let member = Member(raw), let winner = winners[member.key] else { clean = false; continue }
+      if member == winner, seen.insert(member.key).inserted { kept.append(String(decoding: raw, as: UTF8.self)) }
+    }
+    return clean ? header : kept.joined(separator: ",")
+  }
+
+  mutating func merge(_ other: Self) {
+    guard !other.isEmpty, !other.provenance.isRetired else { return }
+    for member in other.members { insert(member) }
+    provenance.add(other.provenance)
+  }
+}

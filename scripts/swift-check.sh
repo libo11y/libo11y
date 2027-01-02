@@ -13,7 +13,7 @@
 #   sanitize  the tests under Thread Sanitizer, then Address Sanitizer, then
 #             with the runtime's actor data-race checks
 #   consumer  separate packages that depend on this one by version. With no
-#             trait, each trait and both, one links the core and each
+#             trait, each trait and both, one links the core, HTTP, testing and each
 #             enabled bridge, runs, and must resolve only the packages those
 #             need. One that uses a bridge without its trait must fail and
 #             name the trait. On Linux one also links the Swift runtime
@@ -203,7 +203,8 @@ telemetry() {
 		OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT=0 OTEL_TRACES_EXPORTER=none "$bin" telemetry)" || return 1
 	local want
 	for want in '"event.name":"o11y.telemetry.configured"' '"service.name":"from-env"' '"o11y.config.sampler":"always_off"' \
-		'"msg":"order placed"' 'hermetic: sampled traceparent,tracestate,baggage parentbased_always_on'; do
+		'"msg":"order placed"' 'hermetic: sampled traceparent,tracestate,baggage parentbased_always_on' \
+		'recorder: GET /items/{id}'; do
 		grep -qF -- "$want" <<<"$out" || {
 			echo "swift-check: the telemetry of a consumer lacks $want:" >&2
 			echo "$out" >&2
@@ -222,6 +223,7 @@ telemetry() {
 # TRAITS and links the core and BRIDGES, both comma-separated.
 app() {
 	local list="" products='.product(name: "Libo11y", package: "libo11y"), .product(name: "Libo11yRegistry", package: "libo11y")' imports="" uses="" bridge
+	products+=', .product(name: "Libo11yHTTP", package: "libo11y"), .product(name: "Libo11yTesting", package: "libo11y")'
 	[[ -z "$2" ]] || list=", traits: [\"${2//,/\", \"}\"]"
 	for bridge in ${3//,/ }; do
 		products+=", .product(name: \"Libo11y${bridge%Bridge}\", package: \"libo11y\")"
@@ -259,6 +261,8 @@ app() {
 	SWIFT
 	cat >"$1/app/Sources/app/Telemetry.swift" <<-'SWIFT'
 		import Libo11y
+		import Libo11yHTTP
+		import Libo11yTesting
 		func runTelemetry() throws {
 		  let telemetry = try Libo11y.setup(Libo11y.Options())
 		  telemetry.withSpan("order") { _ in
@@ -271,6 +275,13 @@ app() {
 		  let configuration = hermetic.effectiveConfiguration
 		  let shown = ["propagators", "sampler"].compactMap { configuration["o11y.config." + $0] }
 		  print("hermetic:", isSampled ? "sampled" : "not sampled", shown.joined(separator: " "))
+		  let recorder = try Recorder()
+		  let server = HTTPServer(recorder.telemetry, canonicalLine: true)
+		  let request = server.begin(method: "GET", path: "/items/123", route: "/items/{id}")
+		  request.end(status: 200)
+		  try recorder.assertConforms()
+		  try recorder.assertTriangle(in: recorder.collect(), metric: "http.server.request.duration")
+		  print("recorder:", recorder.spans.first?.name ?? "missing")
 		}
 	SWIFT
 	cat >"$1/app/Sources/app/Registry.swift" <<-'SWIFT'

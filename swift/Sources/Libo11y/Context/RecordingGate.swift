@@ -4,6 +4,13 @@
 /// under its own lock, and closing the gate retires the token before it clears those parts. So nothing that
 /// started before the gate closed is stored after it.
 package final class RecordingToken: Sendable {
+  /// Binds work begun without permission, even when the gate subsequently opens.
+  static let unavailable: RecordingToken = {
+    let token = RecordingToken(canRetire: true)
+    _ = token.retire()
+    return token
+  }()
+
   private struct Retirement {
     var isRetired = false
     /// What to call when it is retired, by number.

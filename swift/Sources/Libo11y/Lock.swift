@@ -4,13 +4,13 @@
   /// Guards `State` with an unfair lock.
   ///
   /// Swift's own `Mutex` needs iOS 18, and Thread Sanitizer does not understand it on Linux.
-  struct Lock<State>: @unchecked Sendable {
+  package struct Lock<State>: @unchecked Sendable {
     private let lock: OSAllocatedUnfairLock<State>
 
-    init(_ state: State) { lock = OSAllocatedUnfairLock(uncheckedState: state) }
+    package init(_ state: State) { lock = OSAllocatedUnfairLock(uncheckedState: state) }
 
     /// Calls `body` with the state. `body` must not call code of the application, or take this lock.
-    func withLock<Result>(_ body: (inout State) throws -> Result) rethrows -> Result {
+    package func withLock<Result>(_ body: (inout State) throws -> Result) rethrows -> Result {
       try lock.withLockUnchecked(body)
     }
   }
@@ -20,7 +20,7 @@
   /// Guards `State` with a pthread mutex.
   ///
   /// Swift's own `Mutex` needs iOS 18, and Thread Sanitizer does not understand it on Linux.
-  struct Lock<State>: @unchecked Sendable {
+  package struct Lock<State>: @unchecked Sendable {
     private final class Storage {
       var state: State
       let mutex: UnsafeMutablePointer<pthread_mutex_t>
@@ -40,10 +40,10 @@
 
     private let storage: Storage
 
-    init(_ state: State) { storage = Storage(state) }
+    package init(_ state: State) { storage = Storage(state) }
 
     /// Calls `body` with the state. `body` must not call code of the application, or take this lock.
-    func withLock<Result>(_ body: (inout State) throws -> Result) rethrows -> Result {
+    package func withLock<Result>(_ body: (inout State) throws -> Result) rethrows -> Result {
       pthread_mutex_lock(storage.mutex)
       defer { pthread_mutex_unlock(storage.mutex) }
       return try body(&storage.state)

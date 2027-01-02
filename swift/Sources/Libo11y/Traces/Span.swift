@@ -183,7 +183,7 @@ extension SpanData {
 
 /// The name of an error's type with its module, such as `Foundation.URLError`. The name of a private type has
 /// a place in memory from Swift, which differs in each process, and that part is left out.
-func typeName(of error: any Error) -> String {
+package func typeName(of error: any Error) -> String {
   var name = String(reflecting: type(of: error))
   while let start = name.range(of: "(unknown context at "),
     let end = name.range(of: ").", range: start.upperBound..<name.endIndex)
