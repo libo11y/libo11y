@@ -60,9 +60,18 @@ extension Telemetry.MetricValue {
       let (sum, isAtLimit) = left.addingReportingOverflow(right)
       return (.int(isAtLimit ? (right > 0 ? .max : .min) : sum), isAtLimit)
     }
-    let sum = double + other.double
-    if sum.isFinite { return (.double(sum), false) }
-    return (.double(sum > 0 ? .greatestFiniteMagnitude : -.greatestFiniteMagnitude), true)
+    let (left, right) = (double, other.double)
+    let sum = left + right
+    guard sum.isFinite else {
+      return (.double(sum > 0 ? .greatestFiniteMagnitude : -.greatestFiniteMagnitude), true)
+    }
+    // A sum beyond the limit can still round to the largest finite number. Compare
+    // the smaller addend with the room left by the larger, which is exact here.
+    if sum.magnitude == .greatestFiniteMagnitude, left.sign == right.sign {
+      let room = Double.greatestFiniteMagnitude - max(left.magnitude, right.magnitude)
+      return (.double(sum), min(left.magnitude, right.magnitude) > room)
+    }
+    return (.double(sum), false)
   }
 
   /// The difference, which stays within the range of numbers too.
@@ -83,6 +92,11 @@ struct CounterTotal: Sendable {
   private var sum: [UInt64]?
 
   init(_ value: Telemetry.MetricValue) { reading = value }
+
+  private var isInteger: Bool {
+    if case .int = reading { return true }
+    return false
+  }
 
   /// Little-endian words in units of the smallest positive Double (2^-1074). A finite
   /// reading needs at most 2,098 bits, with one more word enough for Int.max readings.
@@ -130,7 +144,10 @@ struct CounterTotal: Sendable {
   }
 
   func change(since old: Self? = nil, isAtLimit: inout Bool) -> Telemetry.MetricValue {
-    if sum == nil, old?.sum == nil {
+    // A custom MetricNumber can change representations. Convert only after subtraction
+    // so a fractional baseline or an integer beyond Double's precision keeps its low bits.
+    let sameKind = old == nil || old?.isInteger == isInteger
+    if sameKind, sum == nil, old?.sum == nil {
       guard let old, !(reading < old.reading) else { return reading }
       return reading.subtracting(old.reading)
     }
@@ -149,7 +166,7 @@ struct CounterTotal: Sendable {
     }
     while difference.last == 0 { difference.removeLast() }
     guard let high = difference.popLast() else {
-      if case .int = reading { return .int(0) }
+      if sameKind && isInteger { return .int(0) }
       return .double(0)
     }
 
@@ -159,7 +176,7 @@ struct CounterTotal: Sendable {
     let exponent = difference.count * 64 - shift - 1074
     let next = difference.popLast() ?? 0
     var leading = (high << shift) | (next >> (64 - shift))
-    if case .int = reading {
+    if sameKind && isInteger {
       if exponent + 64 <= Int.bitWidth - 1 { return .int(Int(leading >> -exponent)) }
       isAtLimit = true
       return .int(.max)

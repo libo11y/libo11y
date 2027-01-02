@@ -424,7 +424,8 @@ extension Instrument {
       let before = observed.baselines[report.callback]
       guard table.isCut || before?.isCut == true else { continue }
       let keys = table.entries.map { Self.hash($0.attributes) }
-      if table.isCut { comparable.formIntersection(keys) }
+      // A report with all skipped hashes accounted for can delay only those series.
+      if table.lost { comparable.formIntersection(keys) } else { comparable.subtract(table.skipped) }
       guard let before else { continue }
       for key in keys where observed.left.values[key] != nil {
         switch before.values[key] {
@@ -454,7 +455,9 @@ extension Instrument {
             replacements[key] = (changes.count, total)
             changes.append((source.attributes, source.value))
           }
-        } else if !token.canRetire && !before.isCut && !observed.left.isCut && observed.left.values[key] == nil {
+        } else if !token.canRetire, !before.lost, !observed.left.lost,
+          before.values[key] == nil, observed.left.values[key] == nil
+        {
           changes.append((source.attributes, total.change(isAtLimit: &isAtLimit)))
         }
         now.values[key] = .known(total)

@@ -200,7 +200,10 @@ struct ObservationTable: Sendable {
     }
     if limit == .skip {
       isCut = true
-      if skipped.count < SeriesTable.limit { skipped.insert(Instrument.hash(entry.attributes)) } else { lost = true }
+      if !lost {
+        let hash = Instrument.hash(entry.attributes)
+        if skipped.count < SeriesTable.limit { skipped.insert(hash) } else if !skipped.contains(hash) { lost = true }
+      }
       return false
     }
     guard limit == .shared, let index = place(for: entry.bytes) else { return overflow(entry) }

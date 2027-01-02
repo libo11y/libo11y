@@ -70,7 +70,9 @@ final class PeriodicMetricReader: MetricReader {
       uptimeNanoseconds: now.uptimeNanoseconds + (max(deadline, now).uptimeNanoseconds - now.uptimeNanoseconds) / 2)
     let collection = pipeline.collect(for: number, until: min(now + patience, half), isFinal: isFinal)
     if collection.interrupted { return timedOut() }
-    for problem in collection.problems { window?.add(problem) }
+    for problem in collection.problems {
+      if isFinal { batch.collectionTimedOut(problem) } else { window?.add(problem) }
+    }
     // A delayed timer must not miss the pending measurements that deliver is about to clear.
     if deadline <= .now() { timedOut() }
     batch.add(collection.metrics)

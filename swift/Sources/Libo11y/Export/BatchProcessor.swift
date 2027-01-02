@@ -245,10 +245,12 @@ package final class BatchProcessor<Item: Sendable>: TelemetryProcessor {
   /// Has `window` hear of every failure from now on, for a flush that needs time before it can begin.
   func watch(_ window: FailureWindow) { state.withLock { $0.watch(window) } }
 
-  /// A shutdown gave up on the last collection. Flushes waiting to collect lose those measurements too.
-  func collectionTimedOut() {
+  /// A flush waiting behind the last collection cannot retry a missed callback.
+  func collectionTimedOut(_ problem: Telemetry.ExportError? = nil) {
     state.withLock { state in
-      for window in state.windows { window.addTimeout() }
+      for window in state.windows {
+        if let problem { window.add(problem) } else { window.addTimeout() }
+      }
     }
   }
 

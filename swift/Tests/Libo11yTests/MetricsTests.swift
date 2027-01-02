@@ -858,6 +858,27 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(exporter.names.withLock { $0.isEmpty })
   }
 
+  @Test func aFlushHearsOfTheLastCallbackTimeout() async throws {
+    var parts = Telemetry.Parts(policy: .standard)
+    parts.metricReaders = [PeriodicMetricReader(Waiting(), .delta, .seconds(600), patience: .seconds(0)) { _ in }]
+    let telemetry = Telemetry(parts)
+    telemetry.observableGauge("g") { $0.observe(7) }
+    let stopped = Lock<Telemetry.ExportReport?>(nil)
+    let flushed = Lock<Telemetry.ExportReport?>(nil)
+    // Queue both calls before the reader starts its last collection.
+    telemetry.metrics.queue.sync {
+      telemetry.shutdown(by: .now() + 30) { result in stopped.withLock { $0 = result } }
+      telemetry.flush(by: .now() + 30) { result in flushed.withLock { $0 = result } }
+    }
+    try await eventually { stopped.withLock { $0 != nil } && flushed.withLock { $0 != nil } }
+    let expected = Telemetry.ExportError.timedOut(reason: "the callback of the instrument g has not returned")
+    let finalErrors = try #require(stopped.withLock { $0?.metrics as? [Telemetry.ExportError] })
+    #expect(finalErrors.contains(expected))
+    #expect(!finalErrors.contains { if case .others = $0 { true } else { false } })
+    #expect(flushed.withLock { $0?.metrics as? [Telemetry.ExportError] } == finalErrors)
+    #expect(await telemetry.forceFlush().isComplete)
+  }
+
   @Test func eachReaderStopsAtItsOwnFinalSnapshot() async throws {
     let (first, second) = (Waiting(), Waiting())
     var parts = Telemetry.Parts(policy: .standard)
@@ -1093,6 +1114,33 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     #expect(replace([1, max.nextDown, max.ulp]) == .double(0))
   }
 
+  @Test func aChangeCanHaveAFractionalBaseline() {
+    var limited = false
+    var baseline = CounterTotal(.double(0.25))
+    baseline.add(CounterTotal(.double(0.25)))
+    #expect(CounterTotal(.int(1)).change(since: baseline, isAtLimit: &limited) == .double(0.5))
+    let large = CounterTotal(.int(9_007_199_254_740_993))
+    #expect(large.change(since: CounterTotal(.double(0x1p53)), isAtLimit: &limited) == .double(1))
+    #expect(!limited)
+  }
+
+  @Test func overflowIsReportedAcrossCallbacksToo() throws {
+    let (reader, errors) = (MemoryMetricReader(.delta), Lock<[String]>([]))
+    let telemetry = try make(reader, errors: errors)
+    let maximum = Double.greatestFiniteMagnitude
+    telemetry.observableCounter("together", of: Double.self) { observer in
+      observer.observe(maximum)
+      observer.observe(1)
+    }
+    telemetry.observableCounter("apart", of: Double.self) { $0.observe(maximum) }
+    telemetry.observableCounter("apart", of: Double.self) { $0.observe(1) }
+    let values = reader.collect()
+    for name in ["together", "apart"] {
+      #expect(values.values(name)[""] == .double(maximum))
+      #expect(telemetry.reported(errors).contains { $0.contains("instrument \(name) has a sum") })
+    }
+  }
+
   /// A skipped source might have contributed to a replacement total even if another callback knew the key.
   @Test(arguments: [false, true]) func aSkippedSourceCannotLeaveAPartialTotal(_ cancel: Bool) throws {
     let reader = MemoryMetricReader(.delta)
@@ -1112,6 +1160,32 @@ private func text(_ attributes: [String: AttributeValue]) -> String {
     telemetry.observableCounter("c") { $0.observe(cancel ? 3001 : 1001) }
     #expect(reader.collect().values("c")[""] == nil)
     #expect(reader.collect().values("c")[""] == .int(0))
+  }
+
+  @Test func skippedSeriesDoNotHideUnrelatedChanges() throws {
+    let reader = MemoryMetricReader(.delta)
+    let telemetry = try make(reader)
+    let old = telemetry.observableCounter("c") { $0.observe(1000) }
+    let first = Lock(true)
+    telemetry.observableCounter("c") { observer in
+      if first.withLock({ $0 }) {
+        for n in 0..<4000 { observer.observe(1, attributes: ["n": .int(n)]) }
+        // Repeating the last skipped series takes no extra space.
+        observer.observe(1, attributes: ["n": 3999])
+      } else {
+        observer.observe(1001)
+        observer.observe(9, attributes: ["new": true])
+      }
+    }
+    _ = reader.collect()
+    old.cancel()
+    first.withLock { $0 = false }
+    telemetry.observableCounter("c") { observer in
+      for n in 0...2000 { observer.observe(1, attributes: ["n": .int(n)]) }
+    }
+    let values = reader.collect().values("c")
+    #expect(values[""] == .int(1))
+    #expect(values["new=true"] == .int(9))
   }
 
   @Test func replacementTotalsWaitForAllCallbacks() throws {
