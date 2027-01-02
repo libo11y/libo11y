@@ -163,9 +163,15 @@ extension Telemetry {
 
     /// Ends the span. Later calls do nothing.
     public func end(at time: Date? = nil) {
-      guard var ended = recording.withLock({ $0.take() }) else { return }
+      _ = endAndMeasure(at: time)
+    }
+
+    /// Allows instrumentation to report exactly the elapsed nanoseconds of the span.
+    package func endAndMeasure(at time: Date? = nil) -> UInt64? {
+      guard var ended = recording.withLock({ $0.take() }) else { return nil }
       ended.data.endTime = max(time.map(nanoseconds) ?? ended.now, ended.data.startTime)
       ended.telemetry.finish(&ended.data, ended.token)
+      return ended.data.endTime - ended.data.startTime
     }
   }
 }
@@ -183,7 +189,7 @@ extension SpanData {
 
 /// The name of an error's type with its module, such as `Foundation.URLError`. The name of a private type has
 /// a place in memory from Swift, which differs in each process, and that part is left out.
-func typeName(of error: any Error) -> String {
+package func typeName(of error: any Error) -> String {
   var name = String(reflecting: type(of: error))
   while let start = name.range(of: "(unknown context at "),
     let end = name.range(of: ").", range: start.upperBound..<name.endIndex)

@@ -34,17 +34,24 @@ extension Telemetry {
     /// Reads a `baggage` header. A malformed member is left out. Members past the 64th, or past 8192
     /// bytes, are left out too, and a header longer than that gives no members.
     public init(header: String) {
-      guard header.utf8.count <= Self.maximumByteCount else { return }
+      _ = parse(header)
+    }
+
+    /// Returns true only when the entire original header is safe to keep verbatim.
+    private mutating func parse(_ header: String) -> Bool {
+      guard header.utf8.count <= Self.maximumByteCount else { return false }
       var size = 0
-      for item in header.utf8.split(separator: UInt8(ascii: ",")) {
-        guard members.count < Self.maximumCount else { return }
-        guard let member = Member(item) else { continue }
+      var clean = true
+      for item in header.utf8.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false) {
+        guard members.count < Self.maximumCount else { return false }
+        guard let member = Member(item) else { clean = false; continue }
         let index = members.firstIndex { $0.key == member.key }
         let length = member.encoded.utf8.count
         size += length - (index.map { members[$0].encoded.utf8.count } ?? 0)
-        guard size + members.count - (index == nil ? 0 : 1) <= Self.maximumByteCount else { return }
+        guard size + members.count - (index == nil ? 0 : 1) <= Self.maximumByteCount else { return false }
         if let index { members[index] = member } else { members.append(member) }
       }
+      return clean
     }
 
     /// Joins the baggage of several headers. A later value replaces an earlier one with its key.
@@ -152,13 +159,13 @@ private func percentEncode(_ text: String) -> String {
   return String(decoding: out, as: UTF8.self)
 }
 
-/// Decodes a value, or returns nil when it holds a byte that needed an escape, or a bad escape. Each byte
-/// that is not part of a character becomes U+FFFD, as in Go.
-private func percentDecode(_ text: [UInt8]) -> String? {
+/// Both formats reject bad escapes and replace malformed UTF-8. A query also
+/// allows literal separators inside a field and encodes spaces as plus signs.
+func percentDecode(_ text: [UInt8], query: Bool = false) -> String? {
   var bytes: [UInt8] = []
   var index = 0
   while index < text.count {
-    guard isValueByte(text[index]) else { return nil }
+    guard query || isValueByte(text[index]) else { return nil }
     if text[index] == UInt8(ascii: "%") {
       let digits = text[(index + 1)...].prefix(2)
       guard digits.count == 2, digits.allSatisfy({ isHexDigit($0) }),
@@ -167,7 +174,7 @@ private func percentDecode(_ text: [UInt8]) -> String? {
       bytes.append(byte)
       index += 3
     } else {
-      bytes.append(text[index])
+      bytes.append(query && text[index] == 43 ? 32 : text[index])
       index += 1
     }
   }
@@ -184,3 +191,35 @@ private func percentDecode(_ text: [UInt8]) -> String? {
 }
 
 private func isHexDigit(_ byte: UInt8) -> Bool { Unicode.Scalar(byte).properties.isASCIIHexDigit }
+
+extension Telemetry.Baggage {
+  /// A clean header travels verbatim, including duplicate keys and whitespace. After a
+  /// parse error keep the first raw spelling of each winning member, in wire order.
+  static func validHeader(_ header: String) -> String {
+    var parsed = Self()
+    if parsed.parse(header) { return header }
+    guard !parsed.isEmpty else { return "" }
+    // Compare the ASCII encodings. Swift string equality can equate distinct UTF-8 values.
+    let winners = Dictionary(uniqueKeysWithValues: parsed.members.map { ($0.key, $0.encoded) })
+    var kept: [String] = []
+    var seen = Set<String>()
+    for raw in header.utf8.split(separator: UInt8(ascii: ",")) {
+      guard let member = Member(raw), let winner = winners[member.key] else { continue }
+      if member.encoded == winner, seen.insert(member.key).inserted {
+        kept.append(String(decoding: raw, as: UTF8.self))
+      }
+    }
+    return kept.joined(separator: ",")
+  }
+
+  mutating func merge(_ other: Self) {
+    guard !other.isEmpty, !other.provenance.isRetired else { return }
+    // Measure replacements against the members that will stay. One replacement
+    // can free the space needed by another, regardless of their wire order.
+    let replaced = Set(other.members.map(\.key))
+    members.removeAll { replaced.contains($0.key) }
+    let retained = members.count
+    for member in other.members { insert(member) }
+    if members.count > retained { provenance.add(other.provenance) }
+  }
+}

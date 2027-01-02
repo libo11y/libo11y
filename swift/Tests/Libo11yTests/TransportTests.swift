@@ -2,6 +2,7 @@ import CLibo11yCurl
 import CLibo11yTestStart
 import Dispatch
 import Foundation
+import Libo11yTesting
 import Testing
 
 @testable import Libo11y

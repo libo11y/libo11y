@@ -191,7 +191,8 @@ struct CounterTotal: Sendable {
 }
 
 /// Whether a point has everything since a fixed start, or what is new since the point before.
-package enum Temporality: Sendable, Hashable { case cumulative, delta }
+@nonexhaustive
+public enum Temporality: Sendable, Hashable { case cumulative, delta }
 
 /// The temporality that a collector wants, as `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` names it.
 package enum TemporalityPreference: String, Sendable {
@@ -208,51 +209,52 @@ package enum TemporalityPreference: String, Sendable {
 }
 
 /// A metric as one reader collected it, after the sensitivity policy.
-package struct MetricData: Sendable {
-  package enum Content: Sendable {
+public struct MetricData: Sendable {
+  @nonexhaustive
+  public enum Content: Sendable {
     case sum(isMonotonic: Bool, Temporality, [NumberPoint])
     case gauge([NumberPoint])
     case histogram(Temporality, [HistogramPoint])
   }
 
-  package struct NumberPoint: Sendable {
-    package var attributes: [String: AttributeValue] = [:]
+  public struct NumberPoint: Sendable {
+    public internal(set) var attributes: [String: AttributeValue] = [:]
     /// Nanoseconds since 1970, as every time here.
-    package var start: UInt64
-    package var time: UInt64
-    package var value: Telemetry.MetricValue
-    package var exemplars: [Exemplar] = []
+    public internal(set) var start: UInt64
+    public internal(set) var time: UInt64
+    public internal(set) var value: Telemetry.MetricValue
+    public internal(set) var exemplars: [Exemplar] = []
   }
 
-  package struct HistogramPoint: Sendable {
-    package var attributes: [String: AttributeValue] = [:]
-    package var start: UInt64
-    package var time: UInt64
-    package var count: UInt64
+  public struct HistogramPoint: Sendable {
+    public internal(set) var attributes: [String: AttributeValue] = [:]
+    public internal(set) var start: UInt64
+    public internal(set) var time: UInt64
+    public internal(set) var count: UInt64
     /// nil when the values can fall below zero, as OpenTelemetry asks.
-    package var sum: Double?
-    package var min: Double
-    package var max: Double
+    public internal(set) var sum: Double?
+    public internal(set) var min: Double
+    public internal(set) var max: Double
     /// The upper bounds of all buckets but the last. A bound belongs to its bucket.
-    package var bounds: [Double]
-    package var bucketCounts: [UInt64]
-    package var exemplars: [Exemplar] = []
+    public internal(set) var bounds: [Double]
+    public internal(set) var bucketCounts: [UInt64]
+    public internal(set) var exemplars: [Exemplar] = []
   }
 
   /// A measurement that stands for the others in its point.
-  package struct Exemplar: Sendable {
-    package var value: Telemetry.MetricValue
-    package var time: UInt64 = 0
+  public struct Exemplar: Sendable {
+    public internal(set) var value: Telemetry.MetricValue
+    public internal(set) var time: UInt64 = 0
     /// The span it was made in.
-    package var traceID: Telemetry.TraceID?
-    package var spanID: Telemetry.SpanID?
+    public internal(set) var traceID: Telemetry.TraceID?
+    public internal(set) var spanID: Telemetry.SpanID?
     /// What a view removed from the attributes of the measurement.
-    package var attributes: [String: AttributeValue] = [:]
+    public internal(set) var attributes: [String: AttributeValue] = [:]
   }
 
-  package var scope: String
-  package var name: String
-  package var unit: String
-  package var description: String
-  package var content: Content
+  public internal(set) var scope: String
+  public internal(set) var name: String
+  public internal(set) var unit: String
+  public internal(set) var description: String
+  public internal(set) var content: Content
 }
