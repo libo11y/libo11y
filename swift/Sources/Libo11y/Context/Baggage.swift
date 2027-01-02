@@ -199,12 +199,15 @@ extension Telemetry.Baggage {
     var parsed = Self()
     if parsed.parse(header) { return header }
     guard !parsed.isEmpty else { return "" }
-    let winners = Dictionary(uniqueKeysWithValues: parsed.members.map { ($0.key, $0) })
+    // Compare the ASCII encodings. Swift string equality can equate distinct UTF-8 values.
+    let winners = Dictionary(uniqueKeysWithValues: parsed.members.map { ($0.key, $0.encoded) })
     var kept: [String] = []
     var seen = Set<String>()
     for raw in header.utf8.split(separator: UInt8(ascii: ",")) {
       guard let member = Member(raw), let winner = winners[member.key] else { continue }
-      if member == winner, seen.insert(member.key).inserted { kept.append(String(decoding: raw, as: UTF8.self)) }
+      if member.encoded == winner, seen.insert(member.key).inserted {
+        kept.append(String(decoding: raw, as: UTF8.self))
+      }
     }
     return kept.joined(separator: ",")
   }

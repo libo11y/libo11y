@@ -160,6 +160,13 @@ extension CarrierTests {
     #expect(throws: Telemetry.Carrier.Invalid.self) { try Telemetry.Carrier("traceparent=\(parent)&extra=%XY") }
   }
 
+  @Test func malformedBaggageKeepsTheWinningDuplicateBytes() throws {
+    let parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    // Both values decode to the same character, but only the second has the winning bytes.
+    let carrier = try Carrier("traceparent=\(parent)&baggage=a=%25C3%25A9,b=2,a=e%25CC%2581,bad")
+    #expect(carrier.baggage == "b=2,a=e%CC%81")
+  }
+
   @Test func captureDropsStateBeforeOversizedCustomBaggage() throws {
     struct Huge: Telemetry.Propagator {
       let fields = ["baggage"]
